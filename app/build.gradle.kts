@@ -32,6 +32,12 @@ android {
     }
 
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("releaseConfig") {
             val localKeystore = file("${rootDir}/debug.keystore")
             val fallbackKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
@@ -53,6 +59,7 @@ android {
             )
         }
         debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
