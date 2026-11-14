@@ -4,6 +4,7 @@ import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.LinkDef
 import com.moviznow.admin.data.model.Season
+import com.moviznow.admin.data.model.Trailer
 import com.moviznow.admin.data.model.UserProfile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +14,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 object ChunkCodec {
 
@@ -54,16 +56,14 @@ object ChunkCodec {
         return digits
     }
 
-    fun isUserExpired(expiryDate: String?): Boolean {
-        if (expiryDate.isNullOrBlank() || expiryDate == "Lifetime" || expiryDate == "null") {
-            return false
-        }
+    fun parseExpiryMillis(expiryDate: String?): Long? {
+        if (expiryDate.isNullOrBlank() || expiryDate == "Lifetime" || expiryDate == "null") return null
         val cleanDate = expiryDate.substringBefore("T")
         val parts = cleanDate.split("-")
-        if (parts.size != 3) return false
-        val year = parts[0].toIntOrNull() ?: return false
-        val month = (parts[1].toIntOrNull() ?: return false) - 1
-        val day = parts[2].toIntOrNull() ?: return false
+        if (parts.size != 3) return null
+        val year = parts[0].toIntOrNull() ?: return null
+        val month = (parts[1].toIntOrNull() ?: return null) - 1
+        val day = parts[2].toIntOrNull() ?: return null
 
         val isMidnightBoundary = expiryDate.contains("T00:00:00") && !expiryDate.contains("23:59")
         val boundaryDay = if (isMidnightBoundary) day - 1 else day
@@ -77,7 +77,18 @@ object ChunkCodec {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        return System.currentTimeMillis() >= cal.timeInMillis
+        return cal.timeInMillis
+    }
+
+    fun isUserExpired(expiryDate: String?): Boolean {
+        val ms = parseExpiryMillis(expiryDate) ?: return false
+        return System.currentTimeMillis() >= ms
+    }
+
+    fun daysUntilExpiry(expiryDate: String?): Int? {
+        val ms = parseExpiryMillis(expiryDate) ?: return null
+        val diff = ms - System.currentTimeMillis()
+        return TimeUnit.MILLISECONDS.toDays(diff).toInt()
     }
 
     fun extendExpiryIso(currentExpiry: String?, months: Int): String {
@@ -141,7 +152,13 @@ object ChunkCodec {
                                 name = (map["nm"] ?: map["name"])?.toString().orEmpty(),
                                 url = url,
                                 size = (map["sz"] ?: map["size"])?.toString().orEmpty(),
-                                unit = (map["un"] ?: map["unit"])?.toString()?.ifBlank { "MB" } ?: "MB"
+                                unit = (map["un"] ?: map["unit"])?.toString()?.ifBlank { "MB" } ?: "MB",
+                                tinyUrl = map["tinyUrl"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+                                season = (map["season"] as? Number)?.toInt(),
+                                episode = (map["episode"] as? Number)?.toInt(),
+                                isFullSeasonMKV = map["isFullSeasonMKV"] == true,
+                                isFullSeasonZIP = map["isFullSeasonZIP"] == true,
+                                isSample = map["isSample"] == true
                             )
                         )
                     }
@@ -161,7 +178,13 @@ object ChunkCodec {
                                         name = obj.optString("nm").ifBlank { obj.optString("name") },
                                         url = url,
                                         size = obj.optString("sz").ifBlank { obj.optString("size") },
-                                        unit = obj.optString("un").ifBlank { obj.optString("unit").ifBlank { "MB" } }
+                                        unit = obj.optString("un").ifBlank { obj.optString("unit").ifBlank { "MB" } },
+                                        tinyUrl = obj.optString("tinyUrl").takeIf { it.isNotBlank() && it != "null" },
+                                        season = if (obj.has("season") && !obj.isNull("season")) obj.optInt("season") else null,
+                                        episode = if (obj.has("episode") && !obj.isNull("episode")) obj.optInt("episode") else null,
+                                        isFullSeasonMKV = obj.optBoolean("isFullSeasonMKV", false),
+                                        isFullSeasonZIP = obj.optBoolean("isFullSeasonZIP", false),
+                                        isSample = obj.optBoolean("isSample", false)
                                     )
                                 )
                             }
@@ -181,8 +204,61 @@ object ChunkCodec {
                 if (l.name.isNotBlank()) put("nm", l.name)
                 if (l.size.isNotBlank()) put("sz", l.size)
                 if (l.unit.isNotBlank()) put("un", l.unit)
+                if (!l.tinyUrl.isNullOrBlank()) put("tinyUrl", l.tinyUrl)
+                if (l.season != null) put("season", l.season)
+                if (l.episode != null) put("episode", l.episode)
+                if (l.isFullSeasonMKV) put("isFullSeasonMKV", true)
+                if (l.isFullSeasonZIP) put("isFullSeasonZIP", true)
+                if (l.isSample) put("isSample", true)
             }
         }
+    }
+
+    private fun parseTrailers(raw: Any?): List<Trailer> {
+        val list = mutableListOf<Trailer>()
+        when (raw) {
+            is List<*> -> {
+                raw.forEachIndexed { i, itm ->
+                    val m = itm as? Map<*, *> ?: return@forEachIndexed
+                    val url = m["url"]?.toString().orEmpty()
+                    if (url.isNotBlank()) {
+                        list.add(
+                            Trailer(
+                                id = m["id"]?.toString()?.ifBlank { "tr_$i" } ?: "tr_$i",
+                                url = url,
+                                title = m["title"]?.toString().orEmpty(),
+                                youtubeTitle = m["youtubeTitle"]?.toString(),
+                                seasonNumber = (m["seasonNumber"] as? Number)?.toInt()
+                            )
+                        )
+                    }
+                }
+            }
+            is String -> {
+                if (raw.trim().startsWith("[")) {
+                    try {
+                        val arr = JSONArray(raw)
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val url = o.optString("url")
+                            if (url.isNotBlank()) {
+                                list.add(
+                                    Trailer(
+                                        id = o.optString("id").ifBlank { "tr_$i" },
+                                        url = url,
+                                        title = o.optString("title"),
+                                        youtubeTitle = o.optString("youtubeTitle").takeIf { it.isNotBlank() && it != "null" },
+                                        seasonNumber = if (o.has("seasonNumber") && !o.isNull("seasonNumber")) o.optInt("seasonNumber") else null
+                                    )
+                                )
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return list
     }
 
     private fun parseCommaOrList(raw: Any?): List<String> {
@@ -221,32 +297,40 @@ object ChunkCodec {
             id = map["id"]?.toString()?.ifBlank { id } ?: id,
             type = resolvedType,
             title = (map["tit"] ?: map["title"])?.toString().orEmpty(),
-            secondTitle = map["secondTitle"]?.toString(),
+            secondTitle = map["secondTitle"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             description = (map["dsc"] ?: map["description"])?.toString().orEmpty(),
             posterUrl = (map["pos"] ?: map["posterUrl"])?.toString().orEmpty(),
-            backdropUrl = map["backdropUrl"]?.toString(),
+            backdropUrl = map["backdropUrl"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             trailerUrl = (map["trai"] ?: map["trailerUrl"])?.toString().orEmpty(),
-            imdbLink = (map["imdb"] ?: map["imdbLink"])?.toString(),
-            imdbRating = map["imdbRating"]?.toString(),
+            trailerTitle = map["trailerTitle"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            trailerYoutubeTitle = map["trailerYoutubeTitle"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            trailerSeasonNumber = (map["trailerSeasonNumber"] as? Number)?.toInt(),
+            trailers = parseTrailers(map["trailers"]),
+            sampleUrl = map["sampleUrl"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            imdbLink = (map["imdb"] ?: map["imdbLink"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            imdbRating = map["imdbRating"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             genreIds = parseCommaOrList(map["gen"] ?: map["genreIds"]),
             languageIds = parseCommaOrList(map["lan"] ?: map["languageIds"]),
-            qualityId = (map["qua"] ?: map["qualityId"])?.toString(),
+            qualityId = (map["qua"] ?: map["qualityId"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             cast = parseCommaOrList(map["cst"] ?: map["cast"]),
             year = ((map["yea"] ?: map["year"]) as? Number)?.toInt()
                 ?: (map["yea"] ?: map["year"])?.toString()?.toIntOrNull()
                 ?: 2026,
-            releaseDate = (map["rdte"] ?: map["releaseDate"])?.toString(),
-            runtime = (map["run"] ?: map["runtime"])?.toString(),
-            country = (map["cnt"] ?: map["country"])?.toString(),
-            ottPlatform = (map["ott"] ?: map["ottPlatform"])?.toString(),
+            releaseDate = (map["rdte"] ?: map["releaseDate"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            runtime = (map["run"] ?: map["runtime"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            country = (map["cnt"] ?: map["country"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            ottPlatform = (map["ott"] ?: map["ottPlatform"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             subtitles = hasSubtitles,
             status = resolvedStatus,
             isUpcoming = map["isUpcoming"] == true,
+            upcomingDate = map["upcomingDate"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             order = ((map["ord"] ?: map["order"]) as? Number)?.toInt() ?: 0,
             chunkId = normalizedChunk,
             createdAt = (map["cre"] ?: map["createdAt"])?.toString().orEmpty(),
             updatedAt = (map["upd"] ?: map["updatedAt"])?.toString().orEmpty(),
-            addedBy = (map["uid"] ?: map["addedBy"])?.toString(),
+            addedBy = (map["uid"] ?: map["addedBy"])?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            addedByRole = map["addedByRole"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            addedByName = map["addedByName"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
             movieLinks = parseLinkList(map["lik"] ?: map["movieLinks"]),
             seasons = seasons
         )
@@ -287,7 +371,9 @@ object ChunkCodec {
                     title = (me["ti"] ?: me["title"])?.toString().orEmpty(),
                     description = (me["de"] ?: me["description"])?.toString().orEmpty(),
                     duration = (me["du"] ?: me["duration"])?.toString().orEmpty(),
-                    links = parseLinkList(me["lks"] ?: me["links"])
+                    links = parseLinkList(me["lks"] ?: me["links"]),
+                    isUpcoming = me["isUpcoming"] == true,
+                    airDate = me["airDate"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
                 )
             } ?: emptyList()
 
@@ -302,7 +388,9 @@ object ChunkCodec {
                     folderLink = (ms["fl"] ?: ms["folderLink"])?.toString().orEmpty(),
                     zipLinks = parseLinkList(ms["zl"] ?: ms["zipLinks"]),
                     mkvLinks = parseLinkList(ms["ml"] ?: ms["mkvLinks"]),
-                    episodes = episodes
+                    episodes = episodes,
+                    isUpcoming = ms["isUpcoming"] == true,
+                    airDate = ms["airDate"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
                 )
             )
         }
@@ -328,6 +416,21 @@ object ChunkCodec {
         if (!item.secondTitle.isNullOrBlank()) out["secondTitle"] = item.secondTitle
         if (!item.backdropUrl.isNullOrBlank()) out["backdropUrl"] = item.backdropUrl
         if (item.trailerUrl.isNotBlank()) out["trai"] = item.trailerUrl
+        if (!item.trailerTitle.isNullOrBlank()) out["trailerTitle"] = item.trailerTitle
+        if (item.trailerSeasonNumber != null) out["trailerSeasonNumber"] = item.trailerSeasonNumber
+        if (item.trailers.isNotEmpty()) {
+            val arr = JSONArray()
+            item.trailers.filter { it.url.isNotBlank() }.forEach { tr ->
+                arr.put(JSONObject().apply {
+                    put("id", tr.id.ifBlank { "tr_${UUID.randomUUID().toString().take(6)}" })
+                    put("url", tr.url)
+                    put("title", tr.title)
+                    if (tr.seasonNumber != null) put("seasonNumber", tr.seasonNumber)
+                })
+            }
+            out["trailers"] = arr.toString()
+        }
+        if (!item.sampleUrl.isNullOrBlank()) out["sampleUrl"] = item.sampleUrl
         if (!item.imdbLink.isNullOrBlank()) out["imdb"] = item.imdbLink
         if (!item.imdbRating.isNullOrBlank()) out["imdbRating"] = item.imdbRating
         if (item.genreIds.isNotEmpty()) out["gen"] = item.genreIds.joinToString(",")
@@ -340,6 +443,7 @@ object ChunkCodec {
         if (!item.ottPlatform.isNullOrBlank()) out["ott"] = item.ottPlatform
         if (item.subtitles) out["sub"] = "yes"
         if (item.isUpcoming) out["isUpcoming"] = true
+        if (!item.upcomingDate.isNullOrBlank()) out["upcomingDate"] = item.upcomingDate
         if (!item.addedBy.isNullOrBlank()) out["uid"] = item.addedBy
 
         if (item.type == "movie" && item.movieLinks.isNotEmpty()) {
@@ -355,6 +459,8 @@ object ChunkCodec {
                     if (s.trailerUrl.isNotBlank()) put("trai", s.trailerUrl)
                     if (s.isFullSeasonMkv) put("fsm", 1)
                     if (s.folderLink.isNotBlank()) put("fl", s.folderLink)
+                    if (s.isUpcoming) put("isUpcoming", true)
+                    if (!s.airDate.isNullOrBlank()) put("airDate", s.airDate)
                     if (s.zipLinks.isNotEmpty()) put("zl", serializeMinLinks(s.zipLinks))
                     if (s.mkvLinks.isNotEmpty()) put("ml", serializeMinLinks(s.mkvLinks))
                     if (s.episodes.isNotEmpty()) {
@@ -364,6 +470,8 @@ object ChunkCodec {
                                 if (ep.title.isNotBlank()) put("ti", ep.title)
                                 if (ep.description.isNotBlank()) put("de", ep.description)
                                 if (ep.duration.isNotBlank()) put("du", ep.duration)
+                                if (ep.isUpcoming) put("isUpcoming", true)
+                                if (!ep.airDate.isNullOrBlank()) put("airDate", ep.airDate)
                                 if (ep.links.isNotEmpty()) put("lks", serializeMinLinks(ep.links))
                             }
                         })

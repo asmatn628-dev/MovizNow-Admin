@@ -36,7 +36,8 @@ data class UserProfile(
     val isWhitelisted: Boolean = false,
     val hasPassword: Boolean = false,
     val requirePasswordReset: Boolean = false,
-    val isGoogleUser: Boolean = false
+    val isGoogleUser: Boolean = false,
+    val rawFields: Map<String, Any?> = emptyMap()
 ) {
     val effectiveName: String
         get() = displayName.takeIf { it.isNotBlank() && it != "No Name" && it != "null" }
@@ -144,7 +145,13 @@ data class LinkDef(
     val name: String = "",
     val url: String = "",
     val size: String = "",
-    val unit: String = "MB"
+    val unit: String = "MB",
+    val tinyUrl: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val isFullSeasonMKV: Boolean = false,
+    val isFullSeasonZIP: Boolean = false,
+    val isSample: Boolean = false
 )
 
 data class Episode(
@@ -153,7 +160,9 @@ data class Episode(
     val title: String = "",
     val description: String = "",
     val duration: String = "",
-    val links: List<LinkDef> = emptyList()
+    val links: List<LinkDef> = emptyList(),
+    val isUpcoming: Boolean = false,
+    val airDate: String? = null
 )
 
 data class Season(
@@ -166,7 +175,17 @@ data class Season(
     val folderLink: String = "",
     val zipLinks: List<LinkDef> = emptyList(),
     val mkvLinks: List<LinkDef> = emptyList(),
-    val episodes: List<Episode> = emptyList()
+    val episodes: List<Episode> = emptyList(),
+    val isUpcoming: Boolean = false,
+    val airDate: String? = null
+)
+
+data class Trailer(
+    val id: String = "",
+    val url: String = "",
+    val title: String = "",
+    val youtubeTitle: String? = null,
+    val seasonNumber: Int? = null
 )
 
 data class ContentItem(
@@ -178,6 +197,11 @@ data class ContentItem(
     val posterUrl: String = "",
     val backdropUrl: String? = null,
     val trailerUrl: String = "",
+    val trailerTitle: String? = null,
+    val trailerYoutubeTitle: String? = null,
+    val trailerSeasonNumber: Int? = null,
+    val trailers: List<Trailer> = emptyList(),
+    val sampleUrl: String? = null,
     val imdbLink: String? = null,
     val imdbRating: String? = null,
     val genreIds: List<String> = emptyList(),
@@ -192,11 +216,14 @@ data class ContentItem(
     val subtitles: Boolean = false,
     val status: String = "published", // published | draft | selected_content
     val isUpcoming: Boolean = false,
+    val upcomingDate: String? = null,
     val order: Int = 0,
     val chunkId: String? = null,
     val createdAt: String = "",
     val updatedAt: String = "",
     val addedBy: String? = null,
+    val addedByRole: String? = null,
+    val addedByName: String? = null,
     val movieLinks: List<LinkDef> = emptyList(),
     val seasons: List<Season> = emptyList()
 )
@@ -271,7 +298,53 @@ data class BankAccount(
     val accountNumber: String = "",
     val accountTitle: String = "",
     val color: String = "#10B981",
+    val labelColor: String = "#10B981",
+    val textColor: String = "#FFFFFF",
+    val iconUrl: String = "",
     val allowAutoApproval: Boolean = true
+)
+
+data class EmailSettings(
+    val resendApiKey: String = "",
+    val emailProvider: String = "auto", // auto | resend | smtp
+    val smtpHost: String = "smtp.gmail.com",
+    val smtpPort: Int = 587,
+    val smtpUser: String = "",
+    val smtpPass: String = "",
+    val smtpSecure: Boolean = false,
+    val senderName: String = "MovizNow",
+    val senderEmail: String = "",
+    val enableWelcomeEmail: Boolean = true,
+    val enableNewContentEmail: Boolean = true
+)
+
+data class SyncTargetAccount(
+    val id: String = "",
+    val title: String = "",
+    val databaseId: String = "(default)",
+    val key: String = ""
+)
+
+data class ServiceAccountsConfig(
+    val sourceKey: String = "",
+    val targets: List<SyncTargetAccount> = emptyList()
+)
+
+val DEFAULT_ADMIN_TABS_ORDER = listOf(
+    "Dashboard",
+    "Analytics",
+    "Orders",
+    "Content",
+    "Collections",
+    "Users",
+    "UserManagers",
+    "SelectedContent",
+    "Income",
+    "ErrorLinks",
+    "ReportedLinks",
+    "Notifications",
+    "Requests",
+    "Sync"
 )
 
 data class AppSettings(
@@ -284,17 +357,26 @@ data class AppSettings(
     val accountNumber: String = "03416286423",
     val defaultAppImage: String = "",
     val paymentDetails: String = "",
+    val scrollingText: String = "",
     val itemsPerPage: Int = 20,
+    val recentViewLimit: Int = 10,
+    val recommendedLimit: Int = 10,
     val isTrialEnabled: Boolean = true,
     val isPhoneLoginEnabled: Boolean = true,
     val isAdminContactEnabled: Boolean = true,
     val isPaymentEnabled: Boolean = true,
     val isMaintenanceModeEnabled: Boolean = false,
     val maintenanceMessage: String = "App is currently under maintenance. Please try again later.",
+    val maintenanceEndTime: String = "",
     val whatsappChannelLink: String = "",
     val whatsappClipsLink: String = "",
+    val apkDownloadUrl: String = "",
+    val apkVersion: String = "",
     val bankAccounts: List<BankAccount> = emptyList(),
-    val hiddenAdminTabs: List<String> = emptyList()
+    val hiddenAdminTabs: List<String> = emptyList(),
+    val adminTabsOrder: List<String> = DEFAULT_ADMIN_TABS_ORDER,
+    val emailSettings: EmailSettings = EmailSettings(),
+    val serviceAccounts: ServiceAccountsConfig = ServiceAccountsConfig()
 )
 
 data class TmdbSearchResult(
@@ -306,6 +388,45 @@ data class TmdbSearchResult(
     val posterUrl: String,
     val voteAverage: String,
     val releaseDate: String
+)
+
+data class TmdbFullDetails(
+    val id: Int,
+    val type: String,
+    val title: String,
+    val secondTitle: String? = null,
+    val overview: String = "",
+    val posterUrl: String = "",
+    val backdropUrl: String? = null,
+    val year: Int = 2026,
+    val releaseDate: String = "",
+    val runtime: String = "",
+    val imdbId: String? = null,
+    val imdbLink: String? = null,
+    val imdbRating: String? = null,
+    val country: String? = null,
+    val ottPlatform: String? = null,
+    val genreNames: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val trailerUrl: String = "",
+    val trailerTitle: String? = null,
+    val seasonCount: Int = 0
+)
+
+data class TmdbEpisodeInfo(
+    val episodeNumber: Int,
+    val title: String,
+    val description: String,
+    val duration: String,
+    val airDate: String?
+)
+
+data class TmdbSeasonDetails(
+    val seasonNumber: Int,
+    val title: String,
+    val year: Int?,
+    val airDate: String?,
+    val episodes: List<TmdbEpisodeInfo>
 )
 
 data class SyncStatusResult(
@@ -335,7 +456,12 @@ data class ExtractedLinkCandidate(
     val title: String = "",
     val url: String = "",
     val size: String = "",
-    val unit: String = "MB"
+    val unit: String = "MB",
+    val season: Int? = null,
+    val episode: Int? = null,
+    val isFullSeasonMKV: Boolean = false,
+    val isFullSeasonZIP: Boolean = false,
+    val isSample: Boolean = false
 )
 
 data class WhatsAppLookupResult(
@@ -366,9 +492,35 @@ data class BankEmailPreview(
     val snippet: String = ""
 )
 
+data class SyncDocDiff(
+    val id: String = "",
+    val title: String = "",
+    val type: String = "different", // missing_in_target | missing_in_source | different
+    val sourceJson: String = "",
+    val targetJson: String = ""
+)
+
 data class SyncDiffSummary(
     val collection: String = "",
     val missingInTarget: Int = 0,
     val missingInSource: Int = 0,
-    val different: Int = 0
+    val different: Int = 0,
+    val items: List<SyncDocDiff> = emptyList()
+)
+
+data class AndroidApkInfo(
+    val version: String = "",
+    val versionName: String = "",
+    val versionCode: Int = 1,
+    val fileName: String = "",
+    val size: String = "",
+    val updatedAt: String = "",
+    val changelog: String = "",
+    val apkUrl: String = ""
+)
+
+data class WhitelistedPhoneEntry(
+    val rawEntry: String,
+    val standardizedPhone: String,
+    val linkedUid: String?
 )

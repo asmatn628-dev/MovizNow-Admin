@@ -16,6 +16,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 object MovizColors {
     val BgPrimary = Color(0xFF09090B)      // zinc-950
@@ -36,6 +39,7 @@ object MovizColors {
     val Pink = Color(0xFFEC4899)
     val Red = Color(0xFFEF4444)
     val Cyan = Color(0xFF06B6D4)
+    val Indigo = Color(0xFF6366F1)
 }
 
 private val MovizDarkColorScheme = darkColorScheme(
@@ -96,7 +100,42 @@ fun StatusBadge(
     }
 }
 
-fun roleColor(role: String): Color = when (role.lowercase()) {
+fun parseHexColor(hex: String?, fallback: Color = MovizColors.Emerald): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return try {
+        val clean = hex.trim().removePrefix("#")
+        val normalized = if (clean.length == 3) {
+            clean.map { "$it$it" }.joinToString("")
+        } else clean
+        val parsed = normalized.toLong(16)
+        when (normalized.length) {
+            6 -> Color((0xFF000000L or parsed).toInt())
+            8 -> Color(parsed.toInt())
+            else -> fallback
+        }
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
+fun isLightHex(hex: String?): Boolean {
+    if (hex.isNullOrBlank()) return false
+    val c = hex.trim().lowercase(Locale.US)
+    if (c == "#fff" || c == "#ffffff" || c == "white") return true
+    return try {
+        var normalized = c.removePrefix("#")
+        if (normalized.length == 3) normalized = normalized.map { "$it$it" }.joinToString("")
+        if (normalized.length != 6) return false
+        val r = normalized.substring(0, 2).toInt(16)
+        val g = normalized.substring(2, 4).toInt(16)
+        val b = normalized.substring(4, 6).toInt(16)
+        ((r * 299 + g * 587 + b * 114) / 1000) >= 180
+    } catch (_: Exception) {
+        false
+    }
+}
+
+fun roleColor(role: String): Color = when (role.lowercase(Locale.US)) {
     "owner" -> MovizColors.Emerald
     "admin" -> MovizColors.Purple
     "vip" -> MovizColors.Amber
@@ -109,7 +148,7 @@ fun roleColor(role: String): Color = when (role.lowercase()) {
     else -> MovizColors.TextSecondary
 }
 
-fun roleLabel(role: String): String = when (role.lowercase()) {
+fun roleLabel(role: String): String = when (role.lowercase(Locale.US)) {
     "vip" -> "VIP"
     "basic" -> "Basic"
     "selected_content" -> "Selected Content"
@@ -122,10 +161,35 @@ fun roleLabel(role: String): String = when (role.lowercase()) {
     else -> role.replaceFirstChar { it.uppercase() }.replace("_", " ")
 }
 
-fun statusColor(status: String): Color = when (status.lowercase()) {
-    "active", "approved", "published", "added", "resolved" -> MovizColors.Emerald
-    "expired", "declined", "rejected" -> MovizColors.Red
+fun statusColor(status: String): Color = when (status.lowercase(Locale.US)) {
+    "active", "approved", "published", "added", "resolved", "ok", "working" -> MovizColors.Emerald
+    "expired", "declined", "rejected", "broken", "dead" -> MovizColors.Red
     "suspended" -> MovizColors.Pink
     "draft" -> MovizColors.TextSecondary
     else -> MovizColors.Amber
+}
+
+fun formatDurationSeconds(seconds: Long): String {
+    if (seconds <= 0) return "0m"
+    val mins = seconds / 60
+    val hrs = mins / 60
+    return when {
+        hrs > 0 -> "${hrs}h ${mins % 60}m"
+        mins > 0 -> "${mins}m"
+        else -> "${seconds}s"
+    }
+}
+
+fun formatShortDate(iso: String?): String {
+    if (iso.isNullOrBlank()) return "—"
+    if (iso == "Lifetime") return "Lifetime"
+    return try {
+        val clean = iso.substringBefore("T")
+        val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val outFmt = SimpleDateFormat("dd MMM yyyy", Locale.US)
+        val parsed = inFmt.parse(clean) ?: return clean
+        outFmt.format(parsed)
+    } catch (_: Exception) {
+        iso.substringBefore("T")
+    }
 }
