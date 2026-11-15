@@ -1,7 +1,8 @@
 package com.moviznow.admin.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,10 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
@@ -31,31 +33,22 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +60,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,18 +79,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
-import com.moviznow.admin.data.model.MovieRequestRecord
+import com.moviznow.admin.data.model.FcmStatus
 import com.moviznow.admin.data.model.UserProfile
-import com.moviznow.admin.data.model.WhitelistEntry
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.roleColor
 import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
-import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class UserFilter(val label: String) {
     ALL("All"),
@@ -106,129 +102,46 @@ private enum class UserFilter(val label: String) {
     VIP("VIP"),
     BASIC("Basic"),
     SELECTED("Selected"),
-    TRIAL("Trial"),
     MANAGERS("Managers"),
+    WHITELISTED("Whitelisted"),
     CONSHARE("ConShare"),
     ANDROID("Android"),
     WEB("Web"),
     FCM_ACTIVE("FCM Active")
 }
 
-private enum class UserSortField(val label: String) {
-    LAST_ACTIVE("Last Active"),
-    CREATED_AT("Joined"),
-    DISPLAY_NAME("Name"),
-    PHONE("Phone"),
-    EXPIRY("Expiry")
-}
-
-private enum class WhitelistFilter(val label: String) {
-    ALL("All"),
-    WHITELISTED("Whitelisted"),
-    NOT_WHITELISTED("Not Whitelisted")
-}
-
-private enum class LangFilter(val code: String, val label: String) {
-    ALL("all", "All Langs"),
-    EN("en", "EN"),
-    UR("ur", "UR"),
-    UR_ROMAN("ur-roman", "Roman UR"),
-    NONE("none", "No Lang")
-}
-
 @Composable
 fun UsersScreen(
     state: AdminUiState,
-    onRefreshUsers: () -> Unit,
     onQueueUserUpdate: (String, Map<String, Any?>) -> Unit,
     onQueueBulkUserUpdates: (Map<String, Map<String, Any?>>) -> Unit,
-    onSaveUserEditWithCascade: (UserProfile, Map<String, Any?>, Boolean) -> Unit,
     onSyncPending: () -> Unit,
     onToggleWhitelist: (UserProfile) -> Unit,
-    onLoadWhitelistEntries: () -> Unit,
-    onAddWhitelistPhone: (String) -> Unit,
-    onRemoveWhitelistEntry: (WhitelistEntry) -> Unit,
     onDeleteUser: (String) -> Unit,
     onDeleteUsersBulk: (List<String>) -> Unit,
-    onCreateOrClaimUser: (String, String, String?, String?, String, String, String?, String?) -> Unit,
-    onMergeUsers: (UserProfile, UserProfile) -> Unit,
-    onAdminResetPassword: (UserProfile, String?, Boolean, Boolean, (Boolean, String?) -> Unit) -> Unit,
-    onSendStatusEmail: (UserProfile, (Boolean, String) -> Unit) -> Unit,
-    onLoadChunkMetaDoc: () -> Unit,
-    onSaveChunkMetaDoc: (Map<String, Any?>, Set<String>, () -> Unit) -> Unit,
-    onCompareGoogleContacts: () -> Unit,
-    onSyncContactsBatch: (List<UserProfile>) -> Unit,
-    onSyncPendingContactsQueue: () -> Unit,
-    onSyncSingleContact: (UserProfile) -> Unit,
-    onUpdateUserMovieRequest: (String, MovieRequestRecord, String) -> Unit,
-    onDeleteUserMovieRequest: (String, MovieRequestRecord) -> Unit,
-    onClearManagedByFilter: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onCreateManualUser: (String, String, String?, String?, String, String, String?) -> Unit,
+    onAdminResetPassword: (UserProfile, String?, Boolean, Boolean) -> Unit,
+    onSendStatusEmail: (UserProfile) -> Unit,
+    onClearManagedByFilter: () -> Unit
 ) {
     val context = LocalContext.current
-    val currentAdmin = state.currentAdmin
-    val isManagerRole = currentAdmin?.role == "user_manager" || currentAdmin?.role == "manager"
-    val isAdminOrOwner = currentAdmin?.role == "owner" || currentAdmin?.role == "admin"
-
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(UserFilter.ALL) }
-    var sortField by remember { mutableStateOf(UserSortField.LAST_ACTIVE) }
-    var sortAscending by remember { mutableStateOf(false) }
-    var whitelistFilter by remember { mutableStateOf(WhitelistFilter.ALL) }
-    var langFilter by remember { mutableStateOf(LangFilter.ALL) }
-    var hideInvalidAccounts by remember { mutableStateOf(true) }
-    var showAdvancedFilters by remember { mutableStateOf(false) }
-
-    var detailUser by remember { mutableStateOf<UserProfile?>(null) }
-    var detailInitialTab by remember { mutableIntStateOf(0) }
+    var editingUser by remember { mutableStateOf<UserProfile?>(null) }
     var assigningUser by remember { mutableStateOf<UserProfile?>(null) }
-    var allFieldsUser by remember { mutableStateOf<UserProfile?>(null) }
-    var passwordResetUser by remember { mutableStateOf<UserProfile?>(null) }
-    var emailConfirmUser by remember { mutableStateOf<UserProfile?>(null) }
     var userToDelete by remember { mutableStateOf<UserProfile?>(null) }
-
     var showCreateUserDialog by remember { mutableStateOf(false) }
-    var showWhitelistDialog by remember { mutableStateOf(false) }
-    var showChunkMetaDialog by remember { mutableStateOf(false) }
-    var showGoogleContactsDialog by remember { mutableStateOf(false) }
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUids by remember { mutableStateOf(setOf<String>()) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
-    var showBulkRoleDialog by remember { mutableStateOf(false) }
-    var showMergeDialog by remember { mutableStateOf(false) }
 
-    val userLookup = remember(state.users) {
-        state.users.associateBy { it.uid }
-    }
-
-    val filteredUsers = remember(
-        state.users,
-        searchQuery,
-        activeFilter,
-        sortField,
-        sortAscending,
-        whitelistFilter,
-        langFilter,
-        hideInvalidAccounts,
-        state.managedByFilterUid,
-        state.fcmRegisteredUids,
-        state.fcmRegisteredEmails,
-        currentAdmin?.uid,
-        isManagerRole
-    ) {
-        val tokens = searchQuery.trim().lowercase(Locale.US)
-            .split(Regex("\\s+"))
-            .filter { it.isNotBlank() }
-
-        val list = state.users.filter { u ->
-            if (u.role == "owner" || u.status == "deleted") return@filter false
-            if (isManagerRole && u.managedBy != currentAdmin?.uid) return@filter false
-            if (state.managedByFilterUid != null && u.managedBy != state.managedByFilterUid) return@filter false
-            if (hideInvalidAccounts && !ChunkCodec.isValidAccountUser(u)) return@filter false
-
+    val filteredUsers = remember(state.users, searchQuery, activeFilter, state.managedByFilterUid) {
+        val q = searchQuery.trim().lowercase()
+        state.users.filter { u ->
+            val matchManager = state.managedByFilterUid == null || u.managedBy == state.managedByFilterUid
             val matchesFilter = when (activeFilter) {
-                UserFilter.ALL -> true
+                UserFilter.ALL -> u.status != "deleted"
                 UserFilter.ACTIVE -> u.status == "active"
                 UserFilter.PENDING -> u.status == "pending"
                 UserFilter.EXPIRED -> u.status == "expired"
@@ -236,78 +149,36 @@ fun UsersScreen(
                 UserFilter.VIP -> u.role == "vip"
                 UserFilter.BASIC -> u.role == "basic"
                 UserFilter.SELECTED -> u.role == "selected_content"
-                UserFilter.TRIAL -> u.role == "trial"
                 UserFilter.MANAGERS -> u.isUserManager || u.role == "user_manager" || u.role == "manager"
+                UserFilter.WHITELISTED -> u.isWhitelisted
                 UserFilter.CONSHARE -> u.conshare
                 UserFilter.ANDROID -> u.isAndroidUser
                 UserFilter.WEB -> u.web
-                UserFilter.FCM_ACTIVE -> isUserFcmActive(u, state)
+                UserFilter.FCM_ACTIVE -> u.fcmStatus == FcmStatus.ACTIVE
             }
-            if (!matchesFilter) return@filter false
-
-            val matchesWhitelist = when (whitelistFilter) {
-                WhitelistFilter.ALL -> true
-                WhitelistFilter.WHITELISTED -> u.isWhitelisted
-                WhitelistFilter.NOT_WHITELISTED -> !u.isWhitelisted && !u.isGoogleUser
-            }
-            if (!matchesWhitelist) return@filter false
-
-            val userLang = u.preferredLanguage?.trim()?.lowercase(Locale.US).orEmpty()
-            val matchesLang = when (langFilter) {
-                LangFilter.ALL -> true
-                LangFilter.NONE -> userLang.isBlank()
-                else -> userLang == langFilter.code
-            }
-            if (!matchesLang) return@filter false
-
-            if (tokens.isEmpty()) true else {
-                val haystack = buildString {
-                    append(u.effectiveName).append(' ')
-                    append(u.displayName).append(' ')
-                    append(u.email).append(' ')
-                    append(u.phone.orEmpty()).append(' ')
-                    append(u.uid).append(' ')
-                    append(u.city.orEmpty()).append(' ')
-                    append(u.preferredLanguage.orEmpty()).append(' ')
-                    append(u.deviceOs.orEmpty()).append(' ')
-                    append(u.deviceModel.orEmpty()).append(' ')
-                    append(u.deviceType.orEmpty())
-                }.lowercase(Locale.US)
-                tokens.all { haystack.contains(it) }
-            }
+            val matchesQuery = q.isEmpty() ||
+                u.effectiveName.lowercase().contains(q) ||
+                u.email.lowercase().contains(q) ||
+                u.phone.orEmpty().lowercase().contains(q) ||
+                u.city.orEmpty().lowercase().contains(q) ||
+                u.uid.lowercase().contains(q)
+            matchManager && matchesFilter && matchesQuery
         }
-
-        val comparator = when (sortField) {
-            UserSortField.LAST_ACTIVE -> compareBy<UserProfile> { ChunkCodec.parseIsoMillis(it.lastActive) ?: 0L }
-            UserSortField.CREATED_AT -> compareBy { ChunkCodec.parseIsoMillis(it.createdAt) ?: 0L }
-            UserSortField.DISPLAY_NAME -> compareBy { it.effectiveName.lowercase(Locale.US) }
-            UserSortField.PHONE -> compareBy { it.phone.orEmpty() }
-            UserSortField.EXPIRY -> compareBy {
-                when {
-                    it.expiryDate == "Lifetime" -> Long.MAX_VALUE
-                    it.expiryDate.isNullOrBlank() -> 0L
-                    else -> ChunkCodec.parseIsoMillis(it.expiryDate) ?: 0L
-                }
-            }
-        }
-        if (sortAscending) list.sortedWith(comparator) else list.sortedWith(comparator.reversed())
     }
-
-    val pendingContactsCount = state.googleContactsConfig.pendingSyncUids.size
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (state.managedByFilterUid != null) {
-            val mgr = userLookup[state.managedByFilterUid]
+            val mgr = state.users.find { it.uid == state.managedByFilterUid }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = MovizColors.Sky.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -328,7 +199,7 @@ fun UsersScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = MovizColors.Emerald.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f))
@@ -365,196 +236,56 @@ fun UsersScreen(
             }
         }
 
-        // Top Search + Toolbar
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search name, email, phone, device...", fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear search")
-                            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search name, email, phone, city...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = null)
                         }
-                    },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MovizColors.Emerald,
-                        unfocusedBorderColor = MovizColors.Border,
-                        focusedContainerColor = MovizColors.BgSurface,
-                        unfocusedContainerColor = MovizColors.BgSurface,
-                        focusedTextColor = MovizColors.TextPrimary,
-                        unfocusedTextColor = MovizColors.TextPrimary
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = { showCreateUserDialog = true },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Add / Claim User", tint = MovizColors.Emerald)
-                }
-            }
-
-            // Secondary Action Toolbar (Refresh, Whitelist, Google Contacts, ChunkMeta, Advanced Filters, Bulk Select)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onRefreshUsers,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
-                    Text(" Refresh", fontSize = 11.sp)
-                }
-
-                OutlinedButton(
-                    onClick = { showWhitelistDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
-                    Text(" Whitelist", fontSize = 11.sp)
-                }
-
-                if (isAdminOrOwner) {
-                    OutlinedButton(
-                        onClick = { showGoogleContactsDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        if (pendingContactsCount > 0) {
-                            BadgedBox(badge = {
-                                Badge(containerColor = MovizColors.Amber, contentColor = Color.Black) {
-                                    Text("$pendingContactsCount", fontSize = 9.sp)
-                                }
-                            }) {
-                                Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
-                            }
-                        } else {
-                            Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
-                        }
-                        Text(" Contacts", fontSize = 11.sp)
                     }
-
-                    OutlinedButton(
-                        onClick = { showChunkMetaDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Purple)
-                        Text(" ChunkMeta", fontSize = 11.sp)
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { showAdvancedFilters = !showAdvancedFilters },
-                    border = BorderStroke(1.dp, if (showAdvancedFilters) MovizColors.Emerald else MovizColors.BorderMuted),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (showAdvancedFilters) MovizColors.Emerald else MovizColors.TextSecondary)
-                    Text(" Sort/Lang", fontSize = 11.sp)
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        selectionMode = !selectionMode
-                        if (!selectionMode) selectedUids = emptySet()
-                    },
-                    border = BorderStroke(1.dp, if (selectionMode) MovizColors.Emerald else MovizColors.BorderMuted),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.CheckBox, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary)
-                    Text(" Bulk", fontSize = 11.sp)
-                }
-            }
-        }
-
-        // Advanced Sort, Language, Whitelist & Hide Anonymous Panel
-        if (showAdvancedFilters) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MovizColors.Emerald,
+                    unfocusedBorderColor = MovizColors.Border,
+                    focusedContainerColor = MovizColors.BgSurface,
+                    unfocusedContainerColor = MovizColors.BgSurface,
+                    focusedTextColor = MovizColors.TextPrimary,
+                    unfocusedTextColor = MovizColors.TextPrimary
+                ),
                 shape = RoundedCornerShape(12.dp),
-                color = MovizColors.BgSurface,
-                border = BorderStroke(1.dp, MovizColors.Border)
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sort By", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = { sortAscending = !sortAscending },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Icon(if (sortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(13.dp))
-                                Text(if (sortAscending) " Asc" else " Desc", fontSize = 10.sp)
-                            }
-                            TextButton(onClick = {
-                                searchQuery = ""
-                                activeFilter = UserFilter.ALL
-                                sortField = UserSortField.LAST_ACTIVE
-                                sortAscending = false
-                                whitelistFilter = WhitelistFilter.ALL
-                                langFilter = LangFilter.ALL
-                                hideInvalidAccounts = true
-                            }) { Text("Reset", fontSize = 11.sp, color = MovizColors.Amber) }
-                        }
-                    }
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UserSortField.entries.forEach { sf ->
-                            FilterChip(
-                                selected = sortField == sf,
-                                onClick = { sortField = sf },
-                                label = { Text(sf.label, fontSize = 10.sp) }
-                            )
-                        }
-                    }
+                modifier = Modifier.weight(1f)
+            )
 
-                    Text("Language", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LangFilter.entries.forEach { lf ->
-                            FilterChip(
-                                selected = langFilter == lf,
-                                onClick = { langFilter = lf },
-                                label = { Text(lf.label, fontSize = 10.sp) }
-                            )
-                        }
-                    }
-
-                    Text("Whitelist Status", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WhitelistFilter.entries.forEach { wf ->
-                            FilterChip(
-                                selected = whitelistFilter == wf,
-                                onClick = { whitelistFilter = wf },
-                                label = { Text(wf.label, fontSize = 10.sp) }
-                            )
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Hide Anonymous & Invalid Accounts", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                        Switch(
-                            checked = hideInvalidAccounts,
-                            onCheckedChange = { hideInvalidAccounts = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald)
-                        )
-                    }
+            IconButton(
+                onClick = {
+                    selectionMode = !selectionMode
+                    if (!selectionMode) selectedUids = emptySet()
                 }
+            ) {
+                Icon(
+                    Icons.Default.CheckBox,
+                    contentDescription = "Bulk Select",
+                    tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary
+                )
+            }
+
+            IconButton(onClick = { showCreateUserDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "Add User", tint = MovizColors.Emerald)
             }
         }
 
-        // Bulk Actions Bar
         if (selectionMode) {
             Surface(
                 modifier = Modifier
@@ -573,7 +304,7 @@ fun UsersScreen(
                         Text("${selectedUids.size} selected", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = {
-                                selectedUids = filteredUsers.filter { it.role != "owner" && it.uid != currentAdmin?.uid }.map { it.uid }.toSet()
+                                selectedUids = filteredUsers.filter { it.role != "owner" }.map { it.uid }.toSet()
                             }) { Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald) }
                             TextButton(onClick = { selectedUids = emptySet() }) {
                                 Text("Clear", fontSize = 11.sp, color = MovizColors.TextSecondary)
@@ -588,28 +319,12 @@ fun UsersScreen(
                             OutlinedButton(onClick = {
                                 val map = selectedUids.associateWith { mapOf<String, Any?>("status" to "active") }
                                 onQueueBulkUserUpdates(map)
-                            }) { Text("Set Active", fontSize = 11.sp, color = MovizColors.Emerald) }
+                            }) { Text("Set Active", fontSize = 11.sp) }
 
                             OutlinedButton(onClick = {
-                                val map = selectedUids.associateWith { mapOf<String, Any?>("status" to "pending") }
+                                val map = selectedUids.associateWith { mapOf<String, Any?>("role" to "vip") }
                                 onQueueBulkUserUpdates(map)
-                            }) { Text("Set Pending", fontSize = 11.sp, color = MovizColors.Amber) }
-
-                            OutlinedButton(onClick = {
-                                val map = selectedUids.associateWith { mapOf<String, Any?>("status" to "expired") }
-                                onQueueBulkUserUpdates(map)
-                            }) { Text("Set Expired", fontSize = 11.sp, color = MovizColors.Red) }
-
-                            if (isAdminOrOwner) {
-                                OutlinedButton(onClick = {
-                                    val map = selectedUids.associateWith { mapOf<String, Any?>("status" to "suspended") }
-                                    onQueueBulkUserUpdates(map)
-                                }) { Text("Suspend", fontSize = 11.sp, color = MovizColors.Pink) }
-                            }
-
-                            OutlinedButton(onClick = { showBulkRoleDialog = true }) {
-                                Text("Set Role", fontSize = 11.sp)
-                            }
+                            }) { Text("Set VIP", fontSize = 11.sp) }
 
                             OutlinedButton(onClick = {
                                 val map = selectedUids.associateWith { uid ->
@@ -622,38 +337,20 @@ fun UsersScreen(
                                 onQueueBulkUserUpdates(map)
                             }) { Text("+1 Month", fontSize = 11.sp, color = MovizColors.Emerald) }
 
-                            if (isAdminOrOwner) {
-                                OutlinedButton(onClick = {
-                                    val targets = state.users.filter { selectedUids.contains(it.uid) }
-                                    onSyncContactsBatch(targets)
-                                }) {
-                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(13.dp), tint = MovizColors.Sky)
-                                    Text(" Sync Contacts", fontSize = 11.sp, color = MovizColors.Sky)
-                                }
-
-                                if (selectedUids.size == 2) {
-                                    OutlinedButton(onClick = { showMergeDialog = true }) {
-                                        Icon(Icons.Default.MergeType, contentDescription = null, modifier = Modifier.size(13.dp), tint = MovizColors.Purple)
-                                        Text(" Merge 2", fontSize = 11.sp, color = MovizColors.Purple)
-                                    }
-                                }
-
-                                OutlinedButton(
-                                    onClick = { showBulkDeleteConfirm = true },
-                                    border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
-                                ) { Text("Delete (${selectedUids.size})", fontSize = 11.sp, color = MovizColors.Red) }
-                            }
+                            OutlinedButton(
+                                onClick = { showBulkDeleteConfirm = true },
+                                border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
+                            ) { Text("Delete (${selectedUids.size})", fontSize = 11.sp, color = MovizColors.Red) }
                         }
                     }
                 }
             }
         }
 
-        // Quick Filter Chips
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             UserFilter.entries.forEach { filter ->
@@ -686,75 +383,46 @@ fun UsersScreen(
             items(filteredUsers, key = { it.uid }) { user ->
                 UserAdminCard(
                     user = user,
-                    state = state,
-                    managerName = user.managedBy?.let { userLookup[it]?.effectiveName ?: it },
-                    referrerName = user.referredBy?.let { rid ->
-                        state.users.find {
-                            it.uid == rid || it.email.equals(rid, ignoreCase = true) ||
-                                ChunkCodec.standardizePhone(it.phone) == ChunkCodec.standardizePhone(rid)
-                        }?.effectiveName ?: rid
-                    },
                     hasPending = state.pendingUserUpdates.containsKey(user.uid),
                     selectionMode = selectionMode,
                     isSelected = selectedUids.contains(user.uid),
-                    isAdminOrOwner = isAdminOrOwner,
-                    canDelete = isAdminOrOwner && user.role != "owner" && user.uid != currentAdmin?.uid,
                     onToggleSelect = {
                         if (user.role != "owner") {
                             selectedUids = if (selectedUids.contains(user.uid)) selectedUids - user.uid else selectedUids + user.uid
                         }
                     },
-                    onOpenDetails = {
-                        detailInitialTab = 0
-                        detailUser = user
-                    },
-                    onOpenEdit = {
-                        detailInitialTab = 1
-                        detailUser = user
-                    },
+                    onClick = { editingUser = user },
                     onWhatsApp = {
-                        val ok = openWhatsAppSmartReminder(context, user, state.appSettings.headerText)
-                        if (!ok) onShowMessage("User does not have a WhatsApp number set")
+                        val digits = ChunkCodec.standardizePhone(user.phone).removePrefix("+")
+                        if (digits.isNotBlank()) {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")))
+                        }
                     },
-                    onSendEmail = { emailConfirmUser = user },
+                    onSendEmail = { onSendStatusEmail(user) },
                     onAssignContent = { assigningUser = user },
-                    onOpenAllFields = { allFieldsUser = user },
-                    onToggleWhitelist = { onToggleWhitelist(user) },
-                    onSyncGoogleContact = { onSyncSingleContact(user) },
                     onDelete = { userToDelete = user }
                 )
             }
         }
     }
 
-    // ==================== DIALOGS ====================
-
-    detailUser?.let { target ->
+    editingUser?.let { target ->
         val freshUser = state.users.find { it.uid == target.uid } ?: target
-        UserDetailsAndEditDialog(
+        UserEditDialog(
             user = freshUser,
-            state = state,
-            initialTab = detailInitialTab,
-            onDismiss = { detailUser = null },
-            onSaveEditWithCascade = onSaveUserEditWithCascade,
-            onSaveNotificationPrefs = { uid, updates -> onQueueUserUpdate(uid, updates) },
-            onRemovePermission = { u, perm ->
-                val nextPerms = u.permissions.filterNot { it == perm }
-                onQueueUserUpdate(u.uid, mapOf("permissions" to nextPerms))
+            onDismiss = { editingUser = null },
+            onSaveFields = { fields ->
+                onQueueUserUpdate(freshUser.uid, fields)
+                editingUser = null
             },
-            onRemoveAssignedContent = { u, cid ->
-                val nextIds = u.assignedContent.filterNot { it == cid }
-                onQueueUserUpdate(u.uid, mapOf("assignedContent" to nextIds))
+            onToggleWhitelist = { onToggleWhitelist(freshUser) },
+            onAdminResetPassword = { newPw, reqReset, clearPw ->
+                onAdminResetPassword(freshUser, newPw, reqReset, clearPw)
             },
-            onOpenAssignContent = { u -> assigningUser = u },
-            onOpenAllFields = { u -> allFieldsUser = u },
-            onOpenPasswordReset = { u -> passwordResetUser = u },
-            onOpenStatusEmail = { u -> emailConfirmUser = u },
-            onToggleWhitelist = onToggleWhitelist,
-            onSyncGoogleContact = onSyncSingleContact,
-            onUpdateUserRequest = onUpdateUserMovieRequest,
-            onDeleteUserRequest = onDeleteUserMovieRequest,
-            onShowMessage = onShowMessage
+            onOpenAssignContent = {
+                editingUser = null
+                assigningUser = freshUser
+            }
         )
     }
 
@@ -771,162 +439,14 @@ fun UsersScreen(
         )
     }
 
-    allFieldsUser?.let { target ->
-        val freshUser = state.users.find { it.uid == target.uid } ?: target
-        UserDataFieldsDialog(
-            user = freshUser,
-            onSaveUserFields = { delta ->
-                onQueueUserUpdate(freshUser.uid, delta)
-            },
-            onDismiss = { allFieldsUser = null }
-        )
-    }
-
-    passwordResetUser?.let { target ->
-        val freshUser = state.users.find { it.uid == target.uid } ?: target
-        AdminPasswordResetDialog(
-            user = freshUser,
-            onResetPassword = onAdminResetPassword,
-            onDismiss = { passwordResetUser = null }
-        )
-    }
-
-    emailConfirmUser?.let { target ->
-        val freshUser = state.users.find { it.uid == target.uid } ?: target
-        SendEmailConfirmDialog(
-            user = freshUser,
-            onSendConfirmed = onSendStatusEmail,
-            onDismiss = { emailConfirmUser = null }
-        )
-    }
-
-    if (showWhitelistDialog) {
-        PhoneWhitelistDialog(
-            entries = state.whitelistEntries,
-            isLoading = state.isLoadingWhitelist,
-            onRefresh = onLoadWhitelistEntries,
-            onAddPhone = onAddWhitelistPhone,
-            onRemoveEntry = onRemoveWhitelistEntry,
-            onDismiss = { showWhitelistDialog = false }
-        )
-    }
-
-    if (showChunkMetaDialog) {
-        ChunkMetaDocDialog(
-            chunkMetaDoc = state.chunkMetaDoc,
-            isLoading = state.isLoadingChunkMeta,
-            isSaving = state.isSavingChunkMeta,
-            onRefresh = onLoadChunkMetaDoc,
-            onSave = onSaveChunkMetaDoc,
-            onDismiss = { showChunkMetaDialog = false }
-        )
-    }
-
-    if (showGoogleContactsDialog) {
-        GoogleContactsCompareDialog(
-            config = state.googleContactsConfig,
-            report = state.contactsReport,
-            isComparing = state.isComparingContacts,
-            isSyncing = state.isSyncingContacts,
-            syncProgress = state.contactsSyncProgress,
-            onRefreshCompare = onCompareGoogleContacts,
-            onSyncSelected = onSyncContactsBatch,
-            onSyncPendingQueue = onSyncPendingContactsQueue,
-            onDismiss = { showGoogleContactsDialog = false }
-        )
-    }
-
     if (showCreateUserDialog) {
-        AddOrClaimUserDialog(
-            currentAdmin = currentAdmin,
-            allUsers = state.users,
+        CreateManualUserDialog(
             onDismiss = { showCreateUserDialog = false },
-            onCreateOrClaim = onCreateOrClaimUser
+            onCreate = { email, name, phone, city, role, status, expiry ->
+                onCreateManualUser(email, name, phone, city, role, status, expiry)
+                showCreateUserDialog = false
+            }
         )
-    }
-
-    if (showBulkRoleDialog) {
-        val roles = if (isManagerRole) {
-            listOf("vip", "basic", "user", "trial")
-        } else {
-            listOf("vip", "basic", "selected_content", "trial", "user", "user_manager", "content_manager", "manager", "admin")
-        }
-        var chosenRole by remember { mutableStateOf("vip") }
-        AlertDialog(
-            onDismissRequest = { showBulkRoleDialog = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Assign Role (${selectedUids.size} users)", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    roles.forEach { r ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (chosenRole == r) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
-                            border = BorderStroke(1.dp, if (chosenRole == r) MovizColors.Emerald else MovizColors.Border),
-                            modifier = Modifier.fillMaxWidth().clickable { chosenRole = r }
-                        ) {
-                            Text(roleLabel(r), color = MovizColors.TextPrimary, modifier = Modifier.padding(10.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val map = selectedUids.associateWith { mapOf<String, Any?>("role" to chosenRole) }
-                        onQueueBulkUserUpdates(map)
-                        showBulkRoleDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) { Text("Apply Role", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { showBulkRoleDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showMergeDialog && selectedUids.size == 2) {
-        val pair = selectedUids.mapNotNull { userLookup[it] }
-        if (pair.size == 2) {
-            var keepFirst by remember { mutableStateOf(true) }
-            val primary = if (keepFirst) pair[0] else pair[1]
-            val secondary = if (keepFirst) pair[1] else pair[0]
-            AlertDialog(
-                onDismissRequest = { showMergeDialog = false },
-                containerColor = MovizColors.BgSurface,
-                title = { Text("Merge 2 User Accounts", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Pick which account stays as Primary (kept) and which gets merged & deleted:", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                        listOf(true to pair[0], false to pair[1]).forEach { (isFirst, u) ->
-                            val selected = keepFirst == isFirst
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
-                                border = BorderStroke(1.dp, if (selected) MovizColors.Emerald else MovizColors.Border),
-                                modifier = Modifier.fillMaxWidth().clickable { keepFirst = isFirst }
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(if (selected) "KEEP PRIMARY: ${u.effectiveName}" else "MERGE & DELETE: ${u.effectiveName}", color = if (selected) MovizColors.Emerald else MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    Text("${u.email.ifBlank { "No email" }} • ${u.phone ?: "No phone"}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            onMergeUsers(primary, secondary)
-                            selectedUids = emptySet()
-                            selectionMode = false
-                            showMergeDialog = false
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                    ) { Text("Merge Accounts", fontWeight = FontWeight.Bold) }
-                },
-                dismissButton = { TextButton(onClick = { showMergeDialog = false }) { Text("Cancel") } }
-            )
-        }
     }
 
     if (showBulkDeleteConfirm) {
@@ -934,7 +454,7 @@ fun UsersScreen(
             onDismissRequest = { showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedUids.size} Users?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("This permanently deletes the selected accounts from Firebase Auth, Firestore chunks, and Whitelist.", color = MovizColors.TextSecondary) },
+            text = { Text("This permanently deletes the selected accounts from Firebase Auth & Firestore.", color = MovizColors.TextSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -959,7 +479,7 @@ fun UsersScreen(
             title = { Text("Delete User?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Permanently delete ${target.effectiveName} (${target.email.ifBlank { target.phone ?: target.uid }})?",
+                    "Permanently delete ${target.effectiveName} (${target.email})?",
                     color = MovizColors.TextSecondary
                 )
             },
@@ -986,35 +506,20 @@ fun UsersScreen(
 @Composable
 private fun UserAdminCard(
     user: UserProfile,
-    state: AdminUiState,
-    managerName: String?,
-    referrerName: String?,
     hasPending: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
-    isAdminOrOwner: Boolean,
-    canDelete: Boolean,
     onToggleSelect: () -> Unit,
-    onOpenDetails: () -> Unit,
-    onOpenEdit: () -> Unit,
+    onClick: () -> Unit,
     onWhatsApp: () -> Unit,
     onSendEmail: () -> Unit,
     onAssignContent: () -> Unit,
-    onOpenAllFields: () -> Unit,
-    onToggleWhitelist: () -> Unit,
-    onSyncGoogleContact: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val isOnline = remember(user.lastActive) { ChunkCodec.isOnlineNow(user.lastActive) }
-    val relActive = remember(user.lastActive) { ChunkCodec.formatRelativeTime(user.lastActive) }
-    val fcmReg = remember(user, state.fcmRegisteredUids, state.fcmRegisteredEmails) { isUserFcmRegistered(user, state) }
-    val fcmAct = remember(user, state.fcmRegisteredUids, state.fcmRegisteredEmails) { isUserFcmActive(user, state) }
-    val isSyncingSingle = state.singleSyncingUserId == user.uid
-
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = if (selectionMode) onToggleSelect else onOpenDetails),
+            .clickable(onClick = if (selectionMode) onToggleSelect else onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgSurface,
         border = BorderStroke(
@@ -1036,38 +541,27 @@ private fun UserAdminCard(
                     )
                 }
 
-                Box {
-                    if (!user.photoURL.isNullOrBlank()) {
-                        AsyncImage(
-                            model = user.photoURL,
-                            contentDescription = user.effectiveName,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                        )
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = MovizColors.BgElevated,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = user.effectiveName.firstOrNull()?.uppercase() ?: "?",
-                                    color = MovizColors.TextSecondary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                if (!user.photoURL.isNullOrBlank()) {
+                    AsyncImage(
+                        model = user.photoURL,
+                        contentDescription = user.effectiveName,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = MovizColors.BgElevated,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = user.effectiveName.firstOrNull()?.uppercase() ?: "?",
+                                color = MovizColors.TextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                    }
-                    if (isOnline) {
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .align(Alignment.BottomEnd)
-                                .clip(CircleShape)
-                                .background(MovizColors.Emerald)
-                        )
                     }
                 }
 
@@ -1084,9 +578,6 @@ private fun UserAdminCard(
                         )
                         if (!user.city.isNullOrBlank()) {
                             Text(text = "(${user.city})", color = MovizColors.TextMuted, fontSize = 12.sp)
-                        }
-                        if (user.uid.startsWith("pending_")) {
-                            StatusBadge(text = "Pending Auth", color = MovizColors.Amber)
                         }
                     }
 
@@ -1108,11 +599,10 @@ private fun UserAdminCard(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, tint = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(12.dp))
                         Text(
-                            text = if (isOnline) "Online now" else "Active: $relActive",
-                            color = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
-                            fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal,
+                            text = "Active: ${user.lastActive?.take(16)?.replace("T", " ") ?: "Never"}",
+                            color = MovizColors.TextMuted,
                             fontSize = 11.sp
                         )
                     }
@@ -1121,13 +611,13 @@ private fun UserAdminCard(
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     StatusBadge(text = roleLabel(user.role), color = roleColor(user.role))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge(text = user.status.uppercase(Locale.US), color = statusColor(user.status))
+                        StatusBadge(text = user.status.uppercase(), color = statusColor(user.status))
                         Icon(
-                            imageVector = if (fcmAct) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+                            imageVector = if (user.fcmStatus == FcmStatus.ACTIVE) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
                             contentDescription = null,
-                            tint = when {
-                                fcmAct -> MovizColors.Emerald
-                                fcmReg -> MovizColors.Amber
+                            tint = when (user.fcmStatus) {
+                                FcmStatus.ACTIVE -> MovizColors.Emerald
+                                FcmStatus.DISABLED_IN_SETTINGS -> MovizColors.Amber
                                 else -> MovizColors.TextMuted
                             },
                             modifier = Modifier.size(15.dp)
@@ -1143,7 +633,7 @@ private fun UserAdminCard(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                    modifier = Modifier.weight(1f)
                 ) {
                     if (user.web) {
                         StatusBadge(text = "Web", color = MovizColors.Blue) {
@@ -1155,14 +645,9 @@ private fun UserAdminCard(
                             Icon(Icons.Default.Smartphone, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(10.dp))
                         }
                     }
-                    if (!user.phone.isNullOrBlank()) {
-                        Box(modifier = Modifier.clickable { onToggleWhitelist() }) {
-                            StatusBadge(
-                                text = if (user.isWhitelisted) "Whitelisted" else "Not Whitelisted",
-                                color = if (user.isWhitelisted) MovizColors.Emerald else MovizColors.Amber
-                            ) {
-                                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = if (user.isWhitelisted) MovizColors.Emerald else MovizColors.Amber, modifier = Modifier.size(10.dp))
-                            }
+                    if (user.isWhitelisted) {
+                        StatusBadge(text = "Whitelisted", color = MovizColors.Emerald) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(10.dp))
                         }
                     }
                     if (user.conshare) {
@@ -1170,17 +655,10 @@ private fun UserAdminCard(
                             Icon(Icons.Default.Share, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(10.dp))
                         }
                     }
-                    if (!managerName.isNullOrBlank()) {
-                        StatusBadge(text = "Mgr: $managerName", color = MovizColors.Cyan)
-                    }
-                    if (!referrerName.isNullOrBlank()) {
-                        StatusBadge(text = "Ref: $referrerName", color = MovizColors.Sky)
-                    }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = ChunkCodec.formatExpiryDisplay(user.expiryDate),
+                    text = user.expiryDate?.take(10) ?: "No Expiry",
                     color = if (user.status == "expired") MovizColors.Red else MovizColors.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -1194,9 +672,9 @@ private fun UserAdminCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = onWhatsApp, enabled = !user.phone.isNullOrBlank(), modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = if (!user.phone.isNullOrBlank()) MovizColors.Emerald else MovizColors.TextMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = onSendEmail, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Email, contentDescription = "Status Email", tint = MovizColors.Sky, modifier = Modifier.size(18.dp))
@@ -1204,24 +682,12 @@ private fun UserAdminCard(
                     IconButton(onClick = onAssignContent, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Movie, contentDescription = "Assign Content", tint = MovizColors.Pink, modifier = Modifier.size(18.dp))
                     }
-                    if (isAdminOrOwner) {
-                        IconButton(onClick = onOpenAllFields, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.Tune, contentDescription = "All Fields", tint = MovizColors.Purple, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onSyncGoogleContact, enabled = !isSyncingSingle, modifier = Modifier.size(34.dp)) {
-                            if (isSyncingSingle) {
-                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = MovizColors.Emerald)
-                            } else {
-                                Icon(Icons.Default.Sync, contentDescription = "Sync Contact", tint = MovizColors.Amber, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onOpenEdit, modifier = Modifier.size(34.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextPrimary, modifier = Modifier.size(18.dp))
                     }
-                    if (canDelete) {
+                    if (user.role != "owner") {
                         IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(18.dp))
                         }
@@ -1230,4 +696,279 @@ private fun UserAdminCard(
             }
         }
     }
+}
+
+@Composable
+private fun UserEditDialog(
+    user: UserProfile,
+    onDismiss: () -> Unit,
+    onSaveFields: (Map<String, Any?>) -> Unit,
+    onToggleWhitelist: () -> Unit,
+    onAdminResetPassword: (String?, Boolean, Boolean) -> Unit,
+    onOpenAssignContent: () -> Unit
+) {
+    var tab by remember { mutableIntStateOf(0) } // 0 = Edit, 1 = Security/Password, 2 = Activity/Orders
+    var displayName by remember { mutableStateOf(user.displayName) }
+    var role by remember { mutableStateOf(user.role) }
+    var status by remember { mutableStateOf(user.status) }
+    var expiryDate by remember { mutableStateOf(user.expiryDate.orEmpty()) }
+    var conshare by remember { mutableStateOf(user.conshare) }
+    var isUserManager by remember { mutableStateOf(user.isUserManager) }
+    var phone by remember { mutableStateOf(user.phone.orEmpty()) }
+    var city by remember { mutableStateOf(user.city.orEmpty()) }
+
+    var tempPassword by remember { mutableStateOf("moviznow123") }
+    var requirePwReset by remember { mutableStateOf(user.requirePasswordReset) }
+
+    val roles = listOf("user", "basic", "vip", "selected_content", "trial", "user_manager", "content_manager", "manager", "admin")
+    val statuses = listOf("pending", "active", "expired", "suspended")
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(user.email.ifBlank { user.uid }, color = MovizColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.TextSecondary)
+                    }
+                }
+
+                TabRow(selectedTabIndex = tab, containerColor = MovizColors.BgElevated, contentColor = MovizColors.Emerald) {
+                    listOf("Account", "Password", "Activity").forEachIndexed { idx, lbl ->
+                        Tab(selected = tab == idx, onClick = { tab = idx }, text = { Text(lbl, fontSize = 12.sp) })
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .height(440.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (tab) {
+                        0 -> {
+                            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                            Text("Role", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                roles.forEach { r ->
+                                    FilterChip(selected = role == r, onClick = { role = r }, label = { Text(roleLabel(r), fontSize = 11.sp) })
+                                }
+                            }
+
+                            Text("Status", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                statuses.forEach { s ->
+                                    FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.uppercase(), fontSize = 11.sp) })
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = expiryDate,
+                                onValueChange = { expiryDate = it },
+                                label = { Text("Expiry Date (ISO or Lifetime)") },
+                                leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                listOf(1 to "+1M", 3 to "+3M", 6 to "+6M", 12 to "+1Y").forEach { (m, label) ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            expiryDate = ChunkCodec.extendExpiryIso(expiryDate.ifBlank { null }, m)
+                                            status = "active"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text(label, fontSize = 11.sp, color = MovizColors.Emerald) }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        expiryDate = "Lifetime"
+                                        status = "active"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Lifetime", fontSize = 11.sp, color = MovizColors.Amber) }
+                            }
+
+                            OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("ConShare Permission", color = MovizColors.TextPrimary, fontSize = 14.sp)
+                                Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("User Manager Flag", color = MovizColors.TextPrimary, fontSize = 14.sp)
+                                Switch(checked = isUserManager, onCheckedChange = { isUserManager = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onToggleWhitelist, modifier = Modifier.weight(1f)) {
+                                    Text(if (user.isWhitelisted) "Remove Whitelist" else "Whitelist Phone", fontSize = 12.sp)
+                                }
+                                OutlinedButton(onClick = onOpenAssignContent, modifier = Modifier.weight(1f)) {
+                                    Text("Assigned (${user.assignedContent.size})", fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MovizColors.BgElevated,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Default.Key, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(18.dp))
+                                        Text("Admin Password Reset", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    }
+                                    Text(
+                                        text = "Password Set: ${if (user.hasPassword) "Yes" else "No"} • Force Reset: ${if (user.requirePasswordReset) "Yes" else "No"}",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    OutlinedTextField(
+                                        value = tempPassword,
+                                        onValueChange = { tempPassword = it },
+                                        label = { Text("New / Temporary Password") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Require password change on login", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                                        Switch(checked = requirePwReset, onCheckedChange = { requirePwReset = it })
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { onAdminResetPassword(tempPassword, requirePwReset, false) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Set Password", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                        OutlinedButton(
+                                            onClick = { onAdminResetPassword(null, false, true) },
+                                            border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f)),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Clear Password", fontSize = 12.sp, color = MovizColors.Red) }
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            val mins = (user.timeSpent / 60).coerceAtLeast(0)
+                            Text(
+                                text = "Sessions: ${user.sessionsCount} • Watch Time: ${mins}m • Device: ${user.deviceModel ?: user.deviceOs ?: "Unknown"}",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text("Orders (${user.orders.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            user.orders.take(10).forEach { o ->
+                                Text("• #${o.id.takeLast(6)} • Rs ${o.amount.roundToInt()} • ${o.status.uppercase()}", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                            }
+                            Text("Watch Later: ${user.watchLater.size} • Favorites: ${user.favorites.size}", color = MovizColors.Sky, fontSize = 12.sp)
+                            Text("Top Clicks (${user.clickHistory.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            user.clickHistory.take(12).forEach { c ->
+                                Text("• ${c.title} (${c.clicks}x)", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = MovizColors.TextSecondary)
+                    }
+                    if (tab == 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val fields = mutableMapOf<String, Any?>(
+                                    "displayName" to displayName.trim(),
+                                    "role" to role,
+                                    "status" to status,
+                                    "conshare" to conshare,
+                                    "isUserManager" to isUserManager,
+                                    "phone" to phone.trim(),
+                                    "city" to city.trim(),
+                                    "expiryDate" to (expiryDate.trim().ifBlank { "__DELETE_FIELD__" })
+                                )
+                                onSaveFields(fields)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MovizColors.Emerald,
+                                contentColor = Color(0xFF022C22)
+                            )
+                        ) {
+                            Text("Stage Changes", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateManualUserDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String?, String?, String, String, String?) -> Unit
+) {
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("vip") }
+    var status by remember { mutableStateOf("active") }
+    var expiryDate by remember { mutableStateOf(ChunkCodec.extendExpiryIso(null, 1)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MovizColors.BgSurface,
+        title = { Text("Create User Account", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true)
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("WhatsApp Phone (e.g. 03001234567)") }, singleLine = true)
+                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email (Optional if phone set)") }, singleLine = true)
+                OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City (Optional)") }, singleLine = true)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("vip", "basic", "selected_content", "user", "user_manager").forEach { r ->
+                        FilterChip(selected = role == r, onClick = { role = r }, label = { Text(roleLabel(r), fontSize = 11.sp) })
+                    }
+                }
+                OutlinedTextField(value = expiryDate, onValueChange = { expiryDate = it }, label = { Text("Expiry (ISO or Lifetime)") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (displayName.isNotBlank() || phone.isNotBlank() || email.isNotBlank()) {
+                        onCreate(email, displayName, phone.ifBlank { null }, city.ifBlank { null }, role, status, expiryDate.ifBlank { null })
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+            ) { Text("Create", fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

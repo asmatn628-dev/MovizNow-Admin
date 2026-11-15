@@ -1,15 +1,10 @@
 package com.moviznow.admin.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,9 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,35 +25,18 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckBox
-import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.ListAlt
-import androidx.compose.material.icons.filled.MergeType
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Sort
-import androidx.compose.material.icons.filled.TrendingUp
-import androidx.compose.material.icons.filled.Upgrade
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -72,6 +48,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -81,7 +59,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,210 +67,76 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.ContentItem
-import com.moviznow.admin.data.model.Genre
-import com.moviznow.admin.data.model.Language
-import com.moviznow.admin.data.model.Quality
-import com.moviznow.admin.data.model.TmdbDetailedMetadata
-import com.moviznow.admin.data.remote.BatchLinkHealthItem
+import com.moviznow.admin.data.model.Episode
+import com.moviznow.admin.data.model.ExtractedLinkCandidate
+import com.moviznow.admin.data.model.LinkDef
+import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
-import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContentScreen(
     state: AdminUiState,
-    onSaveContent: (ContentItem, Boolean, Boolean, Boolean, () -> Unit) -> Unit,
+    onSaveContent: (ContentItem, Boolean, () -> Unit) -> Unit,
     onDeleteContent: (ContentItem) -> Unit,
-    onBulkUpdateStatus: (List<ContentItem>, String) -> Unit,
-    onBulkDeleteContents: (List<ContentItem>) -> Unit,
-    onQuickUpdateQuality: (ContentItem, String) -> Unit,
-    onSaveOrderAdjustments: (List<ContentItem>, () -> Unit) -> Unit,
-    onMergeContents: (List<ContentItem>, String, Int, () -> Unit) -> Unit,
-    onBatchEnrichTmdb: (List<ContentItem>, (Int, Int, String) -> Unit, (Int) -> Unit) -> Unit,
     onSearchTmdb: (String) -> Unit,
-    onFetchTmdbDetails: (Int, String, (TmdbDetailedMetadata) -> Unit) -> Unit,
     onClearTmdb: () -> Unit,
     onFetchImdb: (String, (title: String?, overview: String?, runtime: String?, genres: List<String>) -> Unit) -> Unit,
     onSearchYoutube: (String, (String) -> Unit) -> Unit,
     onShortenUrl: (String, (String) -> Unit) -> Unit,
     onExtractLinks: (String) -> Unit,
-    onExtractDirectSize: (String, (String, String?, String?) -> Unit) -> Unit,
     onClearExtracted: () -> Unit,
-    onResolveTelegram: (String, (Result<String>) -> Unit) -> Unit,
-    onPrepareShareText: (ContentItem, String, List<Int>?, (String?, String?) -> Unit) -> Unit,
-    onSendEmailAlert: (ContentItem, String, (Boolean, String) -> Unit) -> Unit,
-    onSendPushNotification: (title: String, body: String, targetAudience: String, targetUserIds: List<String>, posterUrl: String?, contentId: String?, contentType: String?, buttonLabel: String?, buttonUrl: String?, sendFcm: Boolean, sendEmail: Boolean) -> Unit,
-    onCheckUrlsHealth: (List<String>, Boolean, (Result<Map<String, BatchLinkHealthItem>>) -> Unit) -> Unit,
-    onAddToSpecialCollection: (String, String) -> Unit,
-    onRefreshCollections: () -> Unit,
-    onBuildExportJson: () -> String,
-    onTriggerGithubExport: (String, String, (Boolean, String) -> Unit) -> Unit,
-    onShowMessage: (String) -> Unit,
     onSaveGenre: (String?, String) -> Unit,
-    onMoveGenre: (String, Boolean) -> Unit,
     onDeleteGenre: (String) -> Unit,
     onSaveLanguage: (String?, String) -> Unit,
-    onMoveLanguage: (String, Boolean) -> Unit,
     onDeleteLanguage: (String) -> Unit,
     onSaveQuality: (String?, String, String?) -> Unit,
-    onMoveQuality: (String, Boolean) -> Unit,
     onDeleteQuality: (String) -> Unit,
     onSaveCollection: (AppCollection) -> Unit,
     onMoveCollection: (String, Boolean) -> Unit,
     onDeleteCollection: (String) -> Unit
 ) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-
-    val adminRole = state.currentAdmin?.role ?: "user"
-    val isManagerOnly = adminRole == "content_manager" || adminRole == "manager"
-    val isOwnerOrAdmin = adminRole == "owner" || adminRole == "admin"
-
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
-    var showFiltersPanel by remember { mutableStateOf(false) }
-
-    // Filters & Sorting
-    var typeFilter by remember { mutableStateOf("all") } // all | movie | series
-    var statusFilter by remember { mutableStateOf("all") } // all | published | draft | selected_content
-    var genreFilter by remember { mutableStateOf("all") }
-    var langFilter by remember { mutableStateOf("all") }
-    var qualityFilter by remember { mutableStateOf("all") }
-    var yearFilter by remember { mutableStateOf("all") }
-    var addedByFilter by remember { mutableStateOf("all") }
-    var missingFilter by remember { mutableStateOf("none") } // none | missing | complete | 480p | 720p | 1080p | genre | language | quality | poster | year | disabled
-    var missingOnlyThis by remember { mutableStateOf(false) }
-    var showDuplicatesOnly by remember { mutableStateOf(false) }
-    var sortMode by remember { mutableStateOf("order_desc") } // order_desc | order_asc | created_desc | created_asc
-
-    // Multi-Selection
-    var selectionMode by remember { mutableStateOf(false) }
-    val selectedIds = remember { mutableStateListOf<String>() }
-
-    // Modals State
+    var typeFilter by remember { mutableStateOf("all") }
     var editingContent by remember { mutableStateOf<ContentItem?>(null) }
-    var deletingSingleContent by remember { mutableStateOf<ContentItem?>(null) }
-    var isBulkDeleteConfirmOpen by remember { mutableStateOf(false) }
-    var isAdjustOrdersOpen by remember { mutableStateOf(false) }
-    var mergeTargets by remember { mutableStateOf<List<ContentItem>?>(null) }
-    var telegramTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var shareTarget by remember { mutableStateOf<Pair<ContentItem, String>?>(null) } // item to mode
-    var emailAlertTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var pushNotifyTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var linkCheckerTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var isQualityAlertsOpen by remember { mutableStateOf(false) }
-    var isGithubSyncOpen by remember { mutableStateOf(false) }
-    var batchEnrichTargets by remember { mutableStateOf<List<ContentItem>?>(null) }
-    var quickQualityTarget by remember { mutableStateOf<ContentItem?>(null) }
 
-    val roleScopedList = remember(state.contentList, isManagerOnly, state.currentAdmin?.uid) {
-        if (isManagerOnly) state.contentList.filter { it.addedBy == state.currentAdmin?.uid }
-        else state.contentList
-    }
-
-    val dupAnalysis = remember(roleScopedList) { analyzeDuplicates(roleScopedList) }
-
-    val uniqueYears = remember(roleScopedList) {
-        roleScopedList.map { it.year }.filter { it > 0 }.distinct().sortedDescending()
-    }
-
-    val distinctAdders = remember(roleScopedList) {
-        roleScopedList.mapNotNull { c ->
-            val uid = c.addedBy?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            uid to (c.addedByName?.takeIf { it.isNotBlank() } ?: uid.take(8))
-        }.distinctBy { it.first }
-    }
-
-    val filteredCatalog = remember(
-        roleScopedList, searchQuery, typeFilter, statusFilter, genreFilter, langFilter,
-        qualityFilter, yearFilter, addedByFilter, missingFilter, missingOnlyThis,
-        showDuplicatesOnly, sortMode, dupAnalysis, adminRole
-    ) {
-        val tokens = searchQuery.trim().lowercase(Locale.US).split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val filtered = roleScopedList.filter { item ->
-            val matchesSearch = if (tokens.isEmpty()) true else {
-                val haystack = "${item.title} ${item.secondTitle.orEmpty()} ${item.year} ${item.country.orEmpty()} ${item.cast.joinToString(" ")}".lowercase(Locale.US)
-                tokens.all { haystack.contains(it) }
+    val filteredCatalog = remember(state.contentList, searchQuery, typeFilter) {
+        val q = searchQuery.trim().lowercase()
+        state.contentList.filter { item ->
+            val matchesFilter = when (typeFilter) {
+                "movie" -> item.type == "movie"
+                "series" -> item.type == "series"
+                "published" -> item.status == "published"
+                "draft" -> item.status == "draft"
+                "selected_content" -> item.status == "selected_content"
+                else -> true
             }
-            val matchesType = typeFilter == "all" || item.type == typeFilter
-            val matchesStatus = statusFilter == "all" || item.status == statusFilter
-            val matchesGenre = genreFilter == "all" || item.genreIds.contains(genreFilter)
-            val matchesLang = langFilter == "all" || item.languageIds.contains(langFilter)
-            val matchesQuality = qualityFilter == "all" || item.qualityId == qualityFilter
-            val matchesYear = yearFilter == "all" || item.year.toString() == yearFilter
-            val matchesAdder = addedByFilter == "all" || item.addedBy == addedByFilter
-            val matchesDup = !showDuplicatesOnly || dupAnalysis.duplicateIds.contains(item.id)
-
-            val matchesMissing = when (missingFilter) {
-                "none" -> true
-                "disabled" -> item.status == "draft"
-                else -> {
-                    val labels = computeMissingLabels(item, adminRole)
-                    val matchedLabel: Boolean = when (missingFilter) {
-                        "missing" -> labels.isNotEmpty()
-                        "complete" -> labels.isEmpty()
-                        "480p" -> labels.any { it.contains("480p", true) }
-                        "720p" -> labels.any { it.contains("720p", true) }
-                        "1080p" -> labels.any { it.contains("1080p", true) }
-                        "genre" -> labels.contains("Missing Genre")
-                        "language" -> labels.contains("Missing Language")
-                        "quality" -> labels.contains("Missing Print Quality")
-                        "poster" -> labels.contains("Missing Poster")
-                        "year" -> labels.any { it.contains("Year") }
-                        else -> true
-                    }
-                    if (missingOnlyThis && missingFilter !in listOf("missing", "complete", "none", "disabled")) {
-                        matchedLabel && labels.size == 1
-                    } else {
-                        matchedLabel
-                    }
-                }
-            }
-
-            matchesSearch && matchesType && matchesStatus && matchesGenre && matchesLang &&
-                matchesQuality && matchesYear && matchesAdder && matchesDup && matchesMissing
-        }
-
-        when (sortMode) {
-            "order_asc" -> filtered.sortedWith(compareBy<ContentItem> { it.order }.thenBy { it.createdAt })
-            "created_desc" -> filtered.sortedByDescending { ChunkCodec.parseIsoMillis(it.createdAt) ?: 0L }
-            "created_asc" -> filtered.sortedBy { ChunkCodec.parseIsoMillis(it.createdAt) ?: Long.MAX_VALUE }
-            else -> filtered.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
+            val matchesQ = q.isEmpty() ||
+                item.title.lowercase().contains(q) ||
+                (item.secondTitle?.lowercase()?.contains(q) == true) ||
+                item.year.toString().contains(q)
+            matchesFilter && matchesQ
         }
     }
-
-    val activeFilterCount = listOf(
-        typeFilter != "all",
-        statusFilter != "all",
-        genreFilter != "all",
-        langFilter != "all",
-        qualityFilter != "all",
-        yearFilter != "all",
-        addedByFilter != "all",
-        missingFilter != "none",
-        showDuplicatesOnly
-    ).count { it }
 
     Scaffold(
         containerColor = MovizColors.BgPrimary,
         floatingActionButton = {
             if (selectedTab == 0) {
                 FloatingActionButton(
-                    onClick = { editingContent = ContentItem(status = if (isManagerOnly) "draft" else "published") },
+                    onClick = { editingContent = ContentItem() },
                     containerColor = MovizColors.Emerald,
                     contentColor = Color(0xFF022C22)
                 ) {
@@ -302,453 +145,145 @@ fun ContentScreen(
             }
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MovizColors.BgSurface,
                 contentColor = MovizColors.Emerald,
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
-                        Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
                         color = MovizColors.Emerald
                     )
                 }
             ) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Catalog (${roleScopedList.size})", fontSize = 12.sp) })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Collections (${state.collections.size})", fontSize = 12.sp) })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Taxonomy", fontSize = 12.sp) })
+                listOf("Catalog (${state.contentList.size})", "Collections (${state.collections.size})", "Taxonomy").forEachIndexed { i, title ->
+                    Tab(
+                        selected = selectedTab == i,
+                        onClick = { selectedTab = i },
+                        text = {
+                            Text(
+                                text = title,
+                                fontSize = 12.sp,
+                                fontWeight = if (selectedTab == i) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selectedTab == i) MovizColors.Emerald else MovizColors.TextSecondary
+                            )
+                        }
+                    )
+                }
             }
 
             when (selectedTab) {
                 0 -> {
-                    // Search + Filter & Tools Bar
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search movies, series, alt title, year...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MovizColors.Emerald,
+                            unfocusedBorderColor = MovizColors.Border,
+                            focusedContainerColor = MovizColors.BgSurface,
+                            unfocusedContainerColor = MovizColors.BgSurface,
+                            focusedTextColor = MovizColors.TextPrimary,
+                            unfocusedTextColor = MovizColors.TextPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                modifier = Modifier.weight(1f),
-                                placeholder = { Text("Search title, cast, country, year...", fontSize = 13.sp) },
-                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MovizColors.TextMuted) },
-                                trailingIcon = {
-                                    if (searchQuery.isNotBlank()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
-                                            Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.TextMuted)
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MovizColors.Emerald,
-                                    unfocusedBorderColor = MovizColors.Border,
-                                    focusedTextColor = MovizColors.TextPrimary,
-                                    unfocusedTextColor = MovizColors.TextPrimary,
-                                    focusedContainerColor = MovizColors.BgSurface,
-                                    unfocusedContainerColor = MovizColors.BgSurface
+                        listOf(
+                            "all" to "All",
+                            "movie" to "Movies",
+                            "series" to "Series",
+                            "published" to "Published",
+                            "draft" to "Drafts",
+                            "selected_content" to "Selected"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = typeFilter == key,
+                                onClick = { typeFilter = key },
+                                label = { Text(label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                                    selectedLabelColor = MovizColors.Emerald,
+                                    containerColor = MovizColors.BgSurface,
+                                    labelColor = MovizColors.TextSecondary
                                 )
                             )
-                            Surface(
-                                color = if (showFiltersPanel || activeFilterCount > 0) MovizColors.Emerald.copy(0.16f) else MovizColors.BgSurface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, if (activeFilterCount > 0) MovizColors.Emerald else MovizColors.Border),
-                                modifier = Modifier.clickable { showFiltersPanel = !showFiltersPanel }
-                            ) {
-                                Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.FilterList, contentDescription = "Filters", tint = if (activeFilterCount > 0) MovizColors.Emerald else MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
-                                    if (activeFilterCount > 0) {
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("$activeFilterCount", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                            Surface(
-                                color = if (selectionMode) MovizColors.Emerald.copy(0.16f) else MovizColors.BgSurface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, if (selectionMode) MovizColors.Emerald else MovizColors.Border),
-                                modifier = Modifier.clickable {
-                                    selectionMode = !selectionMode
-                                    if (!selectionMode) selectedIds.clear()
-                                }
-                            ) {
-                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)) {
-                                    Icon(Icons.Default.CheckBox, contentDescription = "Select", tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-
-                        // Action Tools Row
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isOwnerOrAdmin) {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { isAdjustOrdersOpen = true },
-                                    leadingIcon = { Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Adjust Order", fontSize = 11.sp) }
-                                )
-                                FilterChip(
-                                    selected = showDuplicatesOnly,
-                                    onClick = { showDuplicatesOnly = !showDuplicatesOnly },
-                                    leadingIcon = { Icon(Icons.Default.MergeType, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Duplicates (${dupAnalysis.duplicateIds.size})", fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MovizColors.Red.copy(0.18f),
-                                        selectedLabelColor = MovizColors.Red
-                                    )
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { isQualityAlertsOpen = true },
-                                    leadingIcon = { Icon(Icons.Default.Upgrade, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Quality Alerts", fontSize = 11.sp) }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val json = onBuildExportJson()
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${state.contentList.size} items)")
-                                            putExtra(Intent.EXTRA_TEXT, json)
-                                        }
-                                        context.startActivity(Intent.createChooser(share, "Export Catalog JSON"))
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Export JSON", fontSize = 11.sp) }
-                                )
-                            }
-                            if (adminRole == "owner") {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { isGithubSyncOpen = true },
-                                    leadingIcon = { Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("GitHub Sync", fontSize = 11.sp) }
-                                )
-                            }
-                        }
-
-                        // Collapsible Advanced Filters
-                        if (showFiltersPanel) {
-                            Surface(color = MovizColors.BgSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MovizColors.Border)) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Filters & Sort (${filteredCatalog.size} shown)", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                        if (activeFilterCount > 0) {
-                                            TextButton(onClick = {
-                                                typeFilter = "all"; statusFilter = "all"; genreFilter = "all"
-                                                langFilter = "all"; qualityFilter = "all"; yearFilter = "all"
-                                                addedByFilter = "all"; missingFilter = "none"; missingOnlyThis = false
-                                                showDuplicatesOnly = false
-                                            }) { Text("Clear Filters", fontSize = 11.sp) }
-                                        }
-                                    }
-                                    // Type & Status
-                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf("all" to "All Types", "movie" to "Movies", "series" to "Series").forEach { (k, l) ->
-                                            FilterChip(selected = typeFilter == k, onClick = { typeFilter = k }, label = { Text(l, fontSize = 11.sp) })
-                                        }
-                                        listOf("all" to "All Status", "published" to "Published", "draft" to "Draft", "selected_content" to "SCO").forEach { (k, l) ->
-                                            FilterChip(selected = statusFilter == k, onClick = { statusFilter = k }, label = { Text(l, fontSize = 11.sp) })
-                                        }
-                                    }
-                                    // Sort
-                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf("order_desc" to "Order High→Low", "order_asc" to "Order Low→High", "created_desc" to "Newest Added", "created_asc" to "Oldest Added").forEach { (k, l) ->
-                                            FilterChip(selected = sortMode == k, onClick = { sortMode = k }, label = { Text(l, fontSize = 11.sp) })
-                                        }
-                                    }
-                                    // Missing Info Filter
-                                    Text("Missing Details Filter:", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf(
-                                            "none" to "Any",
-                                            "missing" to "Missing Info",
-                                            "complete" to "Complete",
-                                            "480p" to "No 480p",
-                                            "720p" to "No 720p",
-                                            "1080p" to "No 1080p",
-                                            "genre" to "No Genre",
-                                            "language" to "No Lang",
-                                            "quality" to "No Quality",
-                                            "poster" to "No Poster",
-                                            "year" to "No Year",
-                                            "disabled" to "Drafts"
-                                        ).forEach { (k, l) ->
-                                            FilterChip(selected = missingFilter == k, onClick = { missingFilter = k }, label = { Text(l, fontSize = 11.sp) })
-                                        }
-                                    }
-                                    if (missingFilter !in listOf("none", "missing", "complete", "disabled")) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(checked = missingOnlyThis, onCheckedChange = { missingOnlyThis = it })
-                                            Text("Missing this one item ONLY", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                        }
-                                    }
-                                    // Dropdown-style horizontal chip selectors for Year / Genre / Language / Quality / AddedBy
-                                    if (uniqueYears.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Year:", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                            FilterChip(selected = yearFilter == "all", onClick = { yearFilter = "all" }, label = { Text("All", fontSize = 11.sp) })
-                                            uniqueYears.take(15).forEach { yr ->
-                                                FilterChip(selected = yearFilter == yr.toString(), onClick = { yearFilter = yr.toString() }, label = { Text("$yr", fontSize = 11.sp) })
-                                            }
-                                        }
-                                    }
-                                    if (state.qualities.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Quality:", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                            FilterChip(selected = qualityFilter == "all", onClick = { qualityFilter = "all" }, label = { Text("All", fontSize = 11.sp) })
-                                            state.qualities.forEach { q ->
-                                                FilterChip(selected = qualityFilter == q.id, onClick = { qualityFilter = q.id }, label = { Text(q.name, fontSize = 11.sp) })
-                                            }
-                                        }
-                                    }
-                                    if (state.genres.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Genre:", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                            FilterChip(selected = genreFilter == "all", onClick = { genreFilter = "all" }, label = { Text("All", fontSize = 11.sp) })
-                                            state.genres.forEach { g ->
-                                                FilterChip(selected = genreFilter == g.id, onClick = { genreFilter = g.id }, label = { Text(g.name, fontSize = 11.sp) })
-                                            }
-                                        }
-                                    }
-                                    if (state.languages.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Lang:", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                            FilterChip(selected = langFilter == "all", onClick = { langFilter = "all" }, label = { Text("All", fontSize = 11.sp) })
-                                            state.languages.forEach { l ->
-                                                FilterChip(selected = langFilter == l.id, onClick = { langFilter = l.id }, label = { Text(l.name, fontSize = 11.sp) })
-                                            }
-                                        }
-                                    }
-                                    if (isOwnerOrAdmin && distinctAdders.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Added By:", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                            FilterChip(selected = addedByFilter == "all", onClick = { addedByFilter = "all" }, label = { Text("All", fontSize = 11.sp) })
-                                            distinctAdders.forEach { (uid, nm) ->
-                                                FilterChip(selected = addedByFilter == uid, onClick = { addedByFilter = uid }, label = { Text(nm, fontSize = 11.sp) })
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Multi-Selection & Bulk Action Bar
-                        if (selectionMode) {
-                            val selectedItems = roleScopedList.filter { selectedIds.contains(it.id) }
-                            Surface(color = MovizColors.Emerald.copy(alpha = 0.10f), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MovizColors.Emerald.copy(0.35f))) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${selectedIds.size} selected", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            TextButton(onClick = {
-                                                selectedIds.clear()
-                                                selectedIds.addAll(filteredCatalog.map { it.id })
-                                            }) { Text("All (${filteredCatalog.size})", fontSize = 11.sp) }
-                                            TextButton(
-                                                enabled = selectedIds.size >= 2,
-                                                onClick = {
-                                                    val indices = filteredCatalog.mapIndexedNotNull { idx, c -> if (selectedIds.contains(c.id)) idx else null }
-                                                    if (indices.size >= 2) {
-                                                        val start = indices.first()
-                                                        val end = indices.last()
-                                                        for (i in start..end) {
-                                                            val cid = filteredCatalog[i].id
-                                                            if (!selectedIds.contains(cid)) selectedIds.add(cid)
-                                                        }
-                                                    }
-                                                }
-                                            ) { Text("Range Fill", fontSize = 11.sp) }
-                                            TextButton(onClick = { selectedIds.clear() }) { Text("Clear", fontSize = 11.sp) }
-                                        }
-                                    }
-                                    if (selectedItems.isNotEmpty()) {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (!isManagerOnly) {
-                                                Button(
-                                                    onClick = { onBulkUpdateStatus(selectedItems, "published"); selectedIds.clear() },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                                                ) { Text("Publish", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                                Button(
-                                                    onClick = { onBulkUpdateStatus(selectedItems, "draft"); selectedIds.clear() },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black)
-                                                ) { Text("Draft", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                                Button(
-                                                    onClick = { onBulkUpdateStatus(selectedItems, "selected_content"); selectedIds.clear() },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Blue)
-                                                ) { Text("SCO", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                            }
-                                            Button(
-                                                onClick = { batchEnrichTargets = selectedItems },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple)
-                                            ) { Text("TMDB Enrich", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                            if (selectedItems.size >= 2 && isOwnerOrAdmin) {
-                                                Button(
-                                                    onClick = { mergeTargets = selectedItems },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9333EA))
-                                                ) { Text("Merge (${selectedItems.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                            }
-                                            if (!isManagerOnly) {
-                                                Button(
-                                                    onClick = { isBulkDeleteConfirmOpen = true },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                                                ) { Text("Delete", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
                     LazyColumn(
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 92.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(filteredCatalog, key = { it.id }) { item ->
-                            val isSelected = selectedIds.contains(item.id)
-                            val missingLabels = remember(item, adminRole) { computeMissingLabels(item, adminRole) }
-                            val qualityObj = state.qualities.find { it.id == item.qualityId }
-                            val isDup = dupAnalysis.duplicateIds.contains(item.id)
-                            val noHub = dupAnalysis.noHubcloudIds.contains(item.id)
-                            val allSame = dupAnalysis.allSameLinkIds.contains(item.id)
-                            val someSame = dupAnalysis.someSameLinkIds.contains(item.id)
-                            var menuExpanded by remember { mutableStateOf(false) }
-
                             Surface(
-                                color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgSurface,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, if (isSelected) MovizColors.Emerald else MovizColors.Border),
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    if (selectionMode) {
-                                        if (isSelected) selectedIds.remove(item.id) else selectedIds.add(item.id)
-                                    } else {
-                                        editingContent = item
-                                    }
-                                }
+                                shape = RoundedCornerShape(12.dp),
+                                color = MovizColors.BgSurface,
+                                border = BorderStroke(1.dp, MovizColors.Border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editingContent = item }
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(verticalAlignment = Alignment.Top) {
-                                        if (selectionMode) {
-                                            Checkbox(
-                                                checked = isSelected,
-                                                onCheckedChange = { chk -> if (chk) selectedIds.add(item.id) else selectedIds.remove(item.id) },
-                                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
-                                            )
-                                        }
-                                        if (item.posterUrl.isNotBlank()) {
-                                            AsyncImage(
-                                                model = item.posterUrl,
-                                                contentDescription = item.title,
-                                                modifier = Modifier.size(56.dp, 80.dp).clip(RoundedCornerShape(8.dp)).background(MovizColors.BgElevated),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(item.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (!item.secondTitle.isNullOrBlank()) {
-                                                Text(item.secondTitle, color = MovizColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Text("${item.year} • ${item.type.uppercase()} • #${item.order}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                                StatusBadge(item.status.uppercase(), statusColor(item.status))
-                                                if (qualityObj != null) {
-                                                    val qCol = parseHexColorSafe(qualityObj.color, MovizColors.Amber)
-                                                    StatusBadge(qualityObj.name, qCol)
-                                                }
-                                            }
-                                            if (isOwnerOrAdmin && !item.addedByName.isNullOrBlank() && item.addedByRole !in listOf("owner", "admin")) {
-                                                Text("By ${item.addedByName}", color = MovizColors.TextMuted, fontSize = 10.sp)
-                                            }
-                                        }
-                                        Box {
-                                            IconButton(onClick = { menuExpanded = true }) {
-                                                Icon(Icons.Default.MoreVert, contentDescription = "Actions", tint = MovizColors.TextSecondary)
-                                            }
-                                            DropdownMenu(
-                                                expanded = menuExpanded,
-                                                onDismissRequest = { menuExpanded = false },
-                                                modifier = Modifier.background(MovizColors.BgSurface)
-                                            ) {
-                                                DropdownMenuItem(text = { Text("Edit", color = MovizColors.TextPrimary) }, onClick = { menuExpanded = false; editingContent = item })
-                                                DropdownMenuItem(text = { Text("Copy Data", color = MovizColors.TextPrimary) }, onClick = {
-                                                    menuExpanded = false
-                                                    clipboard.setText(AnnotatedString(formatCopyDataText(item, state.genres, state.languages, state.qualities)))
-                                                    onShowMessage("Catalog data copied to clipboard")
-                                                })
-                                                DropdownMenuItem(text = { Text("WhatsApp Share", color = MovizColors.Emerald) }, onClick = { menuExpanded = false; shareTarget = item to "whatsapp" })
-                                                DropdownMenuItem(text = { Text("Standard Share", color = MovizColors.TextPrimary) }, onClick = { menuExpanded = false; shareTarget = item to "standard" })
-                                                DropdownMenuItem(text = { Text("Telegram Download", color = MovizColors.Blue) }, onClick = { menuExpanded = false; telegramTarget = item })
-                                                DropdownMenuItem(text = { Text("Check Links Health", color = MovizColors.TextPrimary) }, onClick = { menuExpanded = false; linkCheckerTarget = item })
-                                                if (isOwnerOrAdmin) {
-                                                    DropdownMenuItem(text = { Text("Add to Trending", color = MovizColors.Amber) }, onClick = { menuExpanded = false; onAddToSpecialCollection(item.id, "trending") })
-                                                    DropdownMenuItem(text = { Text("Add to Newly Added", color = MovizColors.Amber) }, onClick = { menuExpanded = false; onAddToSpecialCollection(item.id, "newly_added") })
-                                                    DropdownMenuItem(text = { Text("Push Notification", color = MovizColors.TextPrimary) }, onClick = { menuExpanded = false; pushNotifyTarget = item })
-                                                    DropdownMenuItem(text = { Text("Email Release Alert", color = MovizColors.Blue) }, onClick = { menuExpanded = false; emailAlertTarget = item })
-                                                    if (isDup) {
-                                                        val group = dupAnalysis.groupMap[duplicateGroupKey(item)].orEmpty()
-                                                        if (group.size >= 2) {
-                                                            DropdownMenuItem(text = { Text("Merge Duplicates (${group.size})", color = MovizColors.Purple) }, onClick = { menuExpanded = false; mergeTargets = group })
-                                                        }
-                                                    }
-                                                }
-                                                if (!isManagerOnly || item.addedBy == state.currentAdmin?.uid) {
-                                                    DropdownMenuItem(text = { Text("Delete", color = MovizColors.Red) }, onClick = { menuExpanded = false; deletingSingleContent = item })
-                                                }
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = item.posterUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(56.dp)
+                                            .height(80.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = item.title,
+                                            color = MovizColors.TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.type.uppercase()} • ${item.year}${item.imdbRating?.let { " • ★ $it" } ?: ""}",
+                                            color = MovizColors.TextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            StatusBadge(text = item.status.replace("_", " ").uppercase(), color = statusColor(item.status))
+                                            val linksSummary = if (item.type == "series") "${item.seasons.size} season(s)" else "${item.movieLinks.size} link(s)"
+                                            StatusBadge(text = linksSummary, color = MovizColors.Sky)
+                                            if (item.isUpcoming) {
+                                                StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
                                             }
                                         }
                                     }
-
-                                    // Duplicate / Missing Info / Quick Quality Badges Row
-                                    if (isDup || missingLabels.isNotEmpty() || item.qualityId.isNullOrBlank()) {
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (isDup) {
-                                                StatusBadge("DUPLICATE", MovizColors.Red)
-                                                if (noHub) StatusBadge("NO HUBCLOUD", MovizColors.Blue)
-                                                if (allSame) StatusBadge("ALL SAME LINKS", MovizColors.Purple)
-                                                else if (someSame) StatusBadge("SAME LINK", MovizColors.Amber)
-                                                if (isOwnerOrAdmin) {
-                                                    val group = dupAnalysis.groupMap[duplicateGroupKey(item)].orEmpty()
-                                                    if (group.size >= 2) {
-                                                        Surface(
-                                                            color = MovizColors.Purple.copy(0.2f),
-                                                            shape = RoundedCornerShape(6.dp),
-                                                            modifier = Modifier.clickable { mergeTargets = group }
-                                                        ) {
-                                                            Text("Merge Group", color = MovizColors.Purple, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if (item.qualityId.isNullOrBlank()) {
-                                                Surface(
-                                                    color = MovizColors.Amber.copy(0.18f),
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    border = BorderStroke(1.dp, MovizColors.Amber.copy(0.45f)),
-                                                    modifier = Modifier.clickable { quickQualityTarget = item }
-                                                ) {
-                                                    Text("+ Set Quality", color = MovizColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                                }
-                                            }
-                                            missingLabels.take(4).forEach { lbl ->
-                                                StatusBadge("Missing: $lbl", MovizColors.Amber)
-                                            }
-                                            if (missingLabels.size > 4) {
-                                                StatusBadge("+${missingLabels.size - 4} more", MovizColors.TextMuted)
-                                            }
+                                    Column {
+                                        IconButton(onClick = { editingContent = item }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary)
+                                        }
+                                        IconButton(onClick = { onDeleteContent(item) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red)
                                         }
                                     }
                                 }
@@ -757,283 +292,975 @@ fun ContentScreen(
                     }
                 }
 
-                1 -> CollectionsTab(
-                    state = state,
-                    onRefreshCollections = onRefreshCollections,
+                1 -> CollectionsSubTab(
+                    collections = state.collections,
+                    catalog = state.contentList,
                     onSaveCollection = onSaveCollection,
                     onMoveCollection = onMoveCollection,
                     onDeleteCollection = onDeleteCollection
                 )
 
-                2 -> TaxonomyTab(
+                2 -> TaxonomySubTab(
                     state = state,
                     onSaveGenre = onSaveGenre,
-                    onMoveGenre = onMoveGenre,
                     onDeleteGenre = onDeleteGenre,
                     onSaveLanguage = onSaveLanguage,
-                    onMoveLanguage = onMoveLanguage,
                     onDeleteLanguage = onDeleteLanguage,
                     onSaveQuality = onSaveQuality,
-                    onMoveQuality = onMoveQuality,
                     onDeleteQuality = onDeleteQuality
                 )
             }
         }
     }
 
-    // ==================== DIALOGS & MODALS ====================
-
-    editingContent?.let { item ->
+    editingContent?.let { target ->
         ContentEditorDialog(
-            initial = item,
+            initial = target,
             state = state,
-            onDismiss = { editingContent = null },
-            onSave = { updated, notify, addTrending, addNewly ->
-                onSaveContent(updated, notify, addTrending, addNewly) {
-                    editingContent = null
-                }
-            },
             onSearchTmdb = onSearchTmdb,
-            onFetchTmdbDetails = onFetchTmdbDetails,
             onClearTmdb = onClearTmdb,
             onFetchImdb = onFetchImdb,
             onSearchYoutube = onSearchYoutube,
             onShortenUrl = onShortenUrl,
             onExtractLinks = onExtractLinks,
-            onExtractDirectSize = onExtractDirectSize,
-            onClearExtracted = onClearExtracted
-        )
-    }
-
-    deletingSingleContent?.let { item ->
-        AlertDialog(
-            onDismissRequest = { deletingSingleContent = null },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Delete Content", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("Permanently delete \"${item.title} (${item.year})\" from Firestore?", color = MovizColors.TextSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteContent(item)
-                        deletingSingleContent = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                ) { Text("Delete", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { deletingSingleContent = null }) { Text("Cancel") } }
-        )
-    }
-
-    if (isBulkDeleteConfirmOpen) {
-        val selectedItems = roleScopedList.filter { selectedIds.contains(it.id) }
-        AlertDialog(
-            onDismissRequest = { isBulkDeleteConfirmOpen = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Bulk Delete (${selectedItems.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("Permanently delete ${selectedItems.size} selected catalog item(s)?", color = MovizColors.TextSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onBulkDeleteContents(selectedItems)
-                        selectedIds.clear()
-                        selectionMode = false
-                        isBulkDeleteConfirmOpen = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                ) { Text("Delete All", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { isBulkDeleteConfirmOpen = false }) { Text("Cancel") } }
-        )
-    }
-
-    quickQualityTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { quickQualityTarget = null },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Set Quality • ${target.title}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
-            text = {
-                Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.qualities.forEach { q ->
-                        val qColor = parseHexColorSafe(q.color, MovizColors.Amber)
-                        Surface(
-                            color = MovizColors.BgElevated,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, qColor.copy(0.4f)),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                onQuickUpdateQuality(target, q.id)
-                                quickQualityTarget = null
-                            }
-                        ) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(qColor))
-                                Text(q.name, color = MovizColors.TextPrimary, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { quickQualityTarget = null }) { Text("Cancel") } }
-        )
-    }
-
-    if (isAdjustOrdersOpen) {
-        AdjustContentsDialog(
-            contentList = roleScopedList,
-            qualities = state.qualities,
-            onDismiss = { isAdjustOrdersOpen = false },
-            onSaveOrders = onSaveOrderAdjustments
-        )
-    }
-
-    mergeTargets?.let { targets ->
-        MergeContentDialog(
-            itemsToMerge = targets,
-            onDismiss = { mergeTargets = null },
-            onConfirmMerge = { list, finalTitle, finalYear, done ->
-                onMergeContents(list, finalTitle, finalYear) {
-                    selectedIds.clear()
-                    done()
-                }
-            }
-        )
-    }
-
-    telegramTarget?.let { target ->
-        TelegramDownloadDialog(
-            content = target,
-            onResolveTelegram = onResolveTelegram,
-            onDismiss = { telegramTarget = null }
-        )
-    }
-
-    shareTarget?.let { (target, mode) ->
-        ContentShareDialog(
-            content = target,
-            initialMode = mode,
-            onPrepareShare = onPrepareShareText,
-            onDismiss = { shareTarget = null }
-        )
-    }
-
-    emailAlertTarget?.let { target ->
-        ContentEmailAlertDialog(
-            content = target,
-            onSendEmailAlert = onSendEmailAlert,
-            onDismiss = { emailAlertTarget = null }
-        )
-    }
-
-    pushNotifyTarget?.let { target ->
-        ContentPushNotifyDialog(
-            content = target,
-            onSendPush = { t, b, poster, cid, ctype ->
-                onSendPushNotification(t, b, "all", emptyList(), poster, cid, ctype, null, null, true, false)
-            },
-            onDismiss = { pushNotifyTarget = null }
-        )
-    }
-
-    linkCheckerTarget?.let { target ->
-        SingleContentLinkCheckerDialog(
-            content = target,
-            onCheckUrlsHealth = onCheckUrlsHealth,
-            onDismiss = { linkCheckerTarget = null }
-        )
-    }
-
-    if (isQualityAlertsOpen) {
-        QualityUpgradeAlertsDialog(
-            contentList = roleScopedList,
-            qualities = state.qualities,
-            onEditContent = { c -> editingContent = c },
-            onDismiss = { isQualityAlertsOpen = false }
-        )
-    }
-
-    if (isGithubSyncOpen) {
-        GithubSyncDialog(
-            onTriggerGithubExport = onTriggerGithubExport,
-            onDismiss = { isGithubSyncOpen = false }
-        )
-    }
-
-    batchEnrichTargets?.let { targets ->
-        BatchTmdbEnrichDialog(
-            items = targets,
-            onStartEnrich = onBatchEnrichTmdb,
+            onClearExtracted = onClearExtracted,
             onDismiss = {
-                batchEnrichTargets = null
-                selectedIds.clear()
+                onClearTmdb()
+                onClearExtracted()
+                editingContent = null
+            },
+            onSave = { updated, notifyUsers ->
+                onSaveContent(updated, notifyUsers) {
+                    onClearTmdb()
+                    onClearExtracted()
+                    editingContent = null
+                }
             }
         )
     }
 }
 
-// ==================== COLLECTIONS TAB ====================
+@Composable
+private fun ContentEditorDialog(
+    initial: ContentItem,
+    state: AdminUiState,
+    onSearchTmdb: (String) -> Unit,
+    onClearTmdb: () -> Unit,
+    onFetchImdb: (String, (title: String?, overview: String?, runtime: String?, genres: List<String>) -> Unit) -> Unit,
+    onSearchYoutube: (String, (String) -> Unit) -> Unit,
+    onShortenUrl: (String, (String) -> Unit) -> Unit,
+    onExtractLinks: (String) -> Unit,
+    onClearExtracted: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (ContentItem, Boolean) -> Unit
+) {
+    var title by remember { mutableStateOf(initial.title) }
+    var secondTitle by remember { mutableStateOf(initial.secondTitle.orEmpty()) }
+    var type by remember { mutableStateOf(initial.type) }
+    var status by remember { mutableStateOf(initial.status) }
+    var year by remember { mutableStateOf(initial.year.toString()) }
+    var posterUrl by remember { mutableStateOf(initial.posterUrl) }
+    var backdropUrl by remember { mutableStateOf(initial.backdropUrl.orEmpty()) }
+    var description by remember { mutableStateOf(initial.description) }
+    var trailerUrl by remember { mutableStateOf(initial.trailerUrl) }
+    var imdbLink by remember { mutableStateOf(initial.imdbLink.orEmpty()) }
+    var imdbRating by remember { mutableStateOf(initial.imdbRating.orEmpty()) }
+    var runtime by remember { mutableStateOf(initial.runtime.orEmpty()) }
+    var country by remember { mutableStateOf(initial.country.orEmpty()) }
+    var ottPlatform by remember { mutableStateOf(initial.ottPlatform.orEmpty()) }
+    var castText by remember { mutableStateOf(initial.cast.joinToString(", ")) }
+    var orderText by remember { mutableStateOf(initial.order.toString()) }
+    var subtitles by remember { mutableStateOf(initial.subtitles) }
+    var isUpcoming by remember { mutableStateOf(initial.isUpcoming) }
+    var notifyUsersOnPublish by remember { mutableStateOf(false) }
+
+    var selectedGenres by remember { mutableStateOf(initial.genreIds.toSet()) }
+    var selectedLangs by remember { mutableStateOf(initial.languageIds.toSet()) }
+    var qualityId by remember { mutableStateOf(initial.qualityId.orEmpty()) }
+
+    var movieLinks by remember { mutableStateOf(initial.movieLinks) }
+    var newLinkName by remember { mutableStateOf("") }
+    var newLinkUrl by remember { mutableStateOf("") }
+    var newLinkSize by remember { mutableStateOf("") }
+
+    var seasons by remember { mutableStateOf(initial.seasons) }
+    var newSeasonNum by remember { mutableStateOf((initial.seasons.size + 1).toString()) }
+    var editingSeasonIdx by remember { mutableStateOf<Int?>(null) }
+
+    var extractSourceUrl by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (initial.id.isBlank()) "Add Content" else "Edit ${initial.title}",
+                        color = MovizColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = null)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Title *") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { onSearchTmdb(title) }) {
+                        Icon(Icons.Default.TravelExplore, contentDescription = "TMDB", modifier = Modifier.size(16.dp))
+                        Text(" TMDB", fontSize = 11.sp)
+                    }
+                }
+
+                if (state.tmdbResults.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.BgElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Tap a TMDB match to autofill:", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            state.tmdbResults.take(5).forEach { match ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            title = match.title
+                                            type = match.type
+                                            year = match.year.toString()
+                                            if (match.posterUrl.isNotBlank()) posterUrl = match.posterUrl
+                                            if (match.overview.isNotBlank()) description = match.overview
+                                            imdbRating = match.voteAverage
+                                            onClearTmdb()
+                                        }
+                                        .padding(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${match.title} (${match.year}) • ${match.type}", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = secondTitle,
+                    onValueChange = { secondTitle = it },
+                    label = { Text("Second / Alt Title (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("movie", "series").forEach { t ->
+                        FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.uppercase(), fontSize = 11.sp) })
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    listOf("published", "draft", "selected_content").forEach { s ->
+                        FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.replace("_", " "), fontSize = 11.sp) })
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = imdbRating, onValueChange = { imdbRating = it }, label = { Text("Rating") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = runtime, onValueChange = { runtime = it }, label = { Text("Runtime") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = orderText, onValueChange = { orderText = it }, label = { Text("Order") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = imdbLink,
+                        onValueChange = { imdbLink = it },
+                        label = { Text("IMDb URL or ID (e.g. tt1234567)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = {
+                        onFetchImdb(imdbLink.ifBlank { title }) { fTitle, fSummary, fRuntime, fGenres ->
+                            if (title.isBlank() && !fTitle.isNullOrBlank()) title = fTitle
+                            if (!fSummary.isNullOrBlank()) description = fSummary
+                            if (!fRuntime.isNullOrBlank()) runtime = fRuntime
+                            if (fGenres.isNotEmpty()) {
+                                val matched = state.genres.filter { g ->
+                                    fGenres.any { fg -> fg.equals(g.name, ignoreCase = true) }
+                                }.map { it.id }
+                                if (matched.isNotEmpty()) selectedGenres = selectedGenres + matched
+                            }
+                        }
+                    }) { Text("IMDb", fontSize = 11.sp) }
+                }
+
+                OutlinedTextField(value = posterUrl, onValueChange = { posterUrl = it }, label = { Text("Poster URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = backdropUrl, onValueChange = { backdropUrl = it }, label = { Text("Backdrop URL (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = trailerUrl,
+                        onValueChange = { trailerUrl = it },
+                        label = { Text("Trailer URL (YouTube)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = {
+                        onSearchYoutube(title) { url -> trailerUrl = url }
+                    }) {
+                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Find", fontSize = 11.sp)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = country, onValueChange = { country = it }, label = { Text("Country") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = ottPlatform, onValueChange = { ottPlatform = it }, label = { Text("OTT Platform") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(
+                    value = castText,
+                    onValueChange = { castText = it },
+                    label = { Text("Cast (comma-separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description / Synopsis") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Subtitles Available", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                    Switch(checked = subtitles, onCheckedChange = { subtitles = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Mark as Upcoming", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                    Switch(checked = isUpcoming, onCheckedChange = { isUpcoming = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Amber))
+                }
+                if (status == "published") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Notify All Users on Publish", color = MovizColors.Emerald, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Switch(checked = notifyUsersOnPublish, onCheckedChange = { notifyUsersOnPublish = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                    }
+                }
+
+                if (state.genres.isNotEmpty()) {
+                    Text("Genres", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.genres.forEach { g ->
+                            FilterChip(
+                                selected = selectedGenres.contains(g.id),
+                                onClick = { selectedGenres = if (selectedGenres.contains(g.id)) selectedGenres - g.id else selectedGenres + g.id },
+                                label = { Text(g.name, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+
+                if (state.languages.isNotEmpty()) {
+                    Text("Languages", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.languages.forEach { l ->
+                            FilterChip(
+                                selected = selectedLangs.contains(l.id),
+                                onClick = { selectedLangs = if (selectedLangs.contains(l.id)) selectedLangs - l.id else selectedLangs + l.id },
+                                label = { Text(l.name, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+
+                if (state.qualities.isNotEmpty()) {
+                    Text("Quality", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.qualities.forEach { q ->
+                            FilterChip(
+                                selected = qualityId == q.id,
+                                onClick = { qualityId = if (qualityId == q.id) "" else q.id },
+                                label = { Text(q.name, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MovizColors.Border)
+
+                // Link Extractor (MDrive / HubCloud)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
+                            Text("MDrive / HubCloud Extractor", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = extractSourceUrl,
+                                onValueChange = { extractSourceUrl = it },
+                                label = { Text("Paste MDrive or HubCloud URL") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { onExtractLinks(extractSourceUrl) },
+                                enabled = !state.isExtractingLinks && extractSourceUrl.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                            ) {
+                                if (state.isExtractingLinks) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                                } else {
+                                    Text("Extract", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        if (state.extractedLinks.isNotEmpty()) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Extracted ${state.extractedLinks.size} link(s):", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                TextButton(onClick = onClearExtracted) { Text("Clear", fontSize = 11.sp, color = MovizColors.TextMuted) }
+                            }
+                            state.extractedLinks.forEach { cand ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${cand.title} (${cand.size} ${cand.unit})",
+                                        color = MovizColors.TextPrimary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (type == "movie") {
+                                        TextButton(onClick = {
+                                            movieLinks = movieLinks + LinkDef(
+                                                id = "lnk_${System.currentTimeMillis()}_${movieLinks.size}",
+                                                name = cand.title.ifBlank { "Download" },
+                                                url = cand.url,
+                                                size = cand.size,
+                                                unit = cand.unit.ifBlank { "MB" }
+                                            )
+                                        }) {
+                                            Text("+ Movie", fontSize = 11.sp, color = MovizColors.Emerald)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (type == "movie") {
+                    Text("Movie Links (${movieLinks.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    movieLinks.forEachIndexed { idx, l ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MovizColors.BgElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${l.name.ifBlank { "Link" }} • ${l.size}${l.unit}", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text(l.url, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = {
+                                    onShortenUrl(l.url) { shortUrl ->
+                                        movieLinks = movieLinks.mapIndexed { i, item ->
+                                            if (i == idx) item.copy(url = shortUrl) else item
+                                        }
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Compress, contentDescription = "Shorten URL", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { movieLinks = movieLinks.filterIndexed { i, _ -> i != idx } }) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(value = newLinkName, onValueChange = { newLinkName = it }, label = { Text("Label (1080p)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = newLinkSize, onValueChange = { newLinkSize = it }, label = { Text("Size (1.4 GB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = newLinkUrl, onValueChange = { newLinkUrl = it }, label = { Text("Download URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { if (newLinkUrl.isNotBlank()) onShortenUrl(newLinkUrl) { newLinkUrl = it } }) {
+                            Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky)
+                        }
+                        OutlinedButton(onClick = {
+                            if (newLinkUrl.isNotBlank()) {
+                                val cleanedSize = newLinkSize.replace("GB", "", true).replace("MB", "", true).trim()
+                                movieLinks = movieLinks + LinkDef(
+                                    id = "lnk_${System.currentTimeMillis()}",
+                                    name = newLinkName.ifBlank { "Download" },
+                                    url = newLinkUrl.trim(),
+                                    size = cleanedSize,
+                                    unit = if (newLinkSize.contains("GB", true)) "GB" else "MB"
+                                )
+                                newLinkName = ""
+                                newLinkUrl = ""
+                                newLinkSize = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                } else {
+                    Text("Seasons (${seasons.size}) — tap to edit Episodes / ZIP / MKV", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    seasons.forEachIndexed { sIdx, s ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { editingSeasonIdx = sIdx }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        s.title.ifBlank { "Season ${s.seasonNumber}" },
+                                        color = MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        "${s.episodes.size} ep(s) • ${s.zipLinks.size} ZIP • ${s.mkvLinks.size} MKV${if (s.isFullSeasonMkv) " • Full MKV" else ""}",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(onClick = { editingSeasonIdx = sIdx }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Season", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { seasons = seasons.filterIndexed { i, _ -> i != sIdx } }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete Season", tint = MovizColors.Red, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = newSeasonNum, onValueChange = { newSeasonNum = it }, label = { Text("Season #") }, singleLine = true, modifier = Modifier.width(110.dp))
+                        OutlinedButton(onClick = {
+                            val num = newSeasonNum.toIntOrNull() ?: (seasons.size + 1)
+                            if (seasons.none { it.seasonNumber == num }) {
+                                seasons = seasons + Season(id = "s$num", seasonNumber = num, title = "Season $num")
+                                newSeasonNum = (num + 1).toString()
+                                editingSeasonIdx = seasons.lastIndex
+                            }
+                        }) { Text("+ Add Season") }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            if (title.isBlank()) return@Button
+                            val castList = castText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                            onSave(
+                                initial.copy(
+                                    title = title.trim(),
+                                    secondTitle = secondTitle.trim().ifBlank { null },
+                                    type = type,
+                                    status = status,
+                                    year = year.toIntOrNull() ?: 2026,
+                                    posterUrl = posterUrl.trim(),
+                                    backdropUrl = backdropUrl.trim().ifBlank { null },
+                                    description = description.trim(),
+                                    trailerUrl = trailerUrl.trim(),
+                                    imdbLink = imdbLink.trim().ifBlank { null },
+                                    imdbRating = imdbRating.trim().ifBlank { null },
+                                    runtime = runtime.trim().ifBlank { null },
+                                    country = country.trim().ifBlank { null },
+                                    ottPlatform = ottPlatform.trim().ifBlank { null },
+                                    cast = castList,
+                                    order = orderText.toIntOrNull() ?: initial.order,
+                                    subtitles = subtitles,
+                                    isUpcoming = isUpcoming,
+                                    genreIds = selectedGenres.toList(),
+                                    languageIds = selectedLangs.toList(),
+                                    qualityId = qualityId.ifBlank { null },
+                                    movieLinks = movieLinks,
+                                    seasons = seasons
+                                ),
+                                notifyUsersOnPublish
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) {
+                        Text("Save to Catalog", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    editingSeasonIdx?.let { sIdx ->
+        seasons.getOrNull(sIdx)?.let { targetSeason ->
+            SeasonEditorDialog(
+                initial = targetSeason,
+                extractedLinks = state.extractedLinks,
+                onSearchYoutube = onSearchYoutube,
+                onShortenUrl = onShortenUrl,
+                onDismiss = { editingSeasonIdx = null },
+                onSave = { updatedSeason ->
+                    seasons = seasons.mapIndexed { idx, s -> if (idx == sIdx) updatedSeason else s }
+                    editingSeasonIdx = null
+                }
+            )
+        }
+    }
+}
 
 @Composable
-private fun CollectionsTab(
-    state: AdminUiState,
-    onRefreshCollections: () -> Unit,
+private fun SeasonEditorDialog(
+    initial: Season,
+    extractedLinks: List<ExtractedLinkCandidate>,
+    onSearchYoutube: (String, (String) -> Unit) -> Unit,
+    onShortenUrl: (String, (String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (Season) -> Unit
+) {
+    var seasonNum by remember { mutableStateOf(initial.seasonNumber.toString()) }
+    var seasonTitle by remember { mutableStateOf(initial.title) }
+    var year by remember { mutableStateOf(initial.year?.toString().orEmpty()) }
+    var trailerUrl by remember { mutableStateOf(initial.trailerUrl) }
+    var folderLink by remember { mutableStateOf(initial.folderLink) }
+    var isFullSeasonMkv by remember { mutableStateOf(initial.isFullSeasonMkv) }
+
+    var zipLinks by remember { mutableStateOf(initial.zipLinks) }
+    var mkvLinks by remember { mutableStateOf(initial.mkvLinks) }
+    var episodes by remember { mutableStateOf(initial.episodes) }
+
+    var zipName by remember { mutableStateOf("") }
+    var zipSize by remember { mutableStateOf("") }
+    var zipUrl by remember { mutableStateOf("") }
+
+    var mkvName by remember { mutableStateOf("") }
+    var mkvSize by remember { mutableStateOf("") }
+    var mkvUrl by remember { mutableStateOf("") }
+
+    var editingEpisodeIdx by remember { mutableStateOf<Int?>(null) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Edit Season ${initial.seasonNumber}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = seasonNum, onValueChange = { seasonNum = it }, label = { Text("Season #") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                    OutlinedTextField(value = seasonTitle, onValueChange = { seasonTitle = it }, label = { Text("Season Title") }, singleLine = true, modifier = Modifier.weight(1.3f))
+                    OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = trailerUrl, onValueChange = { trailerUrl = it }, label = { Text("Season Trailer URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        onSearchYoutube(seasonTitle.ifBlank { "Season $seasonNum" }) { trailerUrl = it }
+                    }) { Text("YT", fontSize = 11.sp) }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = folderLink, onValueChange = { folderLink = it }, label = { Text("Season Folder Link (Optional)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { if (folderLink.isNotBlank()) onShortenUrl(folderLink) { folderLink = it } }) {
+                        Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky)
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Full Season MKV Mode", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                    Switch(checked = isFullSeasonMkv, onCheckedChange = { isFullSeasonMkv = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                }
+
+                if (extractedLinks.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Quick-add from Extractor (${extractedLinks.size}):", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            extractedLinks.forEachIndexed { i, cand ->
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(cand.title, color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    TextButton(onClick = {
+                                        zipLinks = zipLinks + LinkDef("zip_${System.currentTimeMillis()}_$i", cand.title.ifBlank { "ZIP" }, cand.url, cand.size, cand.unit.ifBlank { "MB" })
+                                    }) { Text("+ZIP", fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        mkvLinks = mkvLinks + LinkDef("mkv_${System.currentTimeMillis()}_$i", cand.title.ifBlank { "MKV" }, cand.url, cand.size, cand.unit.ifBlank { "MB" })
+                                    }) { Text("+MKV", fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        val nextNum = episodes.size + 1
+                                        episodes = episodes + Episode(
+                                            id = "ep_${System.currentTimeMillis()}_$i",
+                                            episodeNumber = nextNum,
+                                            title = "Episode $nextNum",
+                                            links = listOf(LinkDef("epl_${System.currentTimeMillis()}_$i", cand.title.ifBlank { "720p" }, cand.url, cand.size, cand.unit.ifBlank { "MB" }))
+                                        )
+                                    }) { Text("+Ep", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MovizColors.Border)
+                Text("Season ZIP Links (${zipLinks.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                zipLinks.forEachIndexed { idx, l ->
+                    LinkRowCompact(
+                        link = l,
+                        onShorten = { onShortenUrl(l.url) { short -> zipLinks = zipLinks.mapIndexed { i, it -> if (i == idx) it.copy(url = short) else it } } },
+                        onDelete = { zipLinks = zipLinks.filterIndexed { i, _ -> i != idx } }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = zipName, onValueChange = { zipName = it }, label = { Text("ZIP Label") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = zipSize, onValueChange = { zipSize = it }, label = { Text("Size (3.2 GB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = zipUrl, onValueChange = { zipUrl = it }, label = { Text("ZIP URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        if (zipUrl.isNotBlank()) {
+                            val cleanSize = zipSize.replace("GB", "", true).replace("MB", "", true).trim()
+                            zipLinks = zipLinks + LinkDef("zip_${System.currentTimeMillis()}", zipName.ifBlank { "Season ZIP" }, zipUrl.trim(), cleanSize, if (zipSize.contains("GB", true)) "GB" else "MB")
+                            zipName = ""; zipSize = ""; zipUrl = ""
+                        }
+                    }) { Text("+ ZIP") }
+                }
+
+                HorizontalDivider(color = MovizColors.Border)
+                Text("Season Full MKV Links (${mkvLinks.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                mkvLinks.forEachIndexed { idx, l ->
+                    LinkRowCompact(
+                        link = l,
+                        onShorten = { onShortenUrl(l.url) { short -> mkvLinks = mkvLinks.mapIndexed { i, it -> if (i == idx) it.copy(url = short) else it } } },
+                        onDelete = { mkvLinks = mkvLinks.filterIndexed { i, _ -> i != idx } }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = mkvName, onValueChange = { mkvName = it }, label = { Text("MKV Label") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = mkvSize, onValueChange = { mkvSize = it }, label = { Text("Size (4.5 GB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = mkvUrl, onValueChange = { mkvUrl = it }, label = { Text("MKV URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        if (mkvUrl.isNotBlank()) {
+                            val cleanSize = mkvSize.replace("GB", "", true).replace("MB", "", true).trim()
+                            mkvLinks = mkvLinks + LinkDef("mkv_${System.currentTimeMillis()}", mkvName.ifBlank { "Season MKV" }, mkvUrl.trim(), cleanSize, if (mkvSize.contains("GB", true)) "GB" else "MB")
+                            mkvName = ""; mkvSize = ""; mkvUrl = ""
+                        }
+                    }) { Text("+ MKV") }
+                }
+
+                HorizontalDivider(color = MovizColors.Border)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Episodes (${episodes.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    OutlinedButton(onClick = {
+                        val nextNum = (episodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+                        episodes = episodes + Episode(id = "ep_${System.currentTimeMillis()}", episodeNumber = nextNum, title = "Episode $nextNum")
+                        editingEpisodeIdx = episodes.lastIndex
+                    }) { Text("+ Add Episode") }
+                }
+                episodes.forEachIndexed { idx, ep ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MovizColors.BgElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editingEpisodeIdx = idx }
+                    ) {
+                        Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("E${ep.episodeNumber}: ${ep.title.ifBlank { "Episode ${ep.episodeNumber}" }}", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("${ep.links.size} link(s)${if (ep.duration.isNotBlank()) " • ${ep.duration}" else ""}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                            }
+                            IconButton(onClick = { editingEpisodeIdx = idx }) {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { episodes = episodes.filterIndexed { i, _ -> i != idx } }) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onSave(
+                                initial.copy(
+                                    seasonNumber = seasonNum.toIntOrNull() ?: initial.seasonNumber,
+                                    title = seasonTitle.trim().ifBlank { "Season ${seasonNum.toIntOrNull() ?: initial.seasonNumber}" },
+                                    year = year.toIntOrNull(),
+                                    trailerUrl = trailerUrl.trim(),
+                                    folderLink = folderLink.trim(),
+                                    isFullSeasonMkv = isFullSeasonMkv,
+                                    zipLinks = zipLinks,
+                                    mkvLinks = mkvLinks,
+                                    episodes = episodes
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) { Text("Apply Season", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+
+    editingEpisodeIdx?.let { eIdx ->
+        episodes.getOrNull(eIdx)?.let { epTarget ->
+            EpisodeEditorDialog(
+                initial = epTarget,
+                onShortenUrl = onShortenUrl,
+                onDismiss = { editingEpisodeIdx = null },
+                onSave = { updatedEp ->
+                    episodes = episodes.mapIndexed { i, item -> if (i == eIdx) updatedEp else item }
+                    editingEpisodeIdx = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeEditorDialog(
+    initial: Episode,
+    onShortenUrl: (String, (String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (Episode) -> Unit
+) {
+    var epNum by remember { mutableStateOf(initial.episodeNumber.toString()) }
+    var epTitle by remember { mutableStateOf(initial.title) }
+    var duration by remember { mutableStateOf(initial.duration) }
+    var description by remember { mutableStateOf(initial.description) }
+    var links by remember { mutableStateOf(initial.links) }
+
+    var newName by remember { mutableStateOf("") }
+    var newSize by remember { mutableStateOf("") }
+    var newUrl by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Edit Episode ${initial.episodeNumber}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = epNum, onValueChange = { epNum = it }, label = { Text("Ep #") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                    OutlinedTextField(value = duration, onValueChange = { duration = it }, label = { Text("Duration") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = epTitle, onValueChange = { epTitle = it }, label = { Text("Episode Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Episode Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+
+                Text("Episode Links (${links.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                links.forEachIndexed { idx, l ->
+                    LinkRowCompact(
+                        link = l,
+                        onShorten = { onShortenUrl(l.url) { s -> links = links.mapIndexed { i, it -> if (i == idx) it.copy(url = s) else it } } },
+                        onDelete = { links = links.filterIndexed { i, _ -> i != idx } }
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Label (720p)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = newSize, onValueChange = { newSize = it }, label = { Text("Size (450 MB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = newUrl, onValueChange = { newUrl = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        if (newUrl.isNotBlank()) {
+                            val cleanSize = newSize.replace("GB", "", true).replace("MB", "", true).trim()
+                            links = links + LinkDef("epl_${System.currentTimeMillis()}", newName.ifBlank { "Download" }, newUrl.trim(), cleanSize, if (newSize.contains("GB", true)) "GB" else "MB")
+                            newName = ""; newSize = ""; newUrl = ""
+                        }
+                    }) { Text("+ Link") }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onSave(
+                                initial.copy(
+                                    episodeNumber = epNum.toIntOrNull() ?: initial.episodeNumber,
+                                    title = epTitle.trim(),
+                                    duration = duration.trim(),
+                                    description = description.trim(),
+                                    links = links
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) { Text("Save Episode", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkRowCompact(
+    link: LinkDef,
+    onShorten: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("${link.name.ifBlank { "Link" }} • ${link.size}${link.unit}", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                Text(link.url, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onShorten) {
+                Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionsSubTab(
+    collections: List<AppCollection>,
+    catalog: List<ContentItem>,
     onSaveCollection: (AppCollection) -> Unit,
     onMoveCollection: (String, Boolean) -> Unit,
     onDeleteCollection: (String) -> Unit
 ) {
-    var editingMetaCol by remember { mutableStateOf<AppCollection?>(null) }
-    var managingItemsCol by remember { mutableStateOf<AppCollection?>(null) }
-    var deletingCol by remember { mutableStateOf<AppCollection?>(null) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var editingCollection by remember { mutableStateOf<AppCollection?>(null) }
+    var pickingItemsCollection by remember { mutableStateOf<AppCollection?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("App Collections (${state.collections.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(onClick = onRefreshCollections) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Collections", tint = MovizColors.TextSecondary)
-                }
-                Button(
-                    onClick = { editingMetaCol = AppCollection(order = state.collections.size + 1) },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Collection", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MovizColors.BgSurface,
+                border = BorderStroke(1.dp, MovizColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Create Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Collection Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            if (title.isNotBlank()) {
+                                onSaveCollection(
+                                    AppCollection(
+                                        title = title.trim(),
+                                        description = description.trim().ifBlank { null },
+                                        order = collections.size + 1
+                                    )
+                                )
+                                title = ""
+                                description = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add Collection", fontWeight = FontWeight.Bold) }
                 }
             }
         }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(state.collections, key = { it.id }) { col ->
-                Surface(color = MovizColors.BgSurface, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MovizColors.Border)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(col.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                if (!col.description.isNullOrBlank()) {
-                                    Text(col.description, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                Text("${col.contentIds.size} ordered item(s) • Order #${col.order}", color = MovizColors.TextMuted, fontSize = 11.sp)
-                            }
-                            IconButton(onClick = { onMoveCollection(col.id, true) }) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", tint = MovizColors.TextSecondary) }
-                            IconButton(onClick = { onMoveCollection(col.id, false) }) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", tint = MovizColors.TextSecondary) }
+        items(collections, key = { it.id }) { col ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MovizColors.BgSurface,
+                border = BorderStroke(1.dp, MovizColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(col.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        if (!col.description.isNullOrBlank()) {
+                            Text(col.description, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { editingMetaCol = col }, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Edit", fontSize = 11.sp)
-                            }
-                            OutlinedButton(onClick = { managingItemsCol = col }, modifier = Modifier.weight(1.2f)) {
-                                Icon(Icons.Default.ListAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Manage Items", fontSize = 11.sp)
-                            }
-                            IconButton(onClick = { deletingCol = col }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red)
-                            }
+                        Text("${col.contentIds.size} item(s) • Order #${col.order}", color = MovizColors.Emerald, fontSize = 12.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { pickingItemsCollection = col }) {
+                            Icon(Icons.Default.ListAlt, contentDescription = "Manage Items", tint = MovizColors.Sky)
+                        }
+                        IconButton(onClick = { onMoveCollection(col.id, true) }) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = MovizColors.TextSecondary)
+                        }
+                        IconButton(onClick = { onMoveCollection(col.id, false) }) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = MovizColors.TextSecondary)
+                        }
+                        IconButton(onClick = { editingCollection = col }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary)
+                        }
+                        IconButton(onClick = { onDeleteCollection(col.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red)
                         }
                     }
                 }
@@ -1041,422 +1268,177 @@ private fun CollectionsTab(
         }
     }
 
-    editingMetaCol?.let { col ->
-        var title by remember { mutableStateOf(col.title) }
-        var desc by remember { mutableStateOf(col.description.orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { editingMetaCol = null },
-            containerColor = MovizColors.BgSurface,
-            title = { Text(if (col.id.isBlank()) "Create Collection" else "Edit Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorField("Collection Title", title) { title = it }
-                    EditorField("Description (optional)", desc, singleLine = false) { desc = it }
+    editingCollection?.let { target ->
+        var editTitle by remember(target.id) { mutableStateOf(target.title) }
+        var editDesc by remember(target.id) { mutableStateOf(target.description.orEmpty()) }
+        Dialog(onDismissRequest = { editingCollection = null }) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Edit Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = editDesc, onValueChange = { editDesc = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { editingCollection = null }) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                if (editTitle.isNotBlank()) {
+                                    onSaveCollection(target.copy(title = editTitle.trim(), description = editDesc.trim().ifBlank { null }))
+                                    editingCollection = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) { Text("Save") }
+                    }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSaveCollection(col.copy(title = title.trim(), description = desc.trim().ifBlank { null }))
-                        editingMetaCol = null
-                    },
-                    enabled = title.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) { Text("Save", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { editingMetaCol = null }) { Text("Cancel") } }
-        )
-    }
-
-    managingItemsCol?.let { col ->
-        OrderedCollectionItemsDialog(
-            collection = col,
-            allContent = state.contentList,
-            onDismiss = { managingItemsCol = null },
-            onSave = { updatedIds ->
-                onSaveCollection(col.copy(contentIds = updatedIds))
-                managingItemsCol = null
             }
-        )
+        }
     }
 
-    deletingCol?.let { col ->
-        AlertDialog(
-            onDismissRequest = { deletingCol = null },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Delete Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("Delete collection \"${col.title}\"?", color = MovizColors.TextSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteCollection(col.id)
-                        deletingCol = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                ) { Text("Delete", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { deletingCol = null }) { Text("Cancel") } }
+    pickingItemsCollection?.let { target ->
+        CollectionItemsPickerDialog(
+            collection = target,
+            catalog = catalog,
+            onDismiss = { pickingItemsCollection = null },
+            onSaveIds = { updatedIds ->
+                onSaveCollection(target.copy(contentIds = updatedIds))
+                pickingItemsCollection = null
+            }
         )
     }
 }
 
 @Composable
-private fun OrderedCollectionItemsDialog(
+private fun CollectionItemsPickerDialog(
     collection: AppCollection,
-    allContent: List<ContentItem>,
+    catalog: List<ContentItem>,
     onDismiss: () -> Unit,
-    onSave: (List<String>) -> Unit
+    onSaveIds: (List<String>) -> Unit
 ) {
-    val isPrependCollection = collection.title.equals("Trending", ignoreCase = true) ||
-        collection.title.equals("Newly Added", ignoreCase = true)
-    val orderedIds = remember(collection.id) { mutableStateListOf<String>().apply { addAll(collection.contentIds) } }
     var search by remember { mutableStateOf("") }
-    val contentById = remember(allContent) { allContent.associateBy { it.id } }
+    var selectedIds by remember(collection.id) { mutableStateOf(collection.contentIds.toSet()) }
 
-    val availableToAdd = remember(allContent, orderedIds.toList(), search) {
-        val q = search.trim().lowercase(Locale.US)
-        allContent.filter { item ->
-            !orderedIds.contains(item.id) && (
-                q.isBlank() ||
-                    item.title.lowercase(Locale.US).contains(q) ||
-                    (item.secondTitle ?: "").lowercase(Locale.US).contains(q) ||
-                    item.year.toString().contains(q) ||
-                    item.type.lowercase(Locale.US).contains(q)
-                )
-        }.take(60)
+    val filtered = remember(catalog, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) catalog else catalog.filter { it.title.lowercase().contains(q) }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MovizColors.BgSurface,
-        title = {
-            Column {
-                Text("Manage \"${collection.title}\"", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(
-                    if (isPrependCollection) "New additions auto-prepend to #1" else "Ordered list (${orderedIds.size} items)",
-                    color = MovizColors.Emerald,
-                    fontSize = 11.sp
-                )
-            }
-        },
-        text = {
-            Column(modifier = Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Current Items (${orderedIds.size})", color = MovizColors.TextSecondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    if (orderedIds.isNotEmpty()) {
-                        TextButton(onClick = { orderedIds.clear() }) {
-                            Text("Clear All", color = MovizColors.Red, fontSize = 11.sp)
-                        }
-                    }
-                }
-                LazyColumn(modifier = Modifier.heightIn(max = 190.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    itemsIndexed(orderedIds, key = { idx, id -> "${id}_$idx" }) { idx, cid ->
-                        val item = contentById[cid]
-                        Surface(color = MovizColors.BgElevated, shape = RoundedCornerShape(8.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("#${idx + 1}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(28.dp))
-                                Text(item?.title ?: cid, color = MovizColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                IconButton(
-                                    onClick = {
-                                        if (idx > 0) {
-                                            val tmp = orderedIds[idx - 1]
-                                            orderedIds[idx - 1] = orderedIds[idx]
-                                            orderedIds[idx] = tmp
-                                        }
-                                    },
-                                    modifier = Modifier.size(26.dp)
-                                ) { Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp), tint = MovizColors.TextSecondary) }
-                                IconButton(
-                                    onClick = {
-                                        if (idx < orderedIds.lastIndex) {
-                                            val tmp = orderedIds[idx + 1]
-                                            orderedIds[idx + 1] = orderedIds[idx]
-                                            orderedIds[idx] = tmp
-                                        }
-                                    },
-                                    modifier = Modifier.size(26.dp)
-                                ) { Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(15.dp), tint = MovizColors.TextSecondary) }
-                                IconButton(onClick = { orderedIds.removeAt(idx) }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp), tint = MovizColors.Red)
-                                }
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider(color = MovizColors.Border)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${collection.title} Items (${selectedIds.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search catalog to add...", fontSize = 12.sp) },
+                    placeholder = { Text("Search catalog...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MovizColors.Emerald,
-                        unfocusedBorderColor = MovizColors.Border,
-                        focusedTextColor = MovizColors.TextPrimary,
-                        unfocusedTextColor = MovizColors.TextPrimary
-                    )
+                    modifier = Modifier.fillMaxWidth()
                 )
-                LazyColumn(modifier = Modifier.heightIn(max = 170.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(availableToAdd, key = { it.id }) { item ->
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(filtered, key = { it.id }) { item ->
+                        val checked = selectedIds.contains(item.id)
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                if (isPrependCollection) orderedIds.add(0, item.id) else orderedIds.add(item.id)
-                            }.padding(vertical = 6.dp, horizontal = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
+                                }
+                                .padding(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${item.title} (${item.year})", color = MovizColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.type.uppercase(), color = MovizColors.TextMuted, fontSize = 10.sp)
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    selectedIds = if (it) selectedIds + item.id else selectedIds - item.id
+                                }
+                            )
+                            Text("${item.title} (${item.year} • ${item.type})", color = MovizColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSaveIds(selectedIds.toList()) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) { Text("Save Items", fontWeight = FontWeight.Bold) }
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(orderedIds.toList()) },
-                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-            ) { Text("Save (${orderedIds.size})", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
 }
 
-// ==================== TAXONOMY TAB ====================
-
 @Composable
-private fun TaxonomyTab(
+private fun TaxonomySubTab(
     state: AdminUiState,
     onSaveGenre: (String?, String) -> Unit,
-    onMoveGenre: (String, Boolean) -> Unit,
     onDeleteGenre: (String) -> Unit,
     onSaveLanguage: (String?, String) -> Unit,
-    onMoveLanguage: (String, Boolean) -> Unit,
     onDeleteLanguage: (String) -> Unit,
     onSaveQuality: (String?, String, String?) -> Unit,
-    onMoveQuality: (String, Boolean) -> Unit,
     onDeleteQuality: (String) -> Unit
 ) {
-    var editingDialog by remember { mutableStateOf<TaxonomyDialogState?>(null) }
-    var deletingConfirm by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) } // label, name, action
-
-    var genreQuery by remember { mutableStateOf("") }
-    var langQuery by remember { mutableStateOf("") }
-    var qualQuery by remember { mutableStateOf("") }
+    var genreInput by remember { mutableStateOf("") }
+    var langInput by remember { mutableStateOf("") }
+    var qualInput by remember { mutableStateOf("") }
+    var qualColor by remember { mutableStateOf("#10B981") }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Genres
-        TaxonomySectionCard(
-            title = "Genres (${state.genres.size})",
-            searchQuery = genreQuery,
-            onSearchChange = { genreQuery = it },
-            onAddClick = { editingDialog = TaxonomyDialogState("genre", null, "", null) }
-        ) {
-            state.genres.filter { it.name.contains(genreQuery, ignoreCase = true) }.forEach { g ->
-                TaxonomyRowItem(
-                    name = g.name,
-                    order = g.order,
-                    colorHex = null,
-                    onMoveUp = { onMoveGenre(g.id, true) },
-                    onMoveDown = { onMoveGenre(g.id, false) },
-                    onEdit = { editingDialog = TaxonomyDialogState("genre", g.id, g.name, null) },
-                    onDelete = { deletingConfirm = Triple("Genre", g.name) { onDeleteGenre(g.id) } }
-                )
-            }
+        Text("Genres (${state.genres.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = genreInput, onValueChange = { genreInput = it }, label = { Text("Add Genre") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = { if (genreInput.isNotBlank()) { onSaveGenre(null, genreInput.trim()); genreInput = "" } }) { Text("Add") }
         }
-
-        // Languages
-        TaxonomySectionCard(
-            title = "Languages (${state.languages.size})",
-            searchQuery = langQuery,
-            onSearchChange = { langQuery = it },
-            onAddClick = { editingDialog = TaxonomyDialogState("language", null, "", null) }
-        ) {
-            state.languages.filter { it.name.contains(langQuery, ignoreCase = true) }.forEach { l ->
-                TaxonomyRowItem(
-                    name = l.name,
-                    order = l.order,
-                    colorHex = null,
-                    onMoveUp = { onMoveLanguage(l.id, true) },
-                    onMoveDown = { onMoveLanguage(l.id, false) },
-                    onEdit = { editingDialog = TaxonomyDialogState("language", l.id, l.name, null) },
-                    onDelete = { deletingConfirm = Triple("Language", l.name) { onDeleteLanguage(l.id) } }
-                )
-            }
-        }
-
-        // Qualities
-        TaxonomySectionCard(
-            title = "Print Qualities (${state.qualities.size})",
-            searchQuery = qualQuery,
-            onSearchChange = { qualQuery = it },
-            onAddClick = { editingDialog = TaxonomyDialogState("quality", null, "", "#10B981") }
-        ) {
-            state.qualities.filter { it.name.contains(qualQuery, ignoreCase = true) }.forEach { q ->
-                TaxonomyRowItem(
-                    name = q.name,
-                    order = q.order,
-                    colorHex = q.color,
-                    onMoveUp = { onMoveQuality(q.id, true) },
-                    onMoveDown = { onMoveQuality(q.id, false) },
-                    onEdit = { editingDialog = TaxonomyDialogState("quality", q.id, q.name, q.color ?: "#10B981") },
-                    onDelete = { deletingConfirm = Triple("Quality", q.name) { onDeleteQuality(q.id) } }
-                )
-            }
-        }
-        Spacer(Modifier.height(40.dp))
-    }
-
-    editingDialog?.let { dlg ->
-        var name by remember(dlg) { mutableStateOf(dlg.initialName) }
-        var colorHex by remember(dlg) { mutableStateOf(dlg.initialColor ?: "#10B981") }
-        val presetColors = listOf("#10B981", "#3B82F6", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#14B8A6")
-
-        AlertDialog(
-            onDismissRequest = { editingDialog = null },
-            containerColor = MovizColors.BgSurface,
-            title = {
-                Text(
-                    "${if (dlg.id == null) "Add" else "Edit"} ${dlg.kind.replaceFirstChar { it.titlecase(Locale.US) }}",
-                    color = MovizColors.TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EditorField("Name", name) { name = it }
-                    if (dlg.kind == "quality") {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(modifier = Modifier.size(28.dp).clip(CircleShape).background(parseHexColorSafe(colorHex, MovizColors.Emerald)))
-                            Box(Modifier.weight(1f)) { EditorField("Badge Hex Color (#10B981)", colorHex) { colorHex = it } }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            presetColors.forEach { hex ->
-                                Box(
-                                    modifier = Modifier.size(24.dp).clip(CircleShape)
-                                        .background(parseHexColorSafe(hex))
-                                        .clickable { colorHex = hex }
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        when (dlg.kind) {
-                            "genre" -> onSaveGenre(dlg.id, name)
-                            "language" -> onSaveLanguage(dlg.id, name)
-                            "quality" -> onSaveQuality(dlg.id, name, colorHex)
-                        }
-                        editingDialog = null
-                    },
-                    enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) { Text("Save", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { editingDialog = null }) { Text("Cancel") } }
-        )
-    }
-
-    deletingConfirm?.let { (kind, name, action) ->
-        AlertDialog(
-            onDismissRequest = { deletingConfirm = null },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Delete $kind", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("Are you sure you want to delete \"$name\"?", color = MovizColors.TextSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        action()
-                        deletingConfirm = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                ) { Text("Delete", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { deletingConfirm = null }) { Text("Cancel") } }
-        )
-    }
-}
-
-private data class TaxonomyDialogState(
-    val kind: String,
-    val id: String?,
-    val initialName: String,
-    val initialColor: String?
-)
-
-@Composable
-private fun TaxonomySectionCard(
-    title: String,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onAddClick: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    Surface(color = MovizColors.BgSurface, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MovizColors.Border)) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.genres.forEach { g ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Button(
-                    onClick = onAddClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                }
+                Text(g.name, color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteGenre(g.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Filter...", fontSize = 12.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = MovizColors.TextMuted) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MovizColors.Emerald,
-                    unfocusedBorderColor = MovizColors.Border,
-                    focusedTextColor = MovizColors.TextPrimary,
-                    unfocusedTextColor = MovizColors.TextPrimary
-                )
-            )
-            content()
         }
-    }
-}
 
-@Composable
-private fun TaxonomyRowItem(
-    name: String,
-    order: Int,
-    colorHex: String?,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(color = MovizColors.BgElevated, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, MovizColors.Border)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!colorHex.isNullOrBlank()) {
-                Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(parseHexColorSafe(colorHex)))
-                Spacer(Modifier.width(8.dp))
+        HorizontalDivider(color = MovizColors.Border)
+        Text("Languages (${state.languages.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = langInput, onValueChange = { langInput = it }, label = { Text("Add Language") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = { if (langInput.isNotBlank()) { onSaveLanguage(null, langInput.trim()); langInput = "" } }) { Text("Add") }
+        }
+        state.languages.forEach { l ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(l.name, color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteLanguage(l.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(name, color = MovizColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                Text("#$order${colorHex?.let { " • $it" }.orEmpty()}", color = MovizColors.TextMuted, fontSize = 10.sp)
+        }
+
+        HorizontalDivider(color = MovizColors.Border)
+        Text("Qualities (${state.qualities.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = qualInput, onValueChange = { qualInput = it }, label = { Text("Quality (4K HDR)") }, singleLine = true, modifier = Modifier.weight(1.3f))
+            OutlinedTextField(value = qualColor, onValueChange = { qualColor = it }, label = { Text("Color Hex") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = {
+                if (qualInput.isNotBlank()) {
+                    onSaveQuality(null, qualInput.trim(), qualColor.trim().ifBlank { "#10B981" })
+                    qualInput = ""
+                }
+            }) { Text("Add") }
+        }
+        state.qualities.forEach { q ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${q.name}${q.color?.let { " ($it)" } ?: ""}", color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteQuality(q.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
-            IconButton(onClick = onMoveUp, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp)) }
-            IconButton(onClick = onMoveDown, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp)) }
-            IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp)) }
-            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(16.dp)) }
         }
     }
 }

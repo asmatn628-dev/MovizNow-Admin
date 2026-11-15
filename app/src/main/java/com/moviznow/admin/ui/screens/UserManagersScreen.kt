@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material3.AlertDialog
@@ -40,8 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,64 +50,28 @@ import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.roleColor
 import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.viewmodel.AdminUiState
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 @Composable
 fun UserManagersScreen(
     state: AdminUiState,
     onOpenManagedUsers: (String) -> Unit,
-    onRemoveUserManager: (String) -> Unit,
-    onSyncPending: () -> Unit
+    onRemoveUserManager: (String) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var managerToRemove by remember { mutableStateOf<UserProfile?>(null) }
 
     val managers = remember(state.users, search) {
-        val tokens = search.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val q = search.trim().lowercase()
         state.users.filter { u ->
-            val isMgr = u.isUserManager || u.role == "user_manager" || u.role == "manager"
-            if (!isMgr) return@filter false
-            if (tokens.isEmpty()) return@filter true
-            val hay = "${u.effectiveName} ${u.email} ${u.phone.orEmpty()}".lowercase()
-            tokens.all { hay.contains(it) }
+            (u.isUserManager || u.role == "user_manager" || u.role == "manager") &&
+                (q.isEmpty() ||
+                    u.effectiveName.lowercase().contains(q) ||
+                    u.email.lowercase().contains(q) ||
+                    u.phone.orEmpty().lowercase().contains(q))
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (state.pendingChangesCount > 0) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.Amber.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${state.pendingChangesCount} unsynced user change(s)",
-                        color = MovizColors.Amber,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Button(
-                        onClick = onSyncPending,
-                        enabled = !state.isSyncingUsers,
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -142,11 +103,7 @@ fun UserManagersScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.SupervisorAccount, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(40.dp))
-                    Text(
-                        text = if (search.isNotBlank()) "No User Managers found matching \"${search.trim()}\"" else "No User Managers found.",
-                        color = MovizColors.TextSecondary,
-                        fontSize = 14.sp
-                    )
+                    Text("No User Managers found", color = MovizColors.TextSecondary, fontSize = 14.sp)
                 }
             }
         } else {
@@ -175,7 +132,6 @@ fun UserManagersScreen(
                                     AsyncImage(
                                         model = mgr.photoURL,
                                         contentDescription = mgr.effectiveName,
-                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(44.dp)
                                             .clip(CircleShape)
@@ -184,7 +140,7 @@ fun UserManagersScreen(
                                     Surface(shape = CircleShape, color = MovizColors.BgElevated, modifier = Modifier.size(44.dp)) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Text(
-                                                text = (mgr.displayName.firstOrNull() ?: mgr.email.firstOrNull() ?: '?').uppercase(),
+                                                text = mgr.effectiveName.firstOrNull()?.uppercase() ?: "?",
                                                 color = MovizColors.Emerald,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -211,7 +167,7 @@ fun UserManagersScreen(
                                 }
 
                                 IconButton(onClick = { managerToRemove = mgr }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove from User Managers", tint = MovizColors.Red)
+                                    Icon(Icons.Default.Close, contentDescription = "Remove Manager", tint = MovizColors.Red)
                                 }
                                 Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MovizColors.TextMuted)
                             }
@@ -223,20 +179,8 @@ fun UserManagersScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "Joined ${formatJoinedMonthYear(mgr.createdAt)}",
-                                        color = MovizColors.TextSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                    Text(
-                                        text = "CURRENT ROLE: ${roleLabel(mgr.role).uppercase()}",
-                                        color = roleColor(mgr.role),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                                StatusBadge(text = "$managedCount User(s) • View Users", color = MovizColors.Emerald)
+                                StatusBadge(text = roleLabel(mgr.role), color = roleColor(mgr.role))
+                                StatusBadge(text = "$managedCount Managed User(s)", color = MovizColors.Emerald)
                             }
                         }
                     }
@@ -249,10 +193,10 @@ fun UserManagersScreen(
         AlertDialog(
             onDismissRequest = { managerToRemove = null },
             containerColor = MovizColors.BgSurface,
-            title = { Text("Remove User Manager", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Remove User Manager?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Are you sure you want to remove ${target.effectiveName} from the User Managers list? Their active managed users will be staged as expired.",
+                    "Remove ${target.effectiveName} from User Managers? Their active managed users will be staged as expired.",
                     color = MovizColors.TextSecondary
                 )
             },
@@ -264,7 +208,7 @@ fun UserManagersScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) {
-                    Text("Remove", fontWeight = FontWeight.Bold)
+                    Text("Remove")
                 }
             },
             dismissButton = {
@@ -274,23 +218,4 @@ fun UserManagersScreen(
             }
         )
     }
-}
-
-private fun formatJoinedMonthYear(raw: String): String {
-    if (raw.isBlank()) return "Unknown Date"
-    val patterns = listOf(
-        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-        "yyyy-MM-dd'T'HH:mm:ss'Z'",
-        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-        "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "yyyy-MM-dd"
-    )
-    for (pat in patterns) {
-        try {
-            val d = SimpleDateFormat(pat, Locale.US).parse(raw)
-            if (d != null) return SimpleDateFormat("MMM yyyy", Locale.US).format(d)
-        } catch (_: Exception) {
-        }
-    }
-    return "Unknown Date"
 }
