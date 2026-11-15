@@ -8,15 +8,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LinkOff
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.moviznow.admin.ui.components.PendingChangesReviewDialog
 import com.moviznow.admin.ui.screens.AnalyticsAndIncomeScreen
 import com.moviznow.admin.ui.screens.ContentScreen
 import com.moviznow.admin.ui.screens.DashboardScreen
@@ -78,6 +80,7 @@ import com.moviznow.admin.ui.screens.OrdersScreen
 import com.moviznow.admin.ui.screens.RequestsAndReportsScreen
 import com.moviznow.admin.ui.screens.SelectedContentScreen
 import com.moviznow.admin.ui.screens.SyncAndSettingsScreen
+import com.moviznow.admin.ui.screens.TaxonomyScreen
 import com.moviznow.admin.ui.screens.UserManagersScreen
 import com.moviznow.admin.ui.screens.UsersScreen
 import com.moviznow.admin.ui.theme.MovizColors
@@ -107,6 +110,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
+    var showPendingReviewModal by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
@@ -183,9 +187,28 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                     Spacer(modifier = Modifier.height(8.dp))
 
                     allowed.forEach { dest ->
+                        val badgeCount = when (dest) {
+                            AdminNavDestination.USERS -> state.pendingChangesCount
+                            AdminNavDestination.CONTENT -> state.pendingContentChangesCount
+                            AdminNavDestination.TAXONOMY -> state.pendingTaxonomyChangesCount
+                            AdminNavDestination.ORDERS -> state.pendingOrdersCount
+                            AdminNavDestination.REQUESTS_REPORTS -> state.pendingRequestsCount + state.pendingReportedLinksCount
+                            AdminNavDestination.ERROR_LINKS -> state.catalogErrorLinks.size
+                            else -> 0
+                        }
                         NavigationDrawerItem(
                             label = { Text(dest.label, fontSize = 14.sp) },
                             icon = { Icon(iconForDest(dest), contentDescription = null) },
+                            badge = if (badgeCount > 0) {
+                                {
+                                    Badge(
+                                        containerColor = MovizColors.Emerald,
+                                        contentColor = MovizColors.BgPrimary
+                                    ) {
+                                        Text("$badgeCount", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else null,
                             selected = currentDest == dest,
                             onClick = {
                                 if (dest != AdminNavDestination.USERS) {
@@ -250,14 +273,22 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         }
                     },
                     actions = {
-                        if (state.pendingChangesCount > 0) {
-                            IconButton(onClick = vm::syncPendingUserChanges) {
-                                BadgedBox(badge = { Badge { Text("${state.pendingChangesCount}") } }) {
-                                    Icon(Icons.Default.CloudUpload, contentDescription = "Sync Pending", tint = MovizColors.Amber)
+                        if (state.totalPendingCount > 0) {
+                            IconButton(onClick = { showPendingReviewModal = true }) {
+                                BadgedBox(badge = { Badge { Text("${state.totalPendingCount}") } }) {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = "Review & Sync Pending", tint = MovizColors.Amber)
                                 }
                             }
                         }
-                        IconButton(onClick = { vm.loadAllAdminData(isManualRefresh = true) }) {
+                        IconButton(
+                            onClick = {
+                                when (currentDest) {
+                                    AdminNavDestination.USERS -> vm.refreshUsersDelta()
+                                    AdminNavDestination.CONTENT, AdminNavDestination.TAXONOMY -> vm.refreshCatalogDelta()
+                                    else -> vm.loadAllAdminData(isManualRefresh = true)
+                                }
+                            }
+                        ) {
                             if (state.isRefreshing) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
@@ -289,6 +320,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                                     val count = when (dest) {
                                         AdminNavDestination.ORDERS -> state.pendingOrdersCount
                                         AdminNavDestination.USERS -> state.pendingChangesCount
+                                        AdminNavDestination.CONTENT -> state.pendingContentChangesCount
                                         else -> 0
                                     }
                                     if (count > 0) {
@@ -334,7 +366,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             state = state,
                             onNavigate = { currentDest = it },
                             onSyncUsers = vm::syncPendingUserChanges,
-                            onRunExpiryCheck = vm::runExpiryCheck
+                            onRunExpiryCheck = { vm.runExpiryCheck() }
                         )
                         AdminNavDestination.USERS -> UsersScreen(
                             state = state,
@@ -345,9 +377,41 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onDeleteUser = vm::deleteUser,
                             onDeleteUsersBulk = vm::deleteUsers,
                             onCreateManualUser = vm::createManualUser,
+                            onClaimPendingUser = vm::claimPendingUser,
                             onAdminResetPassword = vm::adminResetUserPassword,
                             onSendStatusEmail = vm::notifyUserMembershipEmail,
-                            onClearManagedByFilter = { vm.setManagedByFilter(null) }
+                            onSetManagedByFilter = vm::setManagedByFilter,
+                            onClearManagedByFilter = { vm.setManagedByFilter(null) },
+                            onLoadUserReviews = vm::loadReviewsForUser,
+                            onUpdateNotificationPref = vm::updateUserNotificationPreference,
+                            onSaveRawField = vm::saveUserRawField,
+                            onDeleteRawField = vm::deleteUserRawField,
+                            onSaveRawBatch = vm::saveUserRawBatch,
+                            onSaveDataFieldsJson = vm::saveUserDataFieldsJson,
+                            onCheckFcmRegistry = vm::checkFcmRegistryForUser,
+                            onMergeTwoUsers = vm::mergeTwoUsers,
+                            onLoadWhitelist = vm::loadWhitelistedPhones,
+                            onAddWhitelistEntry = vm::addWhitelistPhoneEntry,
+                            onRemoveWhitelistEntry = vm::removeWhitelistPhoneEntry,
+                            onLoadChunkMeta = vm::loadChunkMetaDoc,
+                            onCleanChunkMeta = vm::cleanChunkMetaDoc,
+                            onMergeChunkMetaDotFields = vm::mergeLegacyChunkMetaDotFields,
+                            onSaveChunkMetaRawJson = vm::saveChunkMetaRawJson,
+                            onDeleteChunkMetaKey = vm::deleteChunkMetaKey,
+                            onSaveManualContactsToken = vm::saveManualGoogleContactsToken,
+                            onRefreshContactsServerToken = vm::refreshGoogleContactsServerToken,
+                            onDisconnectContacts = vm::disconnectGoogleContacts,
+                            onCompareContacts = { vm.compareGoogleContacts() },
+                            onToggleContactSelection = vm::toggleContactComparisonSelection,
+                            onSyncSelectedContacts = vm::syncSelectedGoogleContacts,
+                            onSyncSingleUserContact = vm::syncSingleUserToGoogleContacts,
+                            onUpdateMovieRequestStatus = { req, newStatus -> vm.updateMovieRequestStatus(req, newStatus) },
+                            onDeleteMovieRequest = vm::deleteMovieRequest,
+                            onRunExpiryCheck = { vm.runExpiryCheck(true) },
+                            onShowToast = vm::showToast,
+                            onDiscardPending = vm::discardPendingUserChanges,
+                            onOpenPendingReview = { showPendingReviewModal = true },
+                            onRefreshUsersDelta = { forceFull -> vm.refreshUsersDelta(forceFull) }
                         )
                         AdminNavDestination.USER_MANAGERS -> UserManagersScreen(
                             state = state,
@@ -376,13 +440,50 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             state = state,
                             onSaveContent = vm::saveContent,
                             onDeleteContent = vm::deleteContent,
+                            onBulkUpdateStatus = vm::bulkUpdateContentStatus,
+                            onBulkDeleteContent = vm::bulkDeleteContent,
+                            onSaveAdjustedOrders = vm::saveAdjustedContentOrders,
+                            onMergeContents = vm::mergeContents,
+                            onMergeSpecificDuplicate = vm::mergeSpecificDuplicate,
+                            onUpdateQuickQuality = vm::updateQuickQuality,
+                            onAddContentToCollection = vm::addContentToCollection,
                             onSearchTmdb = vm::searchTmdb,
                             onClearTmdb = vm::clearTmdbResults,
+                            onMasterFetchTmdb = vm::masterFetchTmdbDetails,
+                            onMasterFetchByImdb = vm::masterFetchByImdb,
                             onFetchImdb = vm::fetchImdbDetails,
-                            onSearchYoutube = vm::findYoutubeTrailer,
+                            onSearchYoutube = { q, cb -> vm.findYoutubeTrailer(q, cb) },
                             onShortenUrl = vm::shortenLinkTinyUrl,
+                            onDetectLinkMeta = vm::detectLinkMetadataOnBlur,
                             onExtractLinks = vm::extractLinksFromSourceUrl,
                             onClearExtracted = vm::clearExtractedLinks,
+                            onInspectLinks = vm::inspectLinksInLinkChecker,
+                            onRunWaterfall = vm::runWaterfallBatchImport,
+                            onStopLinkChecker = vm::stopLinkChecker,
+                            onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
+                            onOpenBatchReview = vm::openBatchReviewModal,
+                            onDismissBatchReview = vm::dismissBatchReviewModal,
+                            onUpdateBatchReviewItem = vm::updateBatchReviewItem,
+                            onRemoveBatchReviewItem = vm::removeBatchReviewItem,
+                            onAddExtraBatchReviewQuery = vm::addExtraBatchReviewQuery,
+                            onCommitBatchReview = vm::commitBatchReviewItemsToLibrary,
+                            onSaveDomainSettings = vm::saveDomainSettings,
+                            onUpdateBatchMediaPrefs = vm::updateBatchMediaPrefs,
+                            onStartBatchFetch = vm::batchFetchMissingMedia,
+                            onScanUpgrades = vm::scanQualityUpgrades,
+                            onRescanSingleUpgrade = vm::rescanSingleUpgradeCandidate,
+                            onToggleUpgradeSelection = vm::toggleUpgradeCandidateSelection,
+                            onApplyUpgrades = vm::applySelectedUpgrades,
+                            onAddUpgradeAsNew = vm::addCandidateAsNewContent,
+                            onAddAllUpgradesAsNew = vm::addAllSelectedCandidatesAsNew,
+                            onPrepareShare = vm::prepareContentShare,
+                            onPrepareShareMultiSeason = vm::prepareContentShareMultiSeason,
+                            onSendContentPushAlert = vm::sendContentPushAlert,
+                            onSendContentEmailAlertCustom = vm::sendContentEmailAlertCustom,
+                            onResolveTelegramLink = vm::resolveTelegramLink,
+                            onClearTelegramResult = vm::clearTelegramResult,
+                            onTriggerGitHubExport = vm::triggerGitHubExport,
                             onSaveGenre = vm::saveGenre,
                             onDeleteGenre = vm::deleteGenre,
                             onSaveLanguage = vm::saveLanguage,
@@ -391,24 +492,78 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onDeleteQuality = vm::deleteQuality,
                             onSaveCollection = vm::saveCollection,
                             onMoveCollection = vm::moveCollection,
+                            onDeleteCollection = vm::deleteCollection,
+                            onRefreshCatalogDelta = { forceFull -> vm.refreshCatalogDelta(forceFull) },
+                            onSyncPendingContent = vm::syncPendingContentChanges,
+                            onDiscardPendingContent = vm::discardPendingContentChanges,
+                            onOpenPendingReview = { showPendingReviewModal = true },
+                            onFetchYoutubeTitle = vm::fetchYoutubeTitleForUrl,
+                            onRetryUrls = vm::retryLinkCheckerUrls
+                        )
+                        AdminNavDestination.TAXONOMY -> TaxonomyScreen(
+                            state = state,
+                            onRefreshCatalogDelta = { forceFull -> vm.refreshCatalogDelta(forceFull) },
+                            onSyncPendingContent = vm::syncPendingContentChanges,
+                            onDiscardPendingContent = vm::discardPendingContentChanges,
+                            onOpenPendingReview = { showPendingReviewModal = true },
+                            onSaveGenre = vm::saveGenre,
+                            onMoveGenre = vm::moveGenre,
+                            onDeleteGenre = vm::deleteGenre,
+                            onSaveLanguage = vm::saveLanguage,
+                            onMoveLanguage = vm::moveLanguage,
+                            onDeleteLanguage = vm::deleteLanguage,
+                            onSaveQuality = vm::saveQuality,
+                            onMoveQuality = vm::moveQuality,
+                            onDeleteQuality = vm::deleteQuality,
+                            onSaveCollection = vm::saveCollection,
+                            onMoveCollection = vm::moveCollection,
                             onDeleteCollection = vm::deleteCollection
                         )
                         AdminNavDestination.ERROR_LINKS -> ErrorLinksScreen(
                             state = state,
                             onStartScan = vm::startCatalogLinkScan,
+                            onPauseScan = vm::pauseCatalogLinkScan,
+                            onResumeScan = vm::resumeCatalogLinkScan,
                             onStopScan = vm::stopCatalogLinkScan,
+                            onRecheckFiltered = vm::recheckFilteredErrorLinks,
                             onFixLink = vm::fixCatalogErrorLink,
-                            onDeleteLink = vm::deleteCatalogErrorLink
+                            onDeleteLink = vm::deleteCatalogErrorLink,
+                            onAddManualLink = vm::addManualLinkToContent,
+                            onInspectLinks = vm::inspectLinksInLinkChecker,
+                            onRunWaterfall = vm::runWaterfallBatchImport,
+                            onStopLinkChecker = vm::stopLinkChecker,
+                            onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
+                            onOpenBatchReview = {
+                                vm.openBatchReviewModal()
+                                currentDest = AdminNavDestination.CONTENT
+                            },
+                            onSaveDomainSettings = vm::saveDomainSettings,
+                            onRetryUrls = vm::retryLinkCheckerUrls
                         )
                         AdminNavDestination.REQUESTS_REPORTS -> RequestsAndReportsScreen(
                             state = state,
                             onUpdateRequestStatus = vm::updateMovieRequestStatus,
+                            onSaveRequestComment = vm::saveMovieRequestComment,
                             onDeleteMovieRequest = vm::deleteMovieRequest,
                             onResolveReport = vm::resolveReportedLink,
                             onFixReportedLink = vm::fixReportedLinkInCatalog,
+                            onNotifyReportUser = vm::notifyReportedLinkUser,
                             onDeleteReport = vm::deleteReportedLink,
                             onCheckLinkHealth = vm::checkLinkHealth,
-                            onOpenErrorLinksScanner = { currentDest = AdminNavDestination.ERROR_LINKS }
+                            onDetectLinkMeta = vm::detectLinkMetadataOnBlur,
+                            onInspectLinks = vm::inspectLinksInLinkChecker,
+                            onRunWaterfall = vm::runWaterfallBatchImport,
+                            onStopLinkChecker = vm::stopLinkChecker,
+                            onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
+                            onOpenBatchReview = {
+                                vm.openBatchReviewModal()
+                                currentDest = AdminNavDestination.CONTENT
+                            },
+                            onSaveDomainSettings = vm::saveDomainSettings,
+                            onOpenErrorLinksScanner = { currentDest = AdminNavDestination.ERROR_LINKS },
+                            onRetryUrls = vm::retryLinkCheckerUrls
                         )
                         AdminNavDestination.NOTIFICATIONS -> NotificationsScreen(
                             state = state,
@@ -425,18 +580,41 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         AdminNavDestination.SETTINGS_SYNC -> SyncAndSettingsScreen(
                             state = state,
                             onSaveSettings = vm::saveAppSettings,
+                            onTestSmtpEmail = vm::testSmtpEmail,
                             onCheckSyncStatus = vm::checkDatabaseSyncStatus,
                             onCompareDatabases = vm::compareDatabases,
                             onPushSync = vm::pushDatabaseSync,
                             onPullSync = vm::pullDatabaseSync,
                             onRefreshGmailStatus = vm::refreshGmailStatus,
                             onSyncGmailTokenManual = vm::syncGmailTokenManual,
-                            onTestBankSearch = { vm.testBankEmailSearch(null) }
+                            onDisconnectGmail = vm::disconnectGmail,
+                            onExchangeGmailOauthCode = vm::exchangeGmailOauthCode,
+                            onTestBankSearch = { vm.testBankEmailSearch(null) },
+                            onClearSyncLogs = vm::clearSyncLogs,
+                            onExchangeGmailOauthCodeWithClient = { code, redirect, clientId, clientSecret, scopes ->
+                                vm.exchangeGmailOauthCode(code, redirect, clientId, clientSecret, scopes)
+                            },
+                            onRegisterDeviceFcm = vm::registerDeviceFcmToken
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showPendingReviewModal) {
+        PendingChangesReviewDialog(
+            items = state.pendingChangeItems,
+            isSyncingUsers = state.isSyncingUsers,
+            isSyncingContent = state.isSyncingContent,
+            onDismiss = { showPendingReviewModal = false },
+            onDiscardSingle = vm::discardSinglePendingChange,
+            onDiscardAllContent = vm::discardPendingContentChanges,
+            onDiscardAllUsers = vm::discardPendingUserChanges,
+            onSyncContent = vm::syncPendingContentChanges,
+            onSyncUsers = vm::syncPendingUserChanges,
+            onSyncAll = vm::syncAllPendingChanges
+        )
     }
 }
 
@@ -447,6 +625,7 @@ private fun iconForDest(dest: AdminNavDestination): ImageVector = when (dest) {
     AdminNavDestination.SELECTED_CONTENT -> Icons.Default.PlaylistAddCheck
     AdminNavDestination.ORDERS -> Icons.Default.ReceiptLong
     AdminNavDestination.CONTENT -> Icons.Default.Movie
+    AdminNavDestination.TAXONOMY -> Icons.Default.Category
     AdminNavDestination.ERROR_LINKS -> Icons.Default.LinkOff
     AdminNavDestination.REQUESTS_REPORTS -> Icons.Default.ReportProblem
     AdminNavDestination.NOTIFICATIONS -> Icons.Default.Notifications
