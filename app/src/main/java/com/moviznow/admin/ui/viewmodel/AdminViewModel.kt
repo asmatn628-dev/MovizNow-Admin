@@ -177,7 +177,14 @@ data class AdminUiState(
     val isResolvingTelegram: Boolean = false,
     val contactsSyncProgress: Pair<Int, Int>? = null,
     val mdriveSubEpisodesCache: Map<String, List<ExtractedLinkCandidate>> = emptyMap(),
-    val mdriveLoadingUrls: Set<String> = emptySet()
+    val mdriveLoadingUrls: Set<String> = emptySet(),
+
+    // Save / Done spinner guards to prevent duplicate clicks
+    val isSavingSettings: Boolean = false,
+    val isSavingDomainSettings: Boolean = false,
+    val isSavingBatchPrefs: Boolean = false,
+    val isSavingNotifPrefs: Boolean = false,
+    val isSavingTemplate: Boolean = false
 ) {
     val pendingChangesCount: Int get() = pendingUserUpdates.size
     val pendingContentChangesCount: Int get() = pendingContentBundle.contentCount
@@ -692,18 +699,21 @@ class AdminViewModel(
         viewModelScope.launch {
             val savedBundle = LocalAdminCache.loadPendingContentBundle()
             val savedUserPending = LocalAdminCache.loadPendingUserUpdates()
+            val savedBatchPrefs = LocalAdminCache.loadBatchMediaPrefs()
             _uiState.update {
                 if (isManualRefresh) {
                     it.copy(
                         isRefreshing = true,
                         pendingContentBundle = savedBundle,
-                        pendingUserUpdates = savedUserPending
+                        pendingUserUpdates = savedUserPending,
+                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
                     )
                 } else {
                     it.copy(
                         isLoading = true,
                         pendingContentBundle = savedBundle,
-                        pendingUserUpdates = savedUserPending
+                        pendingUserUpdates = savedUserPending,
+                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
                     )
                 }
             }
@@ -714,13 +724,32 @@ class AdminViewModel(
                 val catalogDef = async {
                     runCatching { repo.deltaRefreshCatalog(manual = isManualRefresh, forceFull = forceFull) }.getOrNull()
                 }
-                val incomeDef = async { runCatching { repo.fetchIncomeRecords() }.getOrDefault(emptyList()) }
-                val notifHistDef = async { runCatching { repo.fetchNotificationHistory() }.getOrDefault(emptyList()) }
-                val notifTplDef = async { runCatching { repo.fetchNotificationTemplates() }.getOrDefault(emptyList()) }
-                val settingsDef = async { runCatching { repo.fetchAppSettings() }.getOrNull() }
-                val domainsDef = async { runCatching { repo.fetchDomainSettings() }.getOrNull() }
-                val wlDef = async { runCatching { repo.fetchWhitelistedPhoneEntries() }.getOrDefault(emptyList()) }
-                val gcDef = async { runCatching { repo.fetchGoogleContactsAuth() }.getOrDefault(emptyMap()) }
+                val incomeDef = async {
+                    runCatching { repo.fetchIncomeRecords(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadIncomeRecords())
+                }
+                val notifHistDef = async {
+                    runCatching { repo.fetchNotificationHistory(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadNotificationHistory())
+                }
+                val notifTplDef = async {
+                    runCatching { repo.fetchNotificationTemplates(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadNotificationTemplates())
+                }
+                val settingsDef = async {
+                    runCatching { repo.fetchAppSettings(forceNetwork = isManualRefresh) }.getOrNull()
+                }
+                val domainsDef = async {
+                    runCatching { repo.fetchDomainSettings(forceNetwork = isManualRefresh) }.getOrNull()
+                }
+                val wlDef = async {
+                    runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadWhitelistPhones())
+                }
+                val gcDef = async {
+                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap())
+                }
 
                 val usersDelta = usersDef.await()
                 val catalogDelta = catalogDef.await()
@@ -792,7 +821,7 @@ class AdminViewModel(
                 if (isManualRefresh) {
                     val cChunks = catalogDelta?.fetchedChunks ?: 0
                     val uUpd = usersDelta?.updatedCount ?: 0
-                    showToast("Delta refresh complete ($cChunks catalog chunk(s), $uUpd user(s))")
+                    showToast("Full refresh complete ($cChunks catalog chunk(s), $uUpd user(s))")
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
@@ -818,7 +847,7 @@ class AdminViewModel(
                             collections = overlayed.collections
                         )
                     }
-                    showToast(if (forceFull) "Full catalog reloaded" else "Catalog delta synced (${delta.fetchedChunks} chunk(s))")
+                    showToast(if (forceFull) "Full catalog reloaded" else "Catalog synced (${delta.fetchedChunks} chunk(s))")
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isRefreshing = false) }
@@ -827,27 +856,112 @@ class AdminViewModel(
         }
     }
 
-    fun refreshUsersDelta(forceFull: Boolean = false) {
+    fun refreshUsersDelta(forceFull: Boolean = false, silent: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             runCatching { repo.deltaRefreshUsers(manual = true, forceFull = forceFull) }
                 .onSuccess { delta ->
                     val pending = _uiState.value.pendingUserUpdates
                     val mergedUsers = applyPendingUsersOverlay(delta.users, pending)
+                    val catalogContent = _uiState.value.contentList
+                    val derivedReports = mergedUsers.flatMap { u ->
+                        u.reportedLinks.map { r ->
+                            val matchedContent = catalogContent.find { c -> c.id == r.contentId }
+                            if (matchedContent != null) r.copy(contentTitle = matchedContent.title) else r
+                        }
+                    }.sortedByDescending { it.createdAt }
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
                             users = mergedUsers,
                             orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
-                            movieRequests = aggregateMovieRequests(mergedUsers)
+                            movieRequests = aggregateMovieRequests(mergedUsers),
+                            reportedLinks = derivedReports
                         )
                     }
-                    showToast(if (forceFull) "All ${mergedUsers.size} users reloaded" else "Users delta synced (${delta.updatedCount} updated, ${delta.deletedCount} removed)")
+                    if (!silent) {
+                        showToast(if (forceFull) "All ${mergedUsers.size} users reloaded" else "Users synced (${delta.updatedCount} updated, ${delta.deletedCount} removed)")
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isRefreshing = false) }
                     showToast("Users refresh failed: ${err.message}")
                 }
+        }
+    }
+
+    fun refreshIncomeOnly() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            runCatching { repo.fetchIncomeRecords(forceNetwork = true) }
+                .onSuccess { list ->
+                    _uiState.update { it.copy(isRefreshing = false, incomeRecords = list) }
+                    showToast("Income records synced (${list.size})")
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    showToast("Income refresh failed: ${err.message}")
+                }
+        }
+    }
+
+    fun refreshNotificationsOnly() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            runCatching {
+                coroutineScope {
+                    val histDef = async { repo.fetchNotificationHistory(forceNetwork = true) }
+                    val tplDef = async { repo.fetchNotificationTemplates(forceNetwork = true) }
+                    histDef.await() to tplDef.await()
+                }
+            }.onSuccess { (history, templates) ->
+                _uiState.update {
+                    it.copy(isRefreshing = false, notificationHistory = history, notificationTemplates = templates)
+                }
+                showToast("Notifications & templates synced (${history.size} logs, ${templates.size} templates)")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isRefreshing = false) }
+                showToast("Notifications refresh failed: ${err.message}")
+            }
+        }
+    }
+
+    fun refreshSettingsAndSyncMetaOnly() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            runCatching {
+                coroutineScope {
+                    val sDef = async { repo.fetchAppSettings(forceNetwork = true) }
+                    val dDef = async { repo.fetchDomainSettings(forceNetwork = true) }
+                    val wDef = async { repo.fetchWhitelistedPhoneEntries(forceNetwork = true) }
+                    val gDef = async { repo.fetchGoogleContactsAuth(forceNetwork = true) }
+                    listOf(sDef.await(), dDef.await(), wDef.await(), gDef.await())
+                }
+            }.onSuccess { resList ->
+                @Suppress("UNCHECKED_CAST")
+                val settingsPair = resList[0] as Pair<AppSettings, Map<String, Any?>>
+                val domains = resList[1] as DomainSettings
+                @Suppress("UNCHECKED_CAST")
+                val wl = resList[2] as List<String>
+                @Suppress("UNCHECKED_CAST")
+                val gcAuth = resList[3] as Map<String, Any?>
+                _uiState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        appSettings = settingsPair.first,
+                        rawSettingsData = settingsPair.second,
+                        domainSettings = domains,
+                        whitelistEntries = wl,
+                        googleContactsAccessToken = gcAuth["accessToken"]?.toString()?.takeIf { it.isNotBlank() },
+                        googleContactsEmail = gcAuth["email"]?.toString()?.takeIf { it.isNotBlank() },
+                        googleContactsAuthorized = gcAuth["isAuthorized"] == true
+                    )
+                }
+                showToast("Settings & configuration synced from Firestore")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isRefreshing = false) }
+                showToast("Settings refresh failed: ${err.message}")
+            }
         }
     }
 
@@ -872,12 +986,24 @@ class AdminViewModel(
 
     // ==================== USER MANAGEMENT & MODALS ====================
 
+    private fun normalizeQueuedFields(fields: Map<String, Any?>): Map<String, Any?> {
+        if (!fields.containsKey("expiryDate")) return fields
+        val copy = fields.toMutableMap()
+        val rawExp = copy["expiryDate"]?.toString()
+        if (rawExp != null && rawExp != "__DELETE_FIELD__") {
+            val norm = ChunkCodec.normalizeExpiryForSave(rawExp)
+            copy["expiryDate"] = norm ?: "__DELETE_FIELD__"
+        }
+        return copy
+    }
+
     fun queueUserUpdate(uid: String, fields: Map<String, Any?>) {
+        val normFields = normalizeQueuedFields(fields)
         _uiState.update { state ->
-            val updatedUsers = state.users.map { u -> if (u.uid != uid) u else applyLocalFields(u, fields) }
+            val updatedUsers = state.users.map { u -> if (u.uid != uid) u else applyLocalFields(u, normFields) }
             val currentPending = state.pendingUserUpdates.toMutableMap()
             val merged = (currentPending[uid] ?: emptyMap()).toMutableMap()
-            merged.putAll(fields)
+            merged.putAll(normFields)
             currentPending[uid] = merged
             LocalAdminCache.savePendingUserUpdates(currentPending)
             state.copy(users = updatedUsers, pendingUserUpdates = currentPending)
@@ -887,13 +1013,14 @@ class AdminViewModel(
 
     fun queueBulkUserUpdates(updatesMap: Map<String, Map<String, Any?>>) {
         if (updatesMap.isEmpty()) return
+        val normalizedMap = updatesMap.mapValues { (_, fields) -> normalizeQueuedFields(fields) }
         _uiState.update { state ->
             val updatedUsers = state.users.map { u ->
-                val f = updatesMap[u.uid]
+                val f = normalizedMap[u.uid]
                 if (f == null) u else applyLocalFields(u, f)
             }
             val currentPending = state.pendingUserUpdates.toMutableMap()
-            updatesMap.forEach { (uid, fields) ->
+            normalizedMap.forEach { (uid, fields) ->
                 val merged = (currentPending[uid] ?: emptyMap()).toMutableMap()
                 merged.putAll(fields)
                 currentPending[uid] = merged
@@ -901,7 +1028,7 @@ class AdminViewModel(
             LocalAdminCache.savePendingUserUpdates(currentPending)
             state.copy(users = updatedUsers, pendingUserUpdates = currentPending)
         }
-        showToast("Staged ${updatesMap.size} user update(s) for sync")
+        showToast("Staged ${normalizedMap.size} user update(s) for sync")
     }
 
     private fun applyLocalFields(u: UserProfile, fields: Map<String, Any?>): UserProfile {
@@ -937,12 +1064,36 @@ class AdminViewModel(
     fun syncPendingUserChanges() {
         val pending = _uiState.value.pendingUserUpdates
         if (pending.isEmpty()) return
+        val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Admin"
+        val usersByUid = _uiState.value.users.associateBy { it.uid }
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingUsers = true) }
             try {
                 repo.commitPendingUserUpdates(pending)
                 LocalAdminCache.savePendingUserUpdates(emptyMap())
                 _uiState.update { it.copy(isSyncingUsers = false, pendingUserUpdates = emptyMap()) }
+                pending.forEach { (uid, fields) ->
+                    val newExp = fields["expiryDate"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
+                    if (newExp != null) {
+                        val u = usersByUid[uid]
+                        if (u != null) {
+                            launch {
+                                runCatching {
+                                    ApiClient.notifyMembershipUpdate(
+                                        userId = uid,
+                                        userEmail = fields["email"]?.toString() ?: u.email,
+                                        userDisplayName = fields["displayName"]?.toString() ?: u.displayName,
+                                        newExpiryDate = newExp,
+                                        previousExpiryDate = null,
+                                        role = fields["role"]?.toString() ?: u.role,
+                                        status = fields["status"]?.toString() ?: u.status,
+                                        adminName = adminName
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 showToast("Synced ${pending.size} user update(s) to Firestore")
                 refreshUsersDelta(forceFull = false)
             } catch (e: Exception) {
@@ -1012,6 +1163,37 @@ class AdminViewModel(
         }
     }
 
+    fun saveUserNotificationPreferences(uid: String, nextPrefs: NotificationPreferences, onDone: () -> Unit = {}) {
+        if (_uiState.value.isSavingNotifPrefs) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingNotifPrefs = true) }
+            runCatching { repo.updateUserNotificationPreferences(uid, nextPrefs) }
+                .onSuccess {
+                    _uiState.update { st ->
+                        st.copy(
+                            isSavingNotifPrefs = false,
+                            users = st.users.map {
+                                if (it.uid == uid) {
+                                    it.copy(
+                                        notificationPreferences = nextPrefs,
+                                        isFcmDisabled = !nextPrefs.fcm.enabled,
+                                        emailNotificationsEnabled = nextPrefs.email.enabled,
+                                        emailNotificationsDisabled = !nextPrefs.email.enabled
+                                    )
+                                } else it
+                            }
+                        )
+                    }
+                    showToast("Notification preferences saved")
+                    onDone()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isSavingNotifPrefs = false) }
+                    showToast("Pref save failed: ${err.message}")
+                }
+        }
+    }
+
     fun updateUserNotificationPreference(uid: String, isFcm: Boolean, channel: String, enabled: Boolean) {
         val user = _uiState.value.users.find { it.uid == uid } ?: return
         val cur = user.notificationPreferences
@@ -1035,32 +1217,14 @@ class AdminViewModel(
             }
             cur.copy(email = e)
         }
-        _uiState.update { st ->
-            st.copy(
-                users = st.users.map {
-                    if (it.uid == uid) {
-                        it.copy(
-                            notificationPreferences = nextPrefs,
-                            isFcmDisabled = !nextPrefs.fcm.enabled,
-                            emailNotificationsEnabled = nextPrefs.email.enabled,
-                            emailNotificationsDisabled = !nextPrefs.email.enabled
-                        )
-                    } else it
-                }
-            )
-        }
-        viewModelScope.launch {
-            runCatching { repo.updateUserNotificationPreferences(uid, nextPrefs) }
-                .onSuccess { showToast("Notification preferences updated") }
-                .onFailure { showToast("Pref update failed: ${it.message}") }
-        }
+        saveUserNotificationPreferences(uid, nextPrefs)
     }
 
     fun saveUserRawField(uid: String, key: String, value: Any?) {
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, mapOf(key to value))
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Updated field '$key'")
             } catch (e: Exception) {
                 showToast("Field update failed: ${e.message}")
@@ -1072,7 +1236,7 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, updates, deletions)
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Saved ${updates.size + deletions.size} field change(s)")
             } catch (e: Exception) {
                 showToast("Batch field save failed: ${e.message}")
@@ -1088,7 +1252,7 @@ class AdminViewModel(
                 val existingKeys = _uiState.value.users.find { it.uid == uid }?.rawFields?.keys ?: emptySet()
                 val deletions = existingKeys - parsed.keys
                 repo.saveUserRawFields(uid, parsed, deletions)
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Applied raw JSON to user profile")
             } catch (e: Exception) {
                 showToast("Invalid JSON or save error: ${e.message}")
@@ -1117,7 +1281,7 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, emptyMap(), setOf(key))
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Removed field '$key'")
             } catch (e: Exception) {
                 showToast("Remove failed: ${e.message}")
@@ -1167,7 +1331,7 @@ class AdminViewModel(
 
                 repo.saveUserRawFields(u1.uid, updates)
                 repo.deleteUsersImmediate(listOf(u2.uid), adminUid)
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Merged ${u2.effectiveName} into ${u1.effectiveName}")
             } catch (e: Exception) {
                 showToast("Merge users failed: ${e.message}")
@@ -1175,9 +1339,9 @@ class AdminViewModel(
         }
     }
 
-    fun loadWhitelistedPhones() {
+    fun loadWhitelistedPhones(forceNetwork: Boolean = false) {
         viewModelScope.launch {
-            runCatching { repo.fetchWhitelistedPhoneEntries() }
+            runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = forceNetwork) }
                 .onSuccess { list -> _uiState.update { it.copy(whitelistEntries = list) } }
                 .onFailure { showToast("Load whitelist failed: ${it.message}") }
         }
@@ -1192,7 +1356,7 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.toggleWhitelistPhone(std, uid, true)
-                val updated = repo.fetchWhitelistedPhoneEntries()
+                val updated = repo.fetchWhitelistedPhoneEntries(forceNetwork = false)
                 _uiState.update { it.copy(whitelistEntries = updated) }
                 showToast("Added $std to whitelist")
             } catch (e: Exception) {
@@ -1614,8 +1778,10 @@ class AdminViewModel(
                     phoneOverride = phoneOverride,
                     expiryOverride = expiryOverride
                 )
+                val cachedIncomes = LocalAdminCache.loadIncomeRecords()
+                _uiState.update { it.copy(incomeRecords = cachedIncomes) }
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Approve failed: ${e.message}")
             }
@@ -1627,8 +1793,8 @@ class AdminViewModel(
             try {
                 val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Android Admin"
                 repo.updateOrderStatusOnUser(order.userId, order.id, "declined", adminName)
+                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} declined")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Decline failed: ${e.message}")
             }
@@ -1660,8 +1826,31 @@ class AdminViewModel(
                     months = months,
                     status = status
                 )
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != order.userId) u
+                        else u.copy(
+                            orders = u.orders.map { o ->
+                                if (o.id != order.id) o
+                                else o.copy(
+                                    amount = amount,
+                                    trxId = trxId?.trim()?.takeIf { it.isNotBlank() },
+                                    senderBank = senderBank?.trim()?.takeIf { it.isNotBlank() },
+                                    accountTitle = accountTitle?.trim()?.takeIf { it.isNotBlank() },
+                                    accountNumberLast4 = accountLast4?.trim()?.takeLast(4)?.takeIf { it.isNotBlank() },
+                                    paymentDateTime = paymentDateTime?.trim()?.takeIf { it.isNotBlank() },
+                                    months = months,
+                                    status = status
+                                )
+                            }
+                        )
+                    }
+                    state.copy(
+                        users = updatedUsers,
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                    )
+                }
                 showToast("Order updated")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Edit failed: ${e.message}")
             }
@@ -1672,8 +1861,17 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.deleteOrderOnUser(order.userId, order.id)
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != order.userId) u
+                        else u.copy(orders = u.orders.filterNot { it.id == order.id })
+                    }
+                    state.copy(
+                        users = updatedUsers,
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                    )
+                }
                 showToast("Order deleted")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Delete failed: ${e.message}")
             }
@@ -1687,7 +1885,11 @@ class AdminViewModel(
                 val verified = json.optBoolean("verified", false) || json.optBoolean("approved", false)
                 val reason = json.optString("reason").ifBlank { json.optString("message") }
                 showToast(if (verified) "AI Approved: $reason" else "AI Result: $reason")
-                loadAllAdminData(isManualRefresh = true)
+                refreshUsersDelta(forceFull = false, silent = true)
+                if (verified) {
+                    runCatching { repo.fetchIncomeRecords(forceNetwork = true) }
+                        .onSuccess { incomes -> _uiState.update { it.copy(incomeRecords = incomes) } }
+                }
             }.onFailure {
                 showToast("AI Verification error: ${it.message}")
             }
@@ -1779,19 +1981,37 @@ class AdminViewModel(
 
     // ==================== CONTENT, MASTER FETCH, BATCH, UPGRADES & SHARE ====================
 
-    fun saveDomainSettings(domains: DomainSettings) {
+    fun saveDomainSettings(domains: DomainSettings, onDone: () -> Unit = {}) {
+        if (_uiState.value.isSavingDomainSettings) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSavingDomainSettings = true) }
             runCatching { repo.saveDomainSettings(domains) }
                 .onSuccess {
-                    _uiState.update { it.copy(domainSettings = domains) }
+                    _uiState.update { it.copy(domainSettings = domains, isSavingDomainSettings = false) }
                     showToast("Scraper domains saved")
+                    onDone()
                 }
-                .onFailure { showToast("Save domains failed: ${it.message}") }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isSavingDomainSettings = false) }
+                    showToast("Save domains failed: ${err.message}")
+                }
         }
     }
 
-    fun updateBatchMediaPrefs(prefs: BatchMediaPreferences) {
-        _uiState.update { it.copy(batchMediaPrefs = prefs) }
+    fun updateBatchMediaPrefs(prefs: BatchMediaPreferences, onDone: () -> Unit = {}) {
+        if (_uiState.value.isSavingBatchPrefs) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingBatchPrefs = true) }
+            runCatching { LocalAdminCache.saveBatchMediaPrefs(prefs) }
+                .onSuccess {
+                    _uiState.update { it.copy(batchMediaPrefs = prefs, isSavingBatchPrefs = false) }
+                    showToast("Batch fetch settings saved")
+                    onDone()
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSavingBatchPrefs = false) }
+                }
+        }
     }
 
     private fun updatePendingBundle(transform: (LocalAdminCache.PendingContentBundle) -> LocalAdminCache.PendingContentBundle) {
@@ -3555,9 +3775,14 @@ class AdminViewModel(
                 ChunkCodec.computeUnifiedSaveState(base, maxOrder)
             }
             val saved = repo.saveContentItemsBatch(toSave)
-            _uiState.update { it.copy(showBatchReviewModal = false, batchReviewItems = emptyList()) }
+            _uiState.update { st ->
+                val savedById = saved.associateBy { it.id }
+                val nextContent = (saved + st.contentList.filterNot { savedById.containsKey(it.id) })
+                    .sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
+                st.copy(showBatchReviewModal = false, batchReviewItems = emptyList(), contentList = nextContent)
+            }
             showToast("Saved ${saved.size} batch item(s) to library")
-            loadAllAdminData(isManualRefresh = true)
+            refreshCatalogDelta(forceFull = false)
         }
     }
 
@@ -4195,8 +4420,24 @@ class AdminViewModel(
                     batch.update(db.collection("users").document(uid), "movieRequests", updatedList)
                 }
                 batch.commit().await()
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid !in request.requestedBy) u
+                        else u.copy(
+                            movieRequests = u.movieRequests.map { r ->
+                                if (r.title.lowercase(Locale.US).trim() == targetTitle && r.type == request.type) {
+                                    r.copy(
+                                        status = newStatus,
+                                        adminComment = adminComment ?: r.adminComment,
+                                        linkedContentId = linkedContentId ?: r.linkedContentId
+                                    )
+                                } else r
+                            }
+                        )
+                    }
+                    state.copy(users = updatedUsers, movieRequests = aggregateMovieRequests(updatedUsers))
+                }
                 showToast("Request marked $newStatus")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Update request failed: ${e.message}")
             }
@@ -4227,8 +4468,18 @@ class AdminViewModel(
                     batch.update(db.collection("users").document(uid), "movieRequests", remaining)
                 }
                 batch.commit().await()
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid !in request.requestedBy) u
+                        else u.copy(
+                            movieRequests = u.movieRequests.filterNot {
+                                it.title.lowercase(Locale.US).trim() == targetTitle && it.type == request.type
+                            }
+                        )
+                    }
+                    state.copy(users = updatedUsers, movieRequests = aggregateMovieRequests(updatedUsers))
+                }
                 showToast("Request deleted")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) {
                 showToast("Delete request failed: ${e.message}")
             }
@@ -4254,8 +4505,17 @@ class AdminViewModel(
                     }
                 }
                 db.collection("users").document(user.uid).update("reported_links", updated).await()
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != user.uid) u
+                        else u.copy(reportedLinks = u.reportedLinks.map { r -> if (r.id == report.id) r.copy(status = "resolved") else r })
+                    }
+                    state.copy(
+                        users = updatedUsers,
+                        reportedLinks = state.reportedLinks.map { r -> if (r.id == report.id) r.copy(status = "resolved") else r }
+                    )
+                }
                 showToast("Report marked resolved")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) { showToast("Failed: ${e.message}") }
         }
     }
@@ -4279,8 +4539,17 @@ class AdminViewModel(
                     }
                 }
                 db.collection("users").document(user.uid).update("reported_links", remaining).await()
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != user.uid) u
+                        else u.copy(reportedLinks = u.reportedLinks.filterNot { it.id == report.id })
+                    }
+                    state.copy(
+                        users = updatedUsers,
+                        reportedLinks = state.reportedLinks.filterNot { it.id == report.id }
+                    )
+                }
                 showToast("Report deleted")
-                loadAllAdminData(isManualRefresh = true)
             } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
         }
     }
@@ -4335,7 +4604,7 @@ class AdminViewModel(
                 sendEmail = sendEmail
             ).onSuccess {
                 showToast("Notification dispatched")
-                loadAllAdminData(isManualRefresh = true)
+                refreshNotificationsOnly()
             }.onFailure { err ->
                 showToast("Send failed: ${err.message}")
             }
@@ -4355,15 +4624,29 @@ class AdminViewModel(
         }
     }
 
-    fun saveTemplate(name: String, title: String, body: String, buttonLabel: String?, buttonUrl: String?) {
+    fun saveTemplate(
+        name: String,
+        title: String,
+        body: String,
+        buttonLabel: String?,
+        buttonUrl: String?,
+        onDone: () -> Unit = {}
+    ) {
+        if (_uiState.value.isSavingTemplate) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSavingTemplate = true) }
             try {
                 repo.saveNotificationTemplate(
                     NotificationTemplate("tpl_${System.currentTimeMillis()}", name, title, body, buttonLabel, buttonUrl, ChunkCodec.getNowUtcIso())
                 )
-                _uiState.update { it.copy(notificationTemplates = repo.fetchNotificationTemplates()) }
+                val fresh = repo.fetchNotificationTemplates(forceNetwork = true)
+                _uiState.update { it.copy(notificationTemplates = fresh, isSavingTemplate = false) }
                 showToast("Template saved")
-            } catch (e: Exception) { showToast("Template error: ${e.message}") }
+                onDone()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSavingTemplate = false) }
+                showToast("Template error: ${e.message}")
+            }
         }
     }
 
@@ -4371,7 +4654,11 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.deleteNotificationTemplate(id)
-                _uiState.update { state -> state.copy(notificationTemplates = state.notificationTemplates.filterNot { it.id == id }) }
+                _uiState.update { state ->
+                    val updated = state.notificationTemplates.filterNot { it.id == id }
+                    LocalAdminCache.saveNotificationTemplates(updated)
+                    state.copy(notificationTemplates = updated)
+                }
                 showToast("Template removed")
             } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
         }
@@ -4404,13 +4691,17 @@ class AdminViewModel(
 
     // ==================== SETTINGS & DB SYNC ====================
 
-    fun saveAppSettings(updated: AppSettings) {
+    fun saveAppSettings(updated: AppSettings, onDone: () -> Unit = {}) {
+        if (_uiState.value.isSavingSettings) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSavingSettings = true) }
             try {
                 repo.saveAppSettings(updated)
-                _uiState.update { it.copy(appSettings = updated) }
+                _uiState.update { it.copy(appSettings = updated, isSavingSettings = false) }
                 showToast("App settings saved to Firestore")
+                onDone()
             } catch (e: Exception) {
+                _uiState.update { it.copy(isSavingSettings = false) }
                 showToast("Save settings failed: ${e.message}")
             }
         }

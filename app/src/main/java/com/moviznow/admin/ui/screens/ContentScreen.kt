@@ -120,6 +120,8 @@ import com.moviznow.admin.ui.components.LinkCheckerModalDialog
 import com.moviznow.admin.ui.components.ManageTaxonomyDialog
 import com.moviznow.admin.ui.components.MergeDuplicatesDialog
 import com.moviznow.admin.ui.components.QualityUpgradeAlertsDialog
+import com.moviznow.admin.ui.components.SelectableAlertDialog
+import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.components.TelegramDownloadModal
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -160,8 +162,8 @@ fun ContentScreen(
     onRemoveBatchReviewItem: (String) -> Unit = {},
     onAddExtraBatchReviewQuery: (String) -> Unit = {},
     onCommitBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
-    onUpdateBatchMediaPrefs: (BatchMediaPreferences) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
+    onUpdateBatchMediaPrefs: (BatchMediaPreferences, () -> Unit) -> Unit,
     onStartBatchFetch: (List<ContentItem>) -> Unit,
     onScanUpgrades: (Boolean) -> Unit,
     onRescanSingleUpgrade: (ContentItem) -> Unit = {},
@@ -1268,7 +1270,7 @@ fun ContentScreen(
     }
 
     seasonPickerTarget?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { seasonPickerTarget = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Select Season for LinkChecker", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
@@ -1378,6 +1380,7 @@ fun ContentScreen(
             contentList = state.contentList,
             prefs = state.batchMediaPrefs,
             isBatchFetching = state.isBatchFetching,
+            isSavingPrefs = state.isSavingBatchPrefs,
             progress = state.batchFetchProgress,
             statusMap = state.batchFetchStatusMap,
             preselectedIds = batchPreselectedIds,
@@ -1429,10 +1432,12 @@ fun ContentScreen(
     if (showDomainSettingsModal) {
         DomainSettingsDialog(
             current = state.domainSettings,
-            onDismiss = { showDomainSettingsModal = false },
+            isSaving = state.isSavingDomainSettings,
+            onDismiss = { if (!state.isSavingDomainSettings) showDomainSettingsModal = false },
             onSave = {
-                onSaveDomainSettings(it)
-                showDomainSettingsModal = false
+                onSaveDomainSettings(it) {
+                    showDomainSettingsModal = false
+                }
             }
         )
     }
@@ -1483,7 +1488,7 @@ fun ContentScreen(
     }
 
     mergeConfirmTarget?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { mergeConfirmTarget = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Merge Duplicate Group?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -1512,7 +1517,7 @@ fun ContentScreen(
         var customDesc by remember(target.id) { mutableStateOf(target.description) }
         var allSubs by remember(target.id) { mutableStateOf(false) }
 
-        Dialog(onDismissRequest = { emailAlertTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        SelectableDialog(onDismissRequest = { emailAlertTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1567,7 +1572,7 @@ fun ContentScreen(
     }
 
     if (showBulkDeleteConfirm) {
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedIds.size} Items?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -1588,7 +1593,7 @@ fun ContentScreen(
     }
 
     contentToDelete?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { contentToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Content?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -1700,7 +1705,7 @@ private fun CollectionsSubTab(
     editingCollection?.let { target ->
         var editTitle by remember(target.id) { mutableStateOf(target.title) }
         var editDesc by remember(target.id) { mutableStateOf(target.description.orEmpty()) }
-        Dialog(onDismissRequest = { editingCollection = null }) {
+        SelectableDialog(onDismissRequest = { editingCollection = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edit Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)

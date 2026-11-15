@@ -188,7 +188,7 @@ object ChunkCodec {
         val y = baseCal.get(Calendar.YEAR)
         val m = baseCal.get(Calendar.MONTH) + 1
         val d = baseCal.get(Calendar.DAY_OF_MONTH)
-        return String.format(Locale.US, "%04d-%02d-%02dT23:59:59.000+05:00", y, m, d)
+        return String.format(Locale.US, "%04d-%02d-%02dT23:59:59.999+05:00", y, m, d)
     }
 
     fun addDaysToExpiryIso(currentExpiry: String?, days: Int): String {
@@ -208,7 +208,62 @@ object ChunkCodec {
         val y = baseCal.get(Calendar.YEAR)
         val m = baseCal.get(Calendar.MONTH) + 1
         val d = baseCal.get(Calendar.DAY_OF_MONTH)
-        return String.format(Locale.US, "%04d-%02d-%02dT23:59:59.000+05:00", y, m, d)
+        return String.format(Locale.US, "%04d-%02d-%02dT23:59:59.999+05:00", y, m, d)
+    }
+
+    /**
+     * Extracts canonical YYYY-MM-DD (or "Lifetime" / "") for the unified expiry date control,
+     * matching Web UserManagement.getExpiryDateInputValue (including legacy T00:00 boundary adjustment).
+     */
+    fun getExpiryDateInputValue(dateVal: String?): String {
+        if (dateVal.isNullOrBlank() || dateVal == "null" || dateVal == "undefined") return ""
+        val trimmed = dateVal.trim()
+        if (trimmed.equals("Lifetime", ignoreCase = true)) return "Lifetime"
+        val match = Regex("""^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?""").find(trimmed) ?: return ""
+        val y = match.groupValues[1].toIntOrNull() ?: return ""
+        val m = match.groupValues[2].toIntOrNull() ?: return ""
+        val d = match.groupValues[3].toIntOrNull() ?: return ""
+        val h = match.groupValues[4].toIntOrNull()
+        val min = match.groupValues[5].toIntOrNull()
+        if (h == 0 && (min == 0 || min == null) && !trimmed.contains("23:59")) {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+05:00")).apply {
+                set(y, m - 1, d, 12, 0, 0)
+                add(Calendar.DAY_OF_MONTH, -1)
+            }
+            return String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+        return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+
+    /**
+     * Normalizes an expiry input ("", "Lifetime", "YYYY-MM-DD", or ISO) to the canonical Firestore
+     * format matching Web ("YYYY-MM-DDT23:59:59.999+05:00", "Lifetime", or null).
+     */
+    fun normalizeExpiryForSave(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw.trim().equals("null", ignoreCase = true)) return null
+        val trimmed = raw.trim()
+        if (trimmed.equals("Lifetime", ignoreCase = true)) return "Lifetime"
+        val ymd = getExpiryDateInputValue(trimmed).ifBlank {
+            trimmed.substringBefore("T").takeIf { Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it) }.orEmpty()
+        }
+        return if (ymd.isNotBlank()) "${ymd}T23:59:59.999+05:00" else trimmed
+    }
+
+    fun getTodayYmdPkt(): String {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+05:00"))
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
     }
 
     fun normalizeUser(u: UserProfile): UserProfile {

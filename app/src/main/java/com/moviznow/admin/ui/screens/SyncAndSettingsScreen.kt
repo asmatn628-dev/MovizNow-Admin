@@ -40,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,6 +82,7 @@ import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -306,7 +308,6 @@ fun SyncAndSettingsScreen(
                     value = apiBaseUrl,
                     onValueChange = {
                         apiBaseUrl = it
-                        ApiClient.setBaseUrl(it)
                     },
                     label = { Text("Backend Server URL") },
                     singleLine = true,
@@ -611,12 +612,28 @@ fun SyncAndSettingsScreen(
                 }
 
                 Button(
-                    onClick = { onSaveSettings(buildCurrentSettings()) },
+                    onClick = {
+                        if (!state.isSavingSettings) {
+                            ApiClient.setBaseUrl(apiBaseUrl.trim())
+                            onSaveSettings(buildCurrentSettings())
+                        }
+                    },
+                    enabled = !state.isSavingSettings,
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Save All Settings to Firestore", fontWeight = FontWeight.Bold)
+                    if (state.isSavingSettings) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF022C22)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Saving Settings...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Text("Save All Settings to Firestore", fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
@@ -1044,7 +1061,7 @@ fun SyncAndSettingsScreen(
     }
 
     comparingItem?.let { (collection, diffItem) ->
-        Dialog(onDismissRequest = { comparingItem = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        SelectableDialog(onDismissRequest = { comparingItem = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1137,7 +1154,7 @@ private fun BankAccountEditorDialog(
     var iconUrl by remember { mutableStateOf(initial.iconUrl.orEmpty()) }
     var allowAuto by remember { mutableStateOf(initial.allowAutoApproval) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    SelectableDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
             Column(
                 modifier = Modifier
@@ -1196,7 +1213,7 @@ private fun ServiceAccountTargetDialog(
     var dbId by remember { mutableStateOf(initial.databaseId) }
     var key by remember { mutableStateOf(initial.key) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

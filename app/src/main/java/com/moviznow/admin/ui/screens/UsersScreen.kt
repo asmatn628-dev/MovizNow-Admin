@@ -87,6 +87,7 @@ import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.FcmStatus
 import com.moviznow.admin.data.model.MovieRequestRecord
+import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.ui.components.AdminPasswordResetModal
 import com.moviznow.admin.ui.components.ChunkMetaDocModal
@@ -95,6 +96,7 @@ import com.moviznow.admin.ui.components.GoogleContactsCompareModal
 import com.moviznow.admin.ui.components.GranularAssignContentModal
 import com.moviznow.admin.ui.components.MergeTwoUsersDialog
 import com.moviznow.admin.ui.components.PhoneWhitelistManagerModal
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.components.SendEmailConfirmModal
 import com.moviznow.admin.ui.components.UserDataFieldsViewModal
 import com.moviznow.admin.ui.components.UserEditModal
@@ -177,7 +179,8 @@ fun UsersScreen(
     onShowToast: (String) -> Unit,
     onDiscardPending: () -> Unit = {},
     onOpenPendingReview: () -> Unit = {},
-    onRefreshUsersDelta: (Boolean) -> Unit = {}
+    onRefreshUsersDelta: (Boolean) -> Unit = {},
+    onSaveNotificationPreferences: (String, NotificationPreferences, () -> Unit) -> Unit = { _, _, done -> done() }
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -689,7 +692,9 @@ fun UsersScreen(
             onRunExpiryCheck = onRunExpiryCheck,
             onSyncSingleContact = onSyncSingleUserContact,
             onFilterByManager = onSetManagedByFilter,
-            onShowToast = onShowToast
+            onShowToast = onShowToast,
+            isSavingNotifPrefs = state.isSavingNotifPrefs,
+            onSaveNotificationPreferences = onSaveNotificationPreferences
         )
     }
 
@@ -838,7 +843,7 @@ fun UsersScreen(
     }
 
     if (showBulkDeleteConfirm) {
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedUids.size} Users?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -859,7 +864,7 @@ fun UsersScreen(
     }
 
     userToDelete?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { userToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete User?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },

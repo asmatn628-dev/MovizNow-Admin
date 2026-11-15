@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.moviznow.admin.data.model.FcmStatus
+import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -81,7 +83,7 @@ fun NotificationsScreen(
         sendEmail: Boolean
     ) -> Unit,
     onRunExpiryCheck: (Boolean) -> Unit,
-    onSaveTemplate: (String, String, String, String?, String?) -> Unit,
+    onSaveTemplate: (String, String, String, String?, String?, () -> Unit) -> Unit,
     onDeleteTemplate: (String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -359,12 +361,24 @@ fun NotificationsScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = tplName, onValueChange = { tplName = it }, label = { Text("Save as Template Name") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        if (tplName.isNotBlank() && title.isNotBlank() && body.isNotBlank()) {
-                            onSaveTemplate(tplName.trim(), title, body, buttonLabel.ifBlank { null }, buttonUrl.ifBlank { null })
-                            tplName = ""
+                    OutlinedButton(
+                        onClick = {
+                            if (!state.isSavingTemplate && tplName.isNotBlank() && title.isNotBlank() && body.isNotBlank()) {
+                                onSaveTemplate(tplName.trim(), title, body, buttonLabel.ifBlank { null }, buttonUrl.ifBlank { null }) {
+                                    tplName = ""
+                                }
+                            }
+                        },
+                        enabled = !state.isSavingTemplate && tplName.isNotBlank() && title.isNotBlank() && body.isNotBlank()
+                    ) {
+                        if (state.isSavingTemplate) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MovizColors.Emerald)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Saving...")
+                        } else {
+                            Text("Save")
                         }
-                    }) { Text("Save") }
+                    }
                 }
             }
 
@@ -476,7 +490,7 @@ private fun TargetUsersPickerDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -546,7 +560,7 @@ private fun NotificationContentPickerDialog(
         if (q.isEmpty()) state.contentList else state.contentList.filter { it.title.lowercase().contains(q) }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

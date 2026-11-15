@@ -115,7 +115,7 @@ fun LinkCheckerModalDialog(
     onLoadCatalogPosts: (provider: String, query: String, page: Int) -> Unit,
     onAddLinksToContent: (List<LinkDef>) -> Unit,
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
     onFetchMDriveSubEpisodes: (String) -> Unit = {},
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> },
     onClearResults: () -> Unit = {},
@@ -233,7 +233,7 @@ fun LinkCheckerModalDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1313,10 +1313,12 @@ fun LinkCheckerModalDialog(
     if (showDomainDialog) {
         DomainSettingsDialog(
             current = state.domainSettings,
-            onDismiss = { showDomainDialog = false },
+            isSaving = state.isSavingDomainSettings,
+            onDismiss = { if (!state.isSavingDomainSettings) showDomainDialog = false },
             onSave = {
-                onSaveDomainSettings(it)
-                showDomainDialog = false
+                onSaveDomainSettings(it) {
+                    showDomainDialog = false
+                }
             }
         )
     }
@@ -1503,7 +1505,7 @@ fun BatchReviewDialog(
     var extraQuery by remember { mutableStateOf("") }
     var expandedIds by remember { mutableStateOf(setOf<String>()) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1663,6 +1665,7 @@ fun BatchReviewDialog(
 @Composable
 fun DomainSettingsDialog(
     current: DomainSettings,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (DomainSettings) -> Unit
 ) {
@@ -1673,7 +1676,7 @@ fun DomainSettingsDialog(
     var hdhub4u by remember { mutableStateOf(current.hdhub4u) }
     var filmyfly by remember { mutableStateOf(current.filmyfly) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = { if (!isSaving) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1690,7 +1693,7 @@ fun DomainSettingsDialog(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Scraper & HubCloud Domains", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
+                    IconButton(onClick = onDismiss, enabled = !isSaving) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
                 OutlinedTextField(value = hubcloud, onValueChange = { hubcloud = it }, label = { Text("HubCloud Active Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1701,31 +1704,45 @@ fun DomainSettingsDialog(
                 OutlinedTextField(value = filmyfly, onValueChange = { filmyfly = it }, label = { Text("FilmyFly Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = {
-                        val d = DomainSettings()
-                        hubcloud = d.hubcloud
-                        moviesdrive = d.moviesdrive
-                        skymovies = d.skymovies
-                        filmygo = d.filmygo
-                        hdhub4u = d.hdhub4u
-                        filmyfly = d.filmyfly
-                    }) { Text("Reset Defaults", color = MovizColors.Amber) }
+                    TextButton(
+                        onClick = {
+                            val d = DomainSettings()
+                            hubcloud = d.hubcloud
+                            moviesdrive = d.moviesdrive
+                            skymovies = d.skymovies
+                            filmygo = d.filmygo
+                            hdhub4u = d.hdhub4u
+                            filmyfly = d.filmyfly
+                        },
+                        enabled = !isSaving
+                    ) { Text("Reset Defaults", color = MovizColors.Amber) }
 
                     Button(
                         onClick = {
-                            onSave(
-                                DomainSettings(
-                                    hubcloud = hubcloud.trim(),
-                                    moviesdrive = moviesdrive.trim(),
-                                    skymovies = skymovies.trim(),
-                                    filmygo = filmygo.trim(),
-                                    hdhub4u = hdhub4u.trim(),
-                                    filmyfly = filmyfly.trim()
+                            if (!isSaving) {
+                                onSave(
+                                    DomainSettings(
+                                        hubcloud = hubcloud.trim(),
+                                        moviesdrive = moviesdrive.trim(),
+                                        skymovies = skymovies.trim(),
+                                        filmygo = filmygo.trim(),
+                                        hdhub4u = hdhub4u.trim(),
+                                        filmyfly = filmyfly.trim()
+                                    )
                                 )
-                            )
+                            }
                         },
+                        enabled = !isSaving,
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                    ) { Text("Save Domains", fontWeight = FontWeight.Bold) }
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Saving...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Text("Save Domains", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
@@ -120,6 +121,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
         }
     }
 
+    SelectionContainer {
     if (state.isCheckingAuth) {
         Box(
             modifier = Modifier
@@ -283,9 +285,18 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         IconButton(
                             onClick = {
                                 when (currentDest) {
-                                    AdminNavDestination.USERS -> vm.refreshUsersDelta()
-                                    AdminNavDestination.CONTENT, AdminNavDestination.TAXONOMY -> vm.refreshCatalogDelta()
-                                    else -> vm.loadAllAdminData(isManualRefresh = true)
+                                    AdminNavDestination.USERS,
+                                    AdminNavDestination.USER_MANAGERS,
+                                    AdminNavDestination.SELECTED_CONTENT,
+                                    AdminNavDestination.ORDERS,
+                                    AdminNavDestination.REQUESTS_REPORTS -> vm.refreshUsersDelta()
+                                    AdminNavDestination.CONTENT,
+                                    AdminNavDestination.TAXONOMY,
+                                    AdminNavDestination.ERROR_LINKS -> vm.refreshCatalogDelta()
+                                    AdminNavDestination.ANALYTICS_INCOME -> vm.refreshIncomeOnly()
+                                    AdminNavDestination.NOTIFICATIONS -> vm.refreshNotificationsOnly()
+                                    AdminNavDestination.SETTINGS_SYNC -> vm.refreshSettingsAndSyncMetaOnly()
+                                    AdminNavDestination.DASHBOARD -> vm.loadAllAdminData(isManualRefresh = true)
                                 }
                             }
                         ) {
@@ -384,13 +395,14 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onClearManagedByFilter = { vm.setManagedByFilter(null) },
                             onLoadUserReviews = vm::loadReviewsForUser,
                             onUpdateNotificationPref = vm::updateUserNotificationPreference,
+                            onSaveNotificationPreferences = vm::saveUserNotificationPreferences,
                             onSaveRawField = vm::saveUserRawField,
                             onDeleteRawField = vm::deleteUserRawField,
                             onSaveRawBatch = vm::saveUserRawBatch,
                             onSaveDataFieldsJson = vm::saveUserDataFieldsJson,
                             onCheckFcmRegistry = vm::checkFcmRegistryForUser,
                             onMergeTwoUsers = vm::mergeTwoUsers,
-                            onLoadWhitelist = vm::loadWhitelistedPhones,
+                            onLoadWhitelist = { vm.loadWhitelistedPhones(forceNetwork = true) },
                             onAddWhitelistEntry = vm::addWhitelistPhoneEntry,
                             onRemoveWhitelistEntry = vm::removeWhitelistPhoneEntry,
                             onLoadChunkMeta = vm::loadChunkMetaDoc,
@@ -605,6 +617,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                 }
             }
         }
+    }
     }
 
     if (showPendingReviewModal) {

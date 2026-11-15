@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import com.moviznow.admin.ui.components.SelectableDialog
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -592,7 +593,7 @@ fun TaxonomyScreen(
 
     editingGenre?.let { g ->
         var name by remember(g.id) { mutableStateOf(g.name) }
-        Dialog(onDismissRequest = { editingGenre = null }) {
+        SelectableDialog(onDismissRequest = { editingGenre = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edit Genre", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -616,7 +617,7 @@ fun TaxonomyScreen(
 
     editingLang?.let { l ->
         var name by remember(l.id) { mutableStateOf(l.name) }
-        Dialog(onDismissRequest = { editingLang = null }) {
+        SelectableDialog(onDismissRequest = { editingLang = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edit Language", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -641,7 +642,7 @@ fun TaxonomyScreen(
     editingQual?.let { qItem ->
         var name by remember(qItem.id) { mutableStateOf(qItem.name) }
         var colorHex by remember(qItem.id) { mutableStateOf(qItem.color ?: "#10B981") }
-        Dialog(onDismissRequest = { editingQual = null }) {
+        SelectableDialog(onDismissRequest = { editingQual = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edit Quality", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -678,7 +679,7 @@ fun TaxonomyScreen(
     editingCol?.let { col ->
         var title by remember(col.id) { mutableStateOf(col.title) }
         var desc by remember(col.id) { mutableStateOf(col.description.orEmpty()) }
-        Dialog(onDismissRequest = { editingCol = null }) {
+        SelectableDialog(onDismissRequest = { editingCol = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edit Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -795,7 +796,7 @@ fun EnhancedCollectionItemsDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

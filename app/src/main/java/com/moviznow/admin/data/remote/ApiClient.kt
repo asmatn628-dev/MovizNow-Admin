@@ -1219,7 +1219,7 @@ object ApiClient {
                 .build()
             client.newCall(req).execute().use { res ->
                 val html = res.body?.string().orEmpty()
-                val regex = Regex(""""videoId":"([a-zA-Z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)""" + "\"")
+                val regex = Regex("\"videoId\":\"([a-zA-Z0-9_-]{11})\".*?\"title\":\\{\"runs\":\\[\\{\"text\":\"([^\"]+)\"")
                 val seen = mutableSetOf<String>()
                 for (m in regex.findAll(html)) {
                     val vid = m.groupValues[1]

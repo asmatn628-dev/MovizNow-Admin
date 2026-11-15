@@ -106,6 +106,7 @@ import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.FcmStatus
 import com.moviznow.admin.data.model.MovieRequestRecord
+import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.ui.theme.MovizColors
@@ -167,11 +168,17 @@ fun UserViewModal(
     onRunExpiryCheck: () -> Unit,
     onSyncSingleContact: (UserProfile) -> Unit,
     onFilterByManager: (String) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    isSavingNotifPrefs: Boolean = false,
+    onSaveNotificationPreferences: (uid: String, prefs: NotificationPreferences, onDone: () -> Unit) -> Unit = { _, _, done -> done() }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var activeTab by remember(user.uid) { mutableIntStateOf(0) } // 0 = Profile & Access, 1 = Activity & Lists, 2 = Raw Data Fields
+    var draftNotifPrefs by remember(user.uid, user.notificationPreferences) {
+        mutableStateOf(user.notificationPreferences)
+    }
+    val hasNotifChanges = draftNotifPrefs != user.notificationPreferences
 
     val pulseTransition = rememberInfiniteTransition(label = "online_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -182,7 +189,7 @@ fun UserViewModal(
     )
     val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -390,34 +397,52 @@ fun UserViewModal(
                                     }
 
                                     HorizontalDivider(color = MovizColors.Border)
-                                    val prefs = user.notificationPreferences
+                                    val prefs = draftNotifPrefs
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("FCM Push Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Switch(
                                             checked = prefs.fcm.enabled,
-                                            onCheckedChange = { onUpdateNotificationPref(user.uid, true, "enabled", it) },
+                                            onCheckedChange = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(enabled = it)) },
                                             colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald)
                                         )
                                     }
                                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilterChip(selected = prefs.fcm.newContent, onClick = { onUpdateNotificationPref(user.uid, true, "newContent", !prefs.fcm.newContent) }, label = { Text("New Content", fontSize = 10.sp) })
-                                        FilterChip(selected = prefs.fcm.membership, onClick = { onUpdateNotificationPref(user.uid, true, "membership", !prefs.fcm.membership) }, label = { Text("Membership", fontSize = 10.sp) })
-                                        FilterChip(selected = prefs.fcm.orders, onClick = { onUpdateNotificationPref(user.uid, true, "orders", !prefs.fcm.orders) }, label = { Text("Orders", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.fcm.newContent, onClick = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(newContent = !prefs.fcm.newContent)) }, label = { Text("New Content", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.fcm.membership, onClick = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(membership = !prefs.fcm.membership)) }, label = { Text("Membership", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.fcm.orders, onClick = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(orders = !prefs.fcm.orders)) }, label = { Text("Orders", fontSize = 10.sp) })
                                     }
 
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Email Notifications Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Switch(
                                             checked = prefs.email.enabled,
-                                            onCheckedChange = { onUpdateNotificationPref(user.uid, false, "enabled", it) },
+                                            onCheckedChange = { draftNotifPrefs = draftNotifPrefs.copy(email = draftNotifPrefs.email.copy(enabled = it)) },
                                             colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Sky)
                                         )
                                     }
                                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilterChip(selected = prefs.email.loginAlerts, onClick = { onUpdateNotificationPref(user.uid, false, "loginAlerts", !prefs.email.loginAlerts) }, label = { Text("Login Alerts", fontSize = 10.sp) })
-                                        FilterChip(selected = prefs.email.newContent, onClick = { onUpdateNotificationPref(user.uid, false, "newContent", !prefs.email.newContent) }, label = { Text("New Content", fontSize = 10.sp) })
-                                        FilterChip(selected = prefs.email.membership, onClick = { onUpdateNotificationPref(user.uid, false, "membership", !prefs.email.membership) }, label = { Text("Membership", fontSize = 10.sp) })
-                                        FilterChip(selected = prefs.email.orders, onClick = { onUpdateNotificationPref(user.uid, false, "orders", !prefs.email.orders) }, label = { Text("Orders", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.email.loginAlerts, onClick = { draftNotifPrefs = draftNotifPrefs.copy(email = draftNotifPrefs.email.copy(loginAlerts = !prefs.email.loginAlerts)) }, label = { Text("Login Alerts", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.email.newContent, onClick = { draftNotifPrefs = draftNotifPrefs.copy(email = draftNotifPrefs.email.copy(newContent = !prefs.email.newContent)) }, label = { Text("New Content", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.email.membership, onClick = { draftNotifPrefs = draftNotifPrefs.copy(email = draftNotifPrefs.email.copy(membership = !prefs.email.membership)) }, label = { Text("Membership", fontSize = 10.sp) })
+                                        FilterChip(selected = prefs.email.orders, onClick = { draftNotifPrefs = draftNotifPrefs.copy(email = draftNotifPrefs.email.copy(orders = !prefs.email.orders)) }, label = { Text("Orders", fontSize = 10.sp) })
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (!isSavingNotifPrefs) {
+                                                onSaveNotificationPreferences(user.uid, draftNotifPrefs) {}
+                                            }
+                                        },
+                                        enabled = !isSavingNotifPrefs && hasNotifChanges,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (isSavingNotifPrefs) {
+                                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Saving...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        } else {
+                                            Text(if (hasNotifChanges) "Save Notification Settings" else "Notification Settings Saved", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }
@@ -944,7 +969,7 @@ fun UserEditModal(
     var email by remember(user.uid) { mutableStateOf(user.email) }
     var role by remember(user.uid) { mutableStateOf(user.role) }
     var status by remember(user.uid) { mutableStateOf(user.status) }
-    var expiryDate by remember(user.uid) { mutableStateOf(user.expiryDate.orEmpty()) }
+    var expiryDate by remember(user.uid) { mutableStateOf(ChunkCodec.getExpiryDateInputValue(user.expiryDate)) }
     var phone by remember(user.uid) { mutableStateOf(user.phone.orEmpty()) }
     var city by remember(user.uid) { mutableStateOf(user.city.orEmpty()) }
     var gender by remember(user.uid) { mutableStateOf(user.gender.orEmpty()) }
@@ -963,7 +988,7 @@ fun UserEditModal(
         allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1074,55 +1099,15 @@ fun UserEditModal(
                         }
                     }
 
-                    if (expiryDate == "Lifetime") {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MovizColors.Amber.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Lifetime Access Enabled", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                    ExpiryDateSettingField(
+                        expiryInput = expiryDate,
+                        currentRole = role,
+                        currentStatus = status,
+                        onExpiryAndStatusChange = { nextExpiry, nextStatus ->
+                            expiryDate = nextExpiry
+                            status = nextStatus
                         }
-                    }
-
-                    OutlinedTextField(
-                        value = expiryDate,
-                        onValueChange = { expiryDate = it },
-                        label = { Text("Expiry Date (ISO or Lifetime)") },
-                        leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
                     )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        OutlinedButton(
-                            onClick = {
-                                expiryDate = ChunkCodec.addDaysToExpiryIso(expiryDate.ifBlank { null }, 7)
-                                status = "active"
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text("+7d Trial", fontSize = 11.sp, color = MovizColors.Sky) }
-                        listOf(1 to "+1M", 3 to "+3M", 6 to "+6M", 12 to "+1Y").forEach { (m, label) ->
-                            OutlinedButton(
-                                onClick = {
-                                    expiryDate = ChunkCodec.extendExpiryIso(expiryDate.ifBlank { null }, m)
-                                    status = "active"
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text(label, fontSize = 11.sp, color = MovizColors.Emerald) }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                expiryDate = "Lifetime"
-                                status = "active"
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text("Lifetime", fontSize = 11.sp, color = MovizColors.Amber) }
-                        OutlinedButton(
-                            onClick = { expiryDate = "" },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text("Clear", fontSize = 11.sp, color = MovizColors.Red) }
-                    }
 
                     val mgrName = allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy.ifBlank { "None" }
                     Surface(
@@ -1176,12 +1161,13 @@ fun UserEditModal(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
+                            val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
                             val map = mutableMapOf<String, Any?>(
                                 "displayName" to displayName.trim(),
                                 "email" to email.trim(),
                                 "role" to role,
                                 "status" to status,
-                                "expiryDate" to (expiryDate.trim().ifBlank { "__DELETE_FIELD__" }),
+                                "expiryDate" to (normalizedExpiry ?: "__DELETE_FIELD__"),
                                 "phone" to (phone.trim().ifBlank { "__DELETE_FIELD__" }),
                                 "city" to (city.trim().ifBlank { "__DELETE_FIELD__" }),
                                 "gender" to (gender.trim().ifBlank { "__DELETE_FIELD__" }),
@@ -1191,7 +1177,7 @@ fun UserEditModal(
                                 "permissions" to permissions.toList(),
                                 "managedBy" to (managedBy.trim().ifBlank { "__DELETE_FIELD__" })
                             )
-                            if (expiryDate.trim() != user.expiryDate.orEmpty().trim()) {
+                            if ((normalizedExpiry ?: "") != ChunkCodec.normalizeExpiryForSave(user.expiryDate).orEmpty()) {
                                 map["expiryNoticeSent"] = false
                                 map["expiryNoticeSentDate"] = "__DELETE_FIELD__"
                                 map["lastExpiryNoticeFor"] = "__DELETE_FIELD__"
@@ -1253,7 +1239,11 @@ fun CreateOrEditUserModal(
     var role by remember { mutableStateOf(if (isCreate) "basic" else user.role) }
     var status by remember { mutableStateOf(if (isCreate) "active" else user.status) }
     var expiryDate by remember {
-        mutableStateOf(if (isCreate) ChunkCodec.extendExpiryIso(null, 1) else user.expiryDate.orEmpty())
+        mutableStateOf(
+            ChunkCodec.getExpiryDateInputValue(
+                if (isCreate) ChunkCodec.extendExpiryIso(null, 1) else user.expiryDate
+            )
+        )
     }
     var phone by remember { mutableStateOf(user.phone.orEmpty()) }
     var city by remember { mutableStateOf(user.city.orEmpty()) }
@@ -1274,7 +1264,7 @@ fun CreateOrEditUserModal(
         allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1381,31 +1371,15 @@ fun CreateOrEditUserModal(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = expiryDate,
-                        onValueChange = { expiryDate = it },
-                        label = { Text("Expiry Date (ISO or Lifetime)") },
-                        leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    ExpiryDateSettingField(
+                        expiryInput = expiryDate,
+                        currentRole = role,
+                        currentStatus = status,
+                        onExpiryAndStatusChange = { nextExpiry, nextStatus ->
+                            expiryDate = nextExpiry
+                            status = nextStatus
+                        }
                     )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        OutlinedButton(onClick = { expiryDate = ChunkCodec.addDaysToExpiryIso(expiryDate.ifBlank { null }, 7); status = "active" }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text("+7d Trial", fontSize = 11.sp, color = MovizColors.Sky)
-                        }
-                        listOf(1 to "+1M", 3 to "+3M", 6 to "+6M", 12 to "+1Y").forEach { (m, label) ->
-                            OutlinedButton(onClick = { expiryDate = ChunkCodec.extendExpiryIso(expiryDate.ifBlank { null }, m); status = "active" }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                Text(label, fontSize = 11.sp, color = MovizColors.Emerald)
-                            }
-                        }
-                        OutlinedButton(onClick = { expiryDate = "Lifetime"; status = "active" }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text("Lifetime", fontSize = 11.sp, color = MovizColors.Amber)
-                        }
-                        OutlinedButton(onClick = { expiryDate = "" }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text("Clear", fontSize = 11.sp, color = MovizColors.Red)
-                        }
-                    }
 
                     if (!isCreate) {
                         val mgrName = allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy.ifBlank { "None" }
@@ -1453,6 +1427,7 @@ fun CreateOrEditUserModal(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
+                            val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
                             if (isCreate) {
                                 if (displayName.isBlank() && email.isBlank() && phone.isBlank()) return@Button
                                 val claimId = pendingClaimUid
@@ -1465,7 +1440,7 @@ fun CreateOrEditUserModal(
                                         city.trim().ifBlank { null },
                                         role,
                                         status,
-                                        expiryDate.trim().ifBlank { null },
+                                        normalizedExpiry,
                                         conshare
                                     )
                                 } else {
@@ -1476,7 +1451,7 @@ fun CreateOrEditUserModal(
                                         city.trim().ifBlank { null },
                                         role,
                                         status,
-                                        expiryDate.trim().ifBlank { null },
+                                        normalizedExpiry,
                                         conshare
                                     )
                                 }
@@ -1487,7 +1462,7 @@ fun CreateOrEditUserModal(
                                         "displayName" to displayName.trim(),
                                         "role" to role,
                                         "status" to status,
-                                        "expiryDate" to (expiryDate.trim().ifBlank { "__DELETE_FIELD__" }),
+                                        "expiryDate" to (normalizedExpiry ?: "__DELETE_FIELD__"),
                                         "phone" to (phone.trim().ifBlank { "__DELETE_FIELD__" }),
                                         "city" to (city.trim().ifBlank { "__DELETE_FIELD__" }),
                                         "conshare" to conshare,
@@ -1523,7 +1498,7 @@ fun UserDataFieldsViewModal(
 ) {
     var tab by remember { mutableIntStateOf(0) } // 0 = Raw Fields & JSON, 1 = Activity & FCM
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),
@@ -1623,7 +1598,7 @@ fun AdminPasswordResetModal(
     var resultTempPassword by remember { mutableStateOf<String?>(null) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    SelectableAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MovizColors.BgSurface,
         title = {
@@ -1775,7 +1750,7 @@ fun SendEmailConfirmModal(
     }
     val subjectPreview = "MovizNow: $templateName (${user.effectiveName})"
 
-    AlertDialog(
+    SelectableAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MovizColors.BgSurface,
         title = {
@@ -1852,7 +1827,7 @@ fun PhoneWhitelistManagerModal(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),
@@ -1973,7 +1948,7 @@ fun GoogleContactsCompareModal(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),
@@ -2180,7 +2155,7 @@ fun ChunkMetaDocModal(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),
@@ -2310,7 +2285,7 @@ fun MergeTwoUsersDialog(
     val pUser = users.find { it.uid == primaryUid }
     val sUser = users.find { it.uid == secondaryUid }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),
@@ -2422,7 +2397,7 @@ fun GranularAssignContentModal(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             shape = RoundedCornerShape(18.dp),

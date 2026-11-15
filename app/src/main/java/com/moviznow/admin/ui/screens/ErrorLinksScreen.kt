@@ -60,6 +60,8 @@ import com.moviznow.admin.data.model.CatalogErrorLink
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.ui.components.LinkCheckerModalDialog
+import com.moviznow.admin.ui.components.SelectableAlertDialog
+import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -90,7 +92,7 @@ fun ErrorLinksScreen(
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onFetchMDriveSubEpisodes: (String) -> Unit = {},
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> }
 ) {
     var search by remember { mutableStateOf("") }
@@ -306,7 +308,7 @@ fun ErrorLinksScreen(
         var size by remember(target.uid) { mutableStateOf(target.link.size) }
         var unit by remember(target.uid) { mutableStateOf(target.link.unit.ifBlank { "MB" }) }
 
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { editingError = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Fix Link • ${target.contentTitle}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
@@ -407,7 +409,7 @@ private fun AddManualLinkDialog(
         if (q.isEmpty()) catalog.take(15) else catalog.filter { it.title.lowercase().contains(q) }.take(20)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

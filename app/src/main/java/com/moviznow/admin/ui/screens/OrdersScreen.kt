@@ -75,6 +75,9 @@ import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.OrderRecord
+import com.moviznow.admin.ui.components.ExpiryDateSettingField
+import com.moviznow.admin.ui.components.SelectableAlertDialog
+import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.statusColor
@@ -498,7 +501,7 @@ fun OrdersScreen(
             !target.matchedEmailSnippet.isNullOrBlank() ||
             !target.aiConfidence.isNullOrBlank()
 
-        Dialog(
+        SelectableDialog(
             onDismissRequest = { selectedOrder = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
@@ -851,34 +854,55 @@ fun OrdersScreen(
     approvingOrder?.let { target ->
         val user = state.users.find { it.uid == target.userId }
         var phoneOverride by remember(target.id) { mutableStateOf(user?.phone.orEmpty()) }
+        var approvalStatus by remember(target.id) { mutableStateOf("active") }
         var expiryOverride by remember(target.id) {
             mutableStateOf(
-                if (target.type == "membership") ChunkCodec.extendExpiryIso(user?.expiryDate, target.months)
-                else user?.expiryDate.orEmpty()
+                ChunkCodec.getExpiryDateInputValue(
+                    if (target.type == "membership") ChunkCodec.extendExpiryIso(user?.expiryDate, target.months)
+                    else user?.expiryDate
+                )
             )
         }
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { approvingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Confirm Order Approval", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "${target.userName} • Rs ${target.amount.roundToInt()} • ${target.months}M",
                         color = MovizColors.Emerald,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp
                     )
-                    OutlinedTextField(value = phoneOverride, onValueChange = { phoneOverride = it }, label = { Text("WhatsApp Phone (auto-whitelist)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = phoneOverride,
+                        onValueChange = { phoneOverride = it },
+                        label = { Text("WhatsApp Phone (auto-whitelist)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     if (target.type == "membership") {
-                        OutlinedTextField(value = expiryOverride, onValueChange = { expiryOverride = it }, label = { Text("New Expiry ISO") }, singleLine = true)
+                        ExpiryDateSettingField(
+                            expiryInput = expiryOverride,
+                            currentRole = user?.role ?: "vip",
+                            currentStatus = approvalStatus,
+                            onExpiryAndStatusChange = { nextExpiry, nextStatus ->
+                                expiryOverride = nextExpiry
+                                approvalStatus = nextStatus
+                            }
+                        )
                     }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onApproveOrder(target, phoneOverride.ifBlank { null }, expiryOverride.ifBlank { null })
+                        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryOverride)
+                        onApproveOrder(target, phoneOverride.ifBlank { null }, normalizedExpiry)
                         approvingOrder = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
@@ -898,7 +922,7 @@ fun OrdersScreen(
         var months by remember(target.id) { mutableStateOf(target.months.toString()) }
         var st by remember(target.id) { mutableStateOf(target.status) }
 
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { editingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Edit Order #${target.id.takeLast(6)}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -944,7 +968,7 @@ fun OrdersScreen(
     }
 
     deletingOrder?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { deletingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Order?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -963,7 +987,7 @@ fun OrdersScreen(
     }
 
     if (showBankEmailPreview) {
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { showBankEmailPreview = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Recent Bank Emails (${state.bankEmailsPreview.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -993,7 +1017,7 @@ fun OrdersScreen(
     }
 
     previewScreenshotUrl?.let { url ->
-        Dialog(onDismissRequest = { previewScreenshotUrl = null }) {
+        SelectableDialog(onDismissRequest = { previewScreenshotUrl = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.End) {
                     IconButton(onClick = { previewScreenshotUrl = null }) {

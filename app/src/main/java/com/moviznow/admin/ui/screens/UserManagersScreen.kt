@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.roleColor
@@ -190,7 +191,7 @@ fun UserManagersScreen(
     }
 
     managerToRemove?.let { target ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { managerToRemove = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Remove User Manager?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },

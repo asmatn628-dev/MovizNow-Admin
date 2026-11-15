@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -300,7 +301,7 @@ fun AnalyticsAndIncomeScreen(
         var user by remember { mutableStateOf("") }
         var dateInput by remember { mutableStateOf(defaultDate) }
 
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { isAddDialogOpen = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Add Income Record", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },

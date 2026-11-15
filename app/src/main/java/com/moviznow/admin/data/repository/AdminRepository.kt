@@ -316,21 +316,27 @@ class AdminRepository {
         }
     }
 
-    suspend fun fetchWhitelistedPhones(): Set<String> {
-        return fetchWhitelistedPhoneEntries().mapNotNull { entry ->
+    suspend fun fetchWhitelistedPhones(forceNetwork: Boolean = false): Set<String> {
+        return fetchWhitelistedPhoneEntries(forceNetwork).mapNotNull { entry ->
             ChunkCodec.standardizePhone(entry).takeIf { it.isNotBlank() }
         }.toSet()
     }
 
-    suspend fun fetchWhitelistedPhoneEntries(): List<String> {
+    suspend fun fetchWhitelistedPhoneEntries(forceNetwork: Boolean = false): List<String> {
+        if (!forceNetwork && LocalAdminCache.hasWhitelistCache()) {
+            return LocalAdminCache.loadWhitelistPhones()
+        }
         val snap = db.collection("settings").document("whitelisted_phones").get().await()
-        val data = snap.data ?: return emptyList()
+        val data = snap.data ?: run {
+            LocalAdminCache.saveWhitelistPhones(emptyList())
+            return emptyList()
+        }
         val rawNumbers = listOfNotNull(
             data["numbers"] as? List<*>,
             data["phones"] as? List<*>,
             data["whitelist"] as? List<*>
         ).flatten()
-        return rawNumbers.mapNotNull { entry ->
+        val result = rawNumbers.mapNotNull { entry ->
             when (entry) {
                 is Map<*, *> -> {
                     val num = (entry["number"] ?: entry["phone"])?.toString().orEmpty()
@@ -340,13 +346,17 @@ class AdminRepository {
                 else -> entry?.toString()?.takeIf { it.isNotBlank() }
             }
         }.distinct()
+        LocalAdminCache.saveWhitelistPhones(result)
+        return result
     }
 
     suspend fun saveWhitelistedPhoneEntries(entries: List<String>) {
+        val clean = entries.distinct()
         db.collection("settings").document("whitelisted_phones").set(
-            mapOf("numbers" to entries.distinct(), "updatedAt" to ChunkCodec.getNowUtcIso()),
+            mapOf("numbers" to clean, "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
+        LocalAdminCache.saveWhitelistPhones(clean)
     }
 
     data class DeltaUsersResult(
@@ -358,10 +368,16 @@ class AdminRepository {
 
     @Suppress("UNCHECKED_CAST")
     suspend fun deltaRefreshUsers(manual: Boolean = false, forceFull: Boolean = false): DeltaUsersResult {
-        val whitelistedPhones = try { fetchWhitelistedPhones() } catch (_: Exception) { emptySet() }
+        val whitelistedPhones = try {
+            fetchWhitelistedPhones(forceNetwork = manual || forceFull)
+        } catch (_: Exception) {
+            LocalAdminCache.loadWhitelistPhones()
+                .mapNotNull { ChunkCodec.standardizePhone(it).takeIf { p -> p.isNotBlank() } }
+                .toSet()
+        }
         val cachedRaw = LocalAdminCache.loadUsersRawCache()
         val now = System.currentTimeMillis()
-        if (!manual && !forceFull && cachedRaw.isNotEmpty() && (now - LocalAdminCache.lastUsersRefreshAt) < 30_000L) {
+        if (!manual && !forceFull && cachedRaw.isNotEmpty()) {
             val cachedUsers = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones) }
                 .sortedByDescending { it.lastActive ?: it.createdAt }
             return DeltaUsersResult(cachedUsers, fromCache = true, updatedCount = 0, deletedCount = 0)
@@ -683,6 +699,9 @@ class AdminRepository {
             if (digits.isNotBlank()) "$digits@moviznow.com" else "user_${System.currentTimeMillis()}@moviznow.com"
         }
         val newUid = "u_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate) ?: run {
+            if (status == "active" && role != "owner" && role != "admin") ChunkCodec.addDaysToExpiryIso(null, 30) else null
+        }
         val payload = buildMap<String, Any> {
             put("uid", newUid)
             put("email", cleanEmail)
@@ -695,7 +714,7 @@ class AdminRepository {
             put("conshare", conshare)
             if (stdPhone.isNotBlank()) put("phone", stdPhone)
             if (!city.isNullOrBlank()) put("city", city.trim())
-            if (!expiryDate.isNullOrBlank()) put("expiryDate", expiryDate.trim())
+            if (!normalizedExpiry.isNullOrBlank()) put("expiryDate", normalizedExpiry)
         }
         db.collection("users").document(newUid).set(payload).await()
         db.collection("chunk_meta").document("versions").set(
@@ -714,7 +733,7 @@ class AdminRepository {
                 status = status,
                 phone = stdPhone.ifBlank { null },
                 city = city?.trim()?.ifBlank { null },
-                expiryDate = expiryDate?.trim()?.ifBlank { null },
+                expiryDate = normalizedExpiry,
                 createdAt = nowUtc,
                 updatedAt = nowUtc,
                 lastActive = nowUtc,
@@ -753,6 +772,7 @@ class AdminRepository {
         val nowPkt = ChunkCodec.getNowPktIso()
         val nowUtc = ChunkCodec.getNowUtcIso()
         val stdPhone = ChunkCodec.standardizePhone(phone)
+        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
         val updates = buildMap<String, Any?> {
             if (email.isNotBlank()) put("email", email.trim())
             if (displayName.isNotBlank()) put("displayName", displayName.trim())
@@ -760,7 +780,7 @@ class AdminRepository {
             if (!city.isNullOrBlank()) put("city", city.trim())
             put("role", role)
             put("status", status)
-            put("expiryDate", expiryDate?.takeIf { it.isNotBlank() })
+            put("expiryDate", normalizedExpiry)
             put("conshare", conshare)
             put("updatedAt", nowUtc)
         }
@@ -903,6 +923,7 @@ class AdminRepository {
             mapOf("numbers" to filtered, "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
+        LocalAdminCache.saveWhitelistPhones(filtered)
         return whitelist
     }
 
@@ -1002,35 +1023,44 @@ class AdminRepository {
 
     // ==================== GOOGLE CONTACTS TOKEN STORAGE ====================
 
-    suspend fun fetchGoogleContactsAuth(): Map<String, Any?> {
+    suspend fun fetchGoogleContactsAuth(forceNetwork: Boolean = false): Map<String, Any?> {
+        if (!forceNetwork) {
+            LocalAdminCache.loadGoogleContactsAuth()?.let { return it }
+        }
         val snap = db.collection("settings").document("google_contacts").get().await()
-        return snap.data ?: emptyMap()
+        val data = snap.data ?: emptyMap()
+        LocalAdminCache.saveGoogleContactsAuth(data)
+        return data
     }
 
     suspend fun saveGoogleContactsAuth(accessToken: String, expiry: Long, email: String) {
+        val payload = mapOf(
+            "accessToken" to accessToken,
+            "expiry" to expiry,
+            "email" to email,
+            "isAuthorized" to true,
+            "updatedAt" to ChunkCodec.getNowUtcIso()
+        )
         db.collection("settings").document("google_contacts").set(
-            mapOf(
-                "accessToken" to accessToken,
-                "expiry" to expiry,
-                "email" to email,
-                "isAuthorized" to true,
-                "updatedAt" to ChunkCodec.getNowUtcIso()
-            ),
+            payload,
             SetOptions.merge()
         ).await()
+        LocalAdminCache.saveGoogleContactsAuth(payload)
     }
 
     suspend fun clearGoogleContactsAuth() {
+        val payload = mapOf(
+            "accessToken" to "",
+            "expiry" to 0L,
+            "email" to "",
+            "isAuthorized" to false,
+            "updatedAt" to ChunkCodec.getNowUtcIso()
+        )
         db.collection("settings").document("google_contacts").set(
-            mapOf(
-                "accessToken" to "",
-                "expiry" to 0L,
-                "email" to "",
-                "isAuthorized" to false,
-                "updatedAt" to ChunkCodec.getNowUtcIso()
-            ),
+            payload,
             SetOptions.merge()
         ).await()
+        LocalAdminCache.saveGoogleContactsAuth(payload)
     }
 
     // ==================== ORDERS MANAGEMENT ====================
@@ -1078,7 +1108,7 @@ class AdminRepository {
             if (orderType == "membership") {
                 val months = ((targetOrder!!["m"] ?: targetOrder!!["months"]) as? Number)?.toInt() ?: 1
                 val curExpiry = data["expiryDate"]?.toString()
-                computedExpiry = expiryOverride?.takeIf { it.isNotBlank() } ?: ChunkCodec.extendExpiryIso(curExpiry, months)
+                computedExpiry = ChunkCodec.normalizeExpiryForSave(expiryOverride) ?: ChunkCodec.extendExpiryIso(curExpiry, months)
                 val targetRole = (targetOrder!!["role"] ?: targetOrder!!["planRole"])?.toString()
                     ?.takeIf { it == "vip" || it == "basic" }
                     ?: data["role"]?.toString()?.takeIf { it == "vip" || it == "basic" }
@@ -1217,7 +1247,7 @@ class AdminRepository {
         val now = System.currentTimeMillis()
 
         val hasLocalData = cachedChunks.isNotEmpty()
-        if (!manual && !forceFull && hasLocalData && (now - LocalAdminCache.lastCatalogRefreshAt) < 30_000L) {
+        if (!manual && !forceFull && hasLocalData) {
             return DeltaCatalogResult(
                 content = expandCachedChunks(cachedChunks),
                 genres = cachedGenres,
@@ -1966,10 +1996,16 @@ class AdminRepository {
     // ==================== INCOME, NOTIFICATIONS & SETTINGS ====================
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchIncomeRecords(): List<IncomeRecord> {
+    suspend fun fetchIncomeRecords(forceNetwork: Boolean = false): List<IncomeRecord> {
+        if (!forceNetwork && LocalAdminCache.hasIncomeCache()) {
+            return LocalAdminCache.loadIncomeRecords()
+        }
         val snap = db.collection("income").document("data").get().await()
-        val raw = snap.get("records") as? List<*> ?: return emptyList()
-        return raw.mapNotNull { item ->
+        val raw = snap.get("records") as? List<*> ?: run {
+            LocalAdminCache.saveIncomeRecords(emptyList())
+            return emptyList()
+        }
+        val list = raw.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
             IncomeRecord(
                 id = m["id"]?.toString().orEmpty(),
@@ -1980,6 +2016,8 @@ class AdminRepository {
                 date = m["date"]?.toString().orEmpty()
             )
         }.sortedByDescending { it.date }
+        LocalAdminCache.saveIncomeRecords(list)
+        return list
     }
 
     suspend fun saveIncomeRecords(records: List<IncomeRecord>) {
@@ -1996,10 +2034,14 @@ class AdminRepository {
         db.collection("income").document("data").set(
             mapOf("records" to serialized, "updatedAt" to ChunkCodec.getNowUtcIso())
         ).await()
+        LocalAdminCache.saveIncomeRecords(records.sortedByDescending { it.date })
     }
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchNotificationHistory(): List<AppNotification> {
+    suspend fun fetchNotificationHistory(forceNetwork: Boolean = false): List<AppNotification> {
+        if (!forceNetwork && LocalAdminCache.hasNotificationHistoryCache()) {
+            return LocalAdminCache.loadNotificationHistory()
+        }
         val snap = db.collection("notification_chunks").get().await()
         val list = mutableListOf<AppNotification>()
         for (doc in snap.documents) {
@@ -2025,12 +2067,17 @@ class AdminRepository {
                 )
             }
         }
-        return list.sortedByDescending { it.createdAt }
+        val sorted = list.sortedByDescending { it.createdAt }
+        LocalAdminCache.saveNotificationHistory(sorted)
+        return sorted
     }
 
-    suspend fun fetchNotificationTemplates(): List<NotificationTemplate> {
+    suspend fun fetchNotificationTemplates(forceNetwork: Boolean = false): List<NotificationTemplate> {
+        if (!forceNetwork && LocalAdminCache.hasNotificationTemplatesCache()) {
+            return LocalAdminCache.loadNotificationTemplates()
+        }
         val snap = db.collection("notification_templates").get().await()
-        return snap.documents.map { doc ->
+        val sorted = snap.documents.map { doc ->
             NotificationTemplate(
                 id = doc.id,
                 name = doc.getString("name").orEmpty(),
@@ -2041,6 +2088,8 @@ class AdminRepository {
                 createdAt = doc.getString("createdAt").orEmpty()
             )
         }.sortedByDescending { it.createdAt }
+        LocalAdminCache.saveNotificationTemplates(sorted)
+        return sorted
     }
 
     suspend fun saveNotificationTemplate(tpl: NotificationTemplate) {
@@ -2061,10 +2110,17 @@ class AdminRepository {
         db.collection("notification_templates").document(id).delete().await()
     }
 
-    suspend fun fetchDomainSettings(): DomainSettings {
+    suspend fun fetchDomainSettings(forceNetwork: Boolean = false): DomainSettings {
+        if (!forceNetwork) {
+            LocalAdminCache.loadDomainSettings()?.let { return it }
+        }
         val snap = db.collection("settings").document("scraper_domains").get().await()
-        val data = snap.data ?: return DomainSettings()
-        return DomainSettings(
+        val data = snap.data ?: run {
+            val def = DomainSettings()
+            LocalAdminCache.saveDomainSettings(def)
+            return def
+        }
+        val domains = DomainSettings(
             hubcloud = data["hubcloud"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN,
             moviesdrive = data["moviesdrive"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_MOVIESDRIVE_DOMAIN,
             skymovies = data["skymovies"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_SKYMOVIES_DOMAIN,
@@ -2072,27 +2128,36 @@ class AdminRepository {
             hdhub4u = data["hdhub4u"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HDHUB4U_DOMAIN,
             filmyfly = data["filmyfly"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYFLY_DOMAIN
         )
+        LocalAdminCache.saveDomainSettings(domains)
+        return domains
     }
 
     suspend fun saveDomainSettings(domains: DomainSettings) {
+        val clean = DomainSettings(
+            hubcloud = domains.hubcloud.trim().trimEnd('/'),
+            moviesdrive = domains.moviesdrive.trim().trimEnd('/'),
+            skymovies = domains.skymovies.trim().trimEnd('/'),
+            filmygo = domains.filmygo.trim().trimEnd('/'),
+            hdhub4u = domains.hdhub4u.trim().trimEnd('/'),
+            filmyfly = domains.filmyfly.trim().trimEnd('/')
+        )
         db.collection("settings").document("scraper_domains").set(
             mapOf(
-                "hubcloud" to domains.hubcloud.trim().trimEnd('/'),
-                "moviesdrive" to domains.moviesdrive.trim().trimEnd('/'),
-                "skymovies" to domains.skymovies.trim().trimEnd('/'),
-                "filmygo" to domains.filmygo.trim().trimEnd('/'),
-                "hdhub4u" to domains.hdhub4u.trim().trimEnd('/'),
-                "filmyfly" to domains.filmyfly.trim().trimEnd('/'),
+                "hubcloud" to clean.hubcloud,
+                "moviesdrive" to clean.moviesdrive,
+                "skymovies" to clean.skymovies,
+                "filmygo" to clean.filmygo,
+                "hdhub4u" to clean.hdhub4u,
+                "filmyfly" to clean.filmyfly,
                 "updatedAt" to ChunkCodec.getNowUtcIso()
             ),
             SetOptions.merge()
         ).await()
+        LocalAdminCache.saveDomainSettings(clean)
     }
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchAppSettings(): Pair<AppSettings, Map<String, Any?>> {
-        val snap = db.collection("settings").document("app_settings").get().await()
-        val data = snap.data ?: emptyMap()
+    fun parseAppSettingsFromData(data: Map<String, Any?>): AppSettings {
         val banks = (data["bankAccounts"] as? List<*>)?.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
             BankAccount(
@@ -2140,7 +2205,7 @@ class AdminRepository {
         val loadedOrder = (data["adminTabsOrder"] as? List<*>)?.mapNotNull { it?.toString() }?.takeIf { it.isNotEmpty() }
             ?: defaultOrder
 
-        val settings = AppSettings(
+        return AppSettings(
             headerText = data["headerText"]?.toString() ?: "MovizNow",
             membershipFee = (data["membershipFee"] as? Number)?.toDouble() ?: 200.0,
             movieFee = (data["movieFee"] as? Number)?.toDouble() ?: 50.0,
@@ -2176,7 +2241,18 @@ class AdminRepository {
             githubToken = data["githubToken"]?.toString().orEmpty(),
             githubRepo = data["githubRepo"]?.toString().orEmpty()
         )
-        return settings to data
+    }
+
+    suspend fun fetchAppSettings(forceNetwork: Boolean = false): Pair<AppSettings, Map<String, Any?>> {
+        if (!forceNetwork) {
+            LocalAdminCache.loadAppSettingsRaw()?.let { cached ->
+                return parseAppSettingsFromData(cached) to cached
+            }
+        }
+        val snap = db.collection("settings").document("app_settings").get().await()
+        val data = snap.data ?: emptyMap()
+        LocalAdminCache.saveAppSettingsRaw(data)
+        return parseAppSettingsFromData(data) to data
     }
 
     suspend fun saveAppSettings(settings: AppSettings) {
@@ -2254,5 +2330,8 @@ class AdminRepository {
             updates["maintenanceEndTime"] = settings.maintenanceEndTime
         }
         db.collection("settings").document("app_settings").set(updates, SetOptions.merge()).await()
+        val cachedRaw = (LocalAdminCache.loadAppSettingsRaw() ?: emptyMap()).toMutableMap()
+        cachedRaw.putAll(updates)
+        LocalAdminCache.saveAppSettingsRaw(cachedRaw)
     }
 }

@@ -75,6 +75,7 @@ import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.ui.components.LinkCheckerModalDialog
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.statusColor
@@ -98,7 +99,7 @@ fun RequestsAndReportsScreen(
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onFetchMDriveSubEpisodes: (String) -> Unit,
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
     onOpenErrorLinksScanner: () -> Unit,
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> }
 ) {
@@ -554,7 +555,7 @@ fun RequestsAndReportsScreen(
             state.contentList.filter { q.isEmpty() || it.title.lowercase().contains(q) }.take(20)
         }
 
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { fulfillingRequest = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Mark Added • ${req.title}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
@@ -599,7 +600,7 @@ fun RequestsAndReportsScreen(
 
     rejectingRequest?.let { req ->
         var reason by remember(req.id) { mutableStateOf(req.adminComment ?: "Currently unavailable in good quality") }
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { rejectingRequest = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Reject Request • ${req.title}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
@@ -628,7 +629,7 @@ fun RequestsAndReportsScreen(
     // Standalone Admin Comment Modal
     commentingRequest?.let { req ->
         var commentText by remember(req.id) { mutableStateOf(req.adminComment.orEmpty()) }
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { commentingRequest = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Admin Comment • ${req.title}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
@@ -655,7 +656,7 @@ fun RequestsAndReportsScreen(
     }
 
     deletingRequest?.let { req ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { deletingRequest = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Request?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
@@ -675,7 +676,7 @@ fun RequestsAndReportsScreen(
 
     // Linked Content Preview Dialog
     viewingLinkedContent?.let { content ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { viewingLinkedContent = null },
             containerColor = MovizColors.BgSurface,
             title = { Text(content.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
@@ -713,7 +714,7 @@ fun RequestsAndReportsScreen(
         var newUnit by remember(rep.id) { mutableStateOf("MB") }
         val linkedContent = state.contentList.find { it.id == rep.contentId }
 
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { fixingReport = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Fix Reported Link", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },

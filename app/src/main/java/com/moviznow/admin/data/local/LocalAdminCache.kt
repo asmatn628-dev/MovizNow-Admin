@@ -4,9 +4,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppCollection
+import com.moviznow.admin.data.model.AppNotification
+import com.moviznow.admin.data.model.BatchMediaPreferences
 import com.moviznow.admin.data.model.ContentItem
+import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Genre
+import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
+import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +37,14 @@ object LocalAdminCache {
     private const val FILE_COLLECTIONS = "collections_cache.json"
     private const val FILE_PENDING_CONTENT = "pending_content_state.json"
     private const val FILE_PENDING_USERS = "pending_user_updates.json"
+    private const val FILE_SETTINGS_RAW = "settings_app_raw.json"
+    private const val FILE_DOMAINS = "settings_domains.json"
+    private const val FILE_INCOME = "income_cache.json"
+    private const val FILE_NOTIF_HISTORY = "notif_history_cache.json"
+    private const val FILE_NOTIF_TEMPLATES = "notif_templates_cache.json"
+    private const val FILE_WHITELIST = "whitelist_cache.json"
+    private const val FILE_GOOGLE_CONTACTS = "google_contacts_auth_cache.json"
+    private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
 
     @Volatile
     private var appContext: Context? = null
@@ -267,6 +280,242 @@ object LocalAdminCache {
             })
         }
         writeJsonText(FILE_COLLECTIONS, arr.toString())
+    }
+
+    // ==================== SETTINGS, INCOME, NOTIFICATIONS & SYNC META CACHE ====================
+
+    fun loadAppSettingsRaw(): Map<String, Any?>? {
+        val raw = readJsonText(FILE_SETTINGS_RAW) ?: return null
+        return runCatching { ChunkCodec.jsonToMap(JSONObject(raw)) }.getOrNull()
+    }
+
+    fun saveAppSettingsRaw(map: Map<String, Any?>) {
+        writeJsonText(FILE_SETTINGS_RAW, ChunkCodec.mapToJson(map).toString())
+    }
+
+    fun loadDomainSettings(): DomainSettings? {
+        val raw = readJsonText(FILE_DOMAINS) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            DomainSettings(
+                hubcloud = o.optString("hubcloud").ifBlank { ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN },
+                moviesdrive = o.optString("moviesdrive").ifBlank { ChunkCodec.DEFAULT_MOVIESDRIVE_DOMAIN },
+                skymovies = o.optString("skymovies").ifBlank { ChunkCodec.DEFAULT_SKYMOVIES_DOMAIN },
+                filmygo = o.optString("filmygo").ifBlank { ChunkCodec.DEFAULT_FILMYGO_DOMAIN },
+                hdhub4u = o.optString("hdhub4u").ifBlank { ChunkCodec.DEFAULT_HDHUB4U_DOMAIN },
+                filmyfly = o.optString("filmyfly").ifBlank { ChunkCodec.DEFAULT_FILMYFLY_DOMAIN }
+            )
+        }.getOrNull()
+    }
+
+    fun saveDomainSettings(d: DomainSettings) {
+        val o = JSONObject().apply {
+            put("hubcloud", d.hubcloud)
+            put("moviesdrive", d.moviesdrive)
+            put("skymovies", d.skymovies)
+            put("filmygo", d.filmygo)
+            put("hdhub4u", d.hdhub4u)
+            put("filmyfly", d.filmyfly)
+        }
+        writeJsonText(FILE_DOMAINS, o.toString())
+    }
+
+    fun loadBatchMediaPrefs(): BatchMediaPreferences? {
+        val raw = readJsonText(FILE_BATCH_PREFS) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            BatchMediaPreferences(
+                fetchTitle = o.optBoolean("fetchTitle", false),
+                fetchSecondTitle = o.optBoolean("fetchSecondTitle", true),
+                fetchPoster = o.optBoolean("fetchPoster", true),
+                fetchBackdrop = o.optBoolean("fetchBackdrop", true),
+                fetchDescription = o.optBoolean("fetchDescription", true),
+                fetchTrailer = o.optBoolean("fetchTrailer", true),
+                fetchGenres = o.optBoolean("fetchGenres", true),
+                fetchLanguages = o.optBoolean("fetchLanguages", true),
+                fetchQuality = o.optBoolean("fetchQuality", true),
+                fetchCast = o.optBoolean("fetchCast", true),
+                fetchImdbLink = o.optBoolean("fetchImdbLink", true),
+                fetchImdbRating = o.optBoolean("fetchImdbRating", true),
+                fetchYear = o.optBoolean("fetchYear", true),
+                fetchReleaseDate = o.optBoolean("fetchReleaseDate", true),
+                fetchRuntime = o.optBoolean("fetchRuntime", true),
+                fetchCountry = o.optBoolean("fetchCountry", true),
+                fetchOttPlatform = o.optBoolean("fetchOttPlatform", true),
+                fetchSubtitles = o.optBoolean("fetchSubtitles", true),
+                fetchSeasons = o.optBoolean("fetchSeasons", false),
+                addUpcomingEpisodes = o.optBoolean("addUpcomingEpisodes", false),
+                airDates = o.optBoolean("airDates", true)
+            )
+        }.getOrNull()
+    }
+
+    fun saveBatchMediaPrefs(p: BatchMediaPreferences) {
+        val o = JSONObject().apply {
+            put("fetchTitle", p.fetchTitle)
+            put("fetchSecondTitle", p.fetchSecondTitle)
+            put("fetchPoster", p.fetchPoster)
+            put("fetchBackdrop", p.fetchBackdrop)
+            put("fetchDescription", p.fetchDescription)
+            put("fetchTrailer", p.fetchTrailer)
+            put("fetchGenres", p.fetchGenres)
+            put("fetchLanguages", p.fetchLanguages)
+            put("fetchQuality", p.fetchQuality)
+            put("fetchCast", p.fetchCast)
+            put("fetchImdbLink", p.fetchImdbLink)
+            put("fetchImdbRating", p.fetchImdbRating)
+            put("fetchYear", p.fetchYear)
+            put("fetchReleaseDate", p.fetchReleaseDate)
+            put("fetchRuntime", p.fetchRuntime)
+            put("fetchCountry", p.fetchCountry)
+            put("fetchOttPlatform", p.fetchOttPlatform)
+            put("fetchSubtitles", p.fetchSubtitles)
+            put("fetchSeasons", p.fetchSeasons)
+            put("addUpcomingEpisodes", p.addUpcomingEpisodes)
+            put("airDates", p.airDates)
+        }
+        writeJsonText(FILE_BATCH_PREFS, o.toString())
+    }
+
+    fun hasIncomeCache(): Boolean = file(FILE_INCOME)?.exists() == true
+
+    fun loadIncomeRecords(): List<IncomeRecord> {
+        val raw = readJsonText(FILE_INCOME) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                IncomeRecord(
+                    id = o.optString("id"),
+                    userId = o.optString("userId").takeIf { it.isNotBlank() && it != "null" },
+                    userName = o.optString("userName").ifBlank { "Anonymous" },
+                    amount = o.optDouble("amount", 0.0),
+                    description = o.optString("description"),
+                    date = o.optString("date")
+                )
+            }.sortedByDescending { it.date }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveIncomeRecords(list: List<IncomeRecord>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id)
+                if (!r.userId.isNullOrBlank()) put("userId", r.userId)
+                put("userName", r.userName)
+                put("amount", r.amount)
+                put("description", r.description)
+                put("date", r.date)
+            })
+        }
+        writeJsonText(FILE_INCOME, arr.toString())
+    }
+
+    fun hasNotificationHistoryCache(): Boolean = file(FILE_NOTIF_HISTORY)?.exists() == true
+
+    fun loadNotificationHistory(): List<AppNotification> {
+        val raw = readJsonText(FILE_NOTIF_HISTORY) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                AppNotification(
+                    id = o.optString("id"),
+                    title = o.optString("title"),
+                    body = o.optString("body"),
+                    contentId = o.optString("contentId").takeIf { it.isNotBlank() && it != "null" },
+                    posterUrl = o.optString("posterUrl").takeIf { it.isNotBlank() && it != "null" },
+                    type = o.optString("type").ifBlank { "custom" },
+                    targetAudience = o.optString("targetAudience").ifBlank { "all" },
+                    targetUserIds = jsonArrToList(o.optJSONArray("targetUserIds")),
+                    targetUserNames = jsonArrToList(o.optJSONArray("targetUserNames")),
+                    buttonLabel = o.optString("buttonLabel").takeIf { it.isNotBlank() && it != "null" },
+                    buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
+                    createdAt = o.optString("createdAt"),
+                    createdBy = o.optString("createdBy")
+                )
+            }.sortedByDescending { it.createdAt }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveNotificationHistory(list: List<AppNotification>) {
+        val arr = JSONArray()
+        list.forEach { n ->
+            arr.put(JSONObject().apply {
+                put("id", n.id)
+                put("title", n.title)
+                put("body", n.body)
+                if (!n.contentId.isNullOrBlank()) put("contentId", n.contentId)
+                if (!n.posterUrl.isNullOrBlank()) put("posterUrl", n.posterUrl)
+                put("type", n.type)
+                put("targetAudience", n.targetAudience)
+                put("targetUserIds", JSONArray(n.targetUserIds))
+                put("targetUserNames", JSONArray(n.targetUserNames))
+                if (!n.buttonLabel.isNullOrBlank()) put("buttonLabel", n.buttonLabel)
+                if (!n.buttonUrl.isNullOrBlank()) put("buttonUrl", n.buttonUrl)
+                put("createdAt", n.createdAt)
+                put("createdBy", n.createdBy)
+            })
+        }
+        writeJsonText(FILE_NOTIF_HISTORY, arr.toString())
+    }
+
+    fun hasNotificationTemplatesCache(): Boolean = file(FILE_NOTIF_TEMPLATES)?.exists() == true
+
+    fun loadNotificationTemplates(): List<NotificationTemplate> {
+        val raw = readJsonText(FILE_NOTIF_TEMPLATES) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                NotificationTemplate(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    title = o.optString("title"),
+                    body = o.optString("body"),
+                    buttonLabel = o.optString("buttonLabel").takeIf { it.isNotBlank() && it != "null" },
+                    buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
+                    createdAt = o.optString("createdAt")
+                )
+            }.sortedByDescending { it.createdAt }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveNotificationTemplates(list: List<NotificationTemplate>) {
+        val arr = JSONArray()
+        list.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("id", t.id)
+                put("name", t.name)
+                put("title", t.title)
+                put("body", t.body)
+                if (!t.buttonLabel.isNullOrBlank()) put("buttonLabel", t.buttonLabel)
+                if (!t.buttonUrl.isNullOrBlank()) put("buttonUrl", t.buttonUrl)
+                put("createdAt", t.createdAt)
+            })
+        }
+        writeJsonText(FILE_NOTIF_TEMPLATES, arr.toString())
+    }
+
+    fun hasWhitelistCache(): Boolean = file(FILE_WHITELIST)?.exists() == true
+
+    fun loadWhitelistPhones(): List<String> {
+        val raw = readJsonText(FILE_WHITELIST) ?: return emptyList()
+        return runCatching { jsonArrToList(JSONArray(raw)) }.getOrDefault(emptyList())
+    }
+
+    fun saveWhitelistPhones(list: List<String>) {
+        writeJsonText(FILE_WHITELIST, JSONArray(list).toString())
+    }
+
+    fun loadGoogleContactsAuth(): Map<String, Any?>? {
+        val raw = readJsonText(FILE_GOOGLE_CONTACTS) ?: return null
+        return runCatching { ChunkCodec.jsonToMap(JSONObject(raw)) }.getOrNull()
+    }
+
+    fun saveGoogleContactsAuth(map: Map<String, Any?>) {
+        writeJsonText(FILE_GOOGLE_CONTACTS, ChunkCodec.mapToJson(map).toString())
     }
 
     // ==================== PERSISTENT PENDING QUEUES ====================

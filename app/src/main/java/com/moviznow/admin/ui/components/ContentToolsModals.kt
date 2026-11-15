@@ -116,17 +116,20 @@ import java.util.Locale
 fun BatchFetchDialog(
     contentList: List<ContentItem>,
     prefs: BatchMediaPreferences,
+    isSavingPrefs: Boolean = false,
     isBatchFetching: Boolean,
     progress: Pair<Int, Int>?,
     statusMap: Map<String, String> = emptyMap(),
     preselectedIds: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onUpdatePrefs: (BatchMediaPreferences) -> Unit,
+    onUpdatePrefs: (BatchMediaPreferences, () -> Unit) -> Unit,
     onStartBatchFetch: (List<ContentItem>) -> Unit
 ) {
     var scopeFilter by remember(preselectedIds) {
         mutableStateOf(if (preselectedIds.isNotEmpty()) "selected" else "missing_media")
     }
+    var draftPrefs by remember(prefs) { mutableStateOf(prefs) }
+    val hasPrefChanges = draftPrefs != prefs
 
     val targets = remember(contentList, scopeFilter, preselectedIds) {
         when (scopeFilter) {
@@ -140,7 +143,7 @@ fun BatchFetchDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +193,30 @@ fun BatchFetchDialog(
                     }
                 }
 
-                Text("Fields to Auto-Populate from TMDB:", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Fields to Auto-Populate from TMDB:", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(
+                        onClick = {
+                            if (!isSavingPrefs) {
+                                onUpdatePrefs(draftPrefs) {}
+                            }
+                        },
+                        enabled = !isSavingPrefs && hasPrefChanges,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        if (isSavingPrefs) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = MovizColors.Emerald)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Saving...", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Text(if (hasPrefChanges) "Save Settings" else "Saved", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .height(220.dp)
@@ -198,27 +224,27 @@ fun BatchFetchDialog(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     val toggles = listOf(
-                        Triple("Overwrite Title", prefs.fetchTitle) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchTitle = v)) },
-                        Triple("Second Title", prefs.fetchSecondTitle) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSecondTitle = v)) },
-                        Triple("Poster URL", prefs.fetchPoster) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchPoster = v)) },
-                        Triple("Backdrop URL", prefs.fetchBackdrop) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchBackdrop = v)) },
-                        Triple("Description", prefs.fetchDescription) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchDescription = v)) },
-                        Triple("YouTube Trailer", prefs.fetchTrailer) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchTrailer = v)) },
-                        Triple("Genres", prefs.fetchGenres) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchGenres = v)) },
-                        Triple("Languages", prefs.fetchLanguages) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchLanguages = v)) },
-                        Triple("Quality", prefs.fetchQuality) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchQuality = v)) },
-                        Triple("Cast List", prefs.fetchCast) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchCast = v)) },
-                        Triple("IMDb Link", prefs.fetchImdbLink) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchImdbLink = v)) },
-                        Triple("IMDb Rating", prefs.fetchImdbRating) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchImdbRating = v)) },
-                        Triple("Year", prefs.fetchYear) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchYear = v)) },
-                        Triple("Release Date", prefs.fetchReleaseDate) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchReleaseDate = v)) },
-                        Triple("Runtime", prefs.fetchRuntime) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchRuntime = v)) },
-                        Triple("Country", prefs.fetchCountry) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchCountry = v)) },
-                        Triple("OTT Platform", prefs.fetchOttPlatform) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchOttPlatform = v)) },
-                        Triple("Subtitles", prefs.fetchSubtitles) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSubtitles = v)) },
-                        Triple("Fetch Seasons (Series)", prefs.fetchSeasons) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSeasons = v)) },
-                        Triple("Add Upcoming Episodes", prefs.addUpcomingEpisodes) { v: Boolean -> onUpdatePrefs(prefs.copy(addUpcomingEpisodes = v)) },
-                        Triple("Air Dates", prefs.airDates) { v: Boolean -> onUpdatePrefs(prefs.copy(airDates = v)) }
+                        Triple("Overwrite Title", draftPrefs.fetchTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTitle = v) },
+                        Triple("Second Title", draftPrefs.fetchSecondTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSecondTitle = v) },
+                        Triple("Poster URL", draftPrefs.fetchPoster) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchPoster = v) },
+                        Triple("Backdrop URL", draftPrefs.fetchBackdrop) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchBackdrop = v) },
+                        Triple("Description", draftPrefs.fetchDescription) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchDescription = v) },
+                        Triple("YouTube Trailer", draftPrefs.fetchTrailer) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTrailer = v) },
+                        Triple("Genres", draftPrefs.fetchGenres) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchGenres = v) },
+                        Triple("Languages", draftPrefs.fetchLanguages) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchLanguages = v) },
+                        Triple("Quality", draftPrefs.fetchQuality) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchQuality = v) },
+                        Triple("Cast List", draftPrefs.fetchCast) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCast = v) },
+                        Triple("IMDb Link", draftPrefs.fetchImdbLink) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbLink = v) },
+                        Triple("IMDb Rating", draftPrefs.fetchImdbRating) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbRating = v) },
+                        Triple("Year", draftPrefs.fetchYear) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchYear = v) },
+                        Triple("Release Date", draftPrefs.fetchReleaseDate) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchReleaseDate = v) },
+                        Triple("Runtime", draftPrefs.fetchRuntime) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchRuntime = v) },
+                        Triple("Country", draftPrefs.fetchCountry) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCountry = v) },
+                        Triple("OTT Platform", draftPrefs.fetchOttPlatform) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchOttPlatform = v) },
+                        Triple("Subtitles", draftPrefs.fetchSubtitles) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSubtitles = v) },
+                        Triple("Fetch Seasons (Series)", draftPrefs.fetchSeasons) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSeasons = v) },
+                        Triple("Add Upcoming Episodes", draftPrefs.addUpcomingEpisodes) { v: Boolean -> draftPrefs = draftPrefs.copy(addUpcomingEpisodes = v) },
+                        Triple("Air Dates", draftPrefs.airDates) { v: Boolean -> draftPrefs = draftPrefs.copy(airDates = v) }
                     )
                     toggles.forEach { (label, checked, onChange) ->
                         Row(
@@ -262,10 +288,22 @@ fun BatchFetchDialog(
                     TextButton(onClick = onDismiss) { Text("Close", color = MovizColors.TextSecondary) }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = { onStartBatchFetch(targets) },
-                        enabled = !isBatchFetching && targets.isNotEmpty(),
+                        onClick = {
+                            if (hasPrefChanges) {
+                                onUpdatePrefs(draftPrefs) {
+                                    onStartBatchFetch(targets)
+                                }
+                            } else {
+                                onStartBatchFetch(targets)
+                            }
+                        },
+                        enabled = !isBatchFetching && !isSavingPrefs && targets.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) {
+                        if (isBatchFetching || isSavingPrefs) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         Text(if (isBatchFetching) "Running..." else "Run Batch Fetch (${targets.size})", fontWeight = FontWeight.Bold)
                     }
                 }
@@ -294,7 +332,7 @@ fun AdjustContentsDialog(
             .filter { q.isEmpty() || it.second.title.lowercase().contains(q) }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -508,7 +546,7 @@ fun QualityUpgradeAlertsDialog(
     var scanAllMode by remember { mutableStateOf(false) }
     val selectedCnt = candidates.count { it.selected }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -637,7 +675,7 @@ fun ManageTaxonomyDialog(
     var newQualColor by remember { mutableStateOf("#10B981") }
     var editingQualId by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -856,7 +894,7 @@ fun ContentShareDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1087,7 +1125,7 @@ fun MergeDuplicatesDialog(
             .sortedByDescending { duplicateGroups.contains(it.id) }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1192,7 +1230,7 @@ fun TelegramDownloadModal(
     val context = LocalContext.current
     var urlInput by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = {
+    SelectableDialog(onDismissRequest = {
         onClearResult()
         onDismiss()
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1303,7 +1341,7 @@ fun GitHubExportDialog(
 ) {
     val context = LocalContext.current
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1435,7 +1473,7 @@ fun PendingChangesReviewDialog(
     val contentItems = remember(items) { items.filter { it.category != "user" } }
     val isBusy = isSyncingUsers || isSyncingContent
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

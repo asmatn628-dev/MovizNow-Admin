@@ -112,7 +112,7 @@ fun ContentFormDialog(
     onStopLinkChecker: () -> Unit,
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
     onSaveGenre: (String?, String) -> Unit,
     onDeleteGenre: (String) -> Unit,
     onSaveLanguage: (String?, String) -> Unit,
@@ -238,7 +238,7 @@ fun ContentFormDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1222,7 +1222,7 @@ private fun MediaMasterFetchDialog(
         expandedSeasonNumbers = emptySet()
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1528,7 +1528,7 @@ private fun FullSeasonEditorDialog(
     onClearLinkCheckerResults: () -> Unit = {},
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
     onFetchMDriveSubEpisodes: (String) -> Unit,
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
@@ -1563,7 +1563,7 @@ private fun FullSeasonEditorDialog(
 
     var showSeasonLinkChecker by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1887,7 +1887,7 @@ private fun EpisodeDetailDialog(
     var showBatchPaste by remember { mutableStateOf(false) }
     var batchLinksText by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
