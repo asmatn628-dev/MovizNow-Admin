@@ -411,8 +411,7 @@ fun GranularAssignContentDialog(
                                             state = toggleState,
                                             onClick = toggleWholeContent,
                                             colors = CheckboxDefaults.colors(
-                                                checkedColor = MovizColors.Emerald,
-                                                indeterminateColor = MovizColors.Emerald
+                                                checkedColor = MovizColors.Emerald
                                             )
                                         )
                                         AsyncImage(

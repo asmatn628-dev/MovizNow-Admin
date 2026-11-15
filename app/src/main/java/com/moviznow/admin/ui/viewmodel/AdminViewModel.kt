@@ -2569,6 +2569,7 @@ class AdminViewModel(
 
             val errorsFound = mutableListOf<CatalogErrorLink>()
             errorsFound.clear()
+            val urlTargets = mutableListOf<ScanTarget>()
             allTargets.forEach { t ->
                 if (t.link.url.isBlank()) {
                     errorsFound.add(
