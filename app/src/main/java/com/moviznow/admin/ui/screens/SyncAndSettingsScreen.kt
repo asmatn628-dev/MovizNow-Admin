@@ -1,16 +1,13 @@
 package com.moviznow.admin.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,20 +17,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,19 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BankAccount
-import com.moviznow.admin.data.model.EmailSettings
-import com.moviznow.admin.data.model.ServiceAccountTarget
-import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -81,31 +64,21 @@ import java.util.UUID
 fun SyncAndSettingsScreen(
     state: AdminUiState,
     onSaveSettings: (AppSettings) -> Unit,
-    onTestSmtpEmail: (String) -> Unit,
     onCheckSyncStatus: (Int) -> Unit,
     onCompareDatabases: (Int, Boolean, Boolean) -> Unit,
-    onPushSync: (String, Int, Boolean, Boolean, Map<String, List<String>>?) -> Unit,
-    onPullSync: (String, Int, Boolean, Boolean, Map<String, List<String>>?) -> Unit,
+    onPushSync: (String, Int, Boolean, Boolean) -> Unit,
+    onPullSync: (String, Int, Boolean, Boolean) -> Unit,
     onRefreshGmailStatus: () -> Unit,
     onSyncGmailTokenManual: (String, String?) -> Unit,
-    onDisconnectGmail: () -> Unit,
-    onExchangeGmailOauthCode: (String, String?) -> Unit,
     onTestBankSearch: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val cur = state.appSettings
 
-    // General & App Settings
     var apiBaseUrl by remember { mutableStateOf(ApiClient.getBaseUrl()) }
     var headerText by remember(cur) { mutableStateOf(cur.headerText) }
     var defaultAppImage by remember(cur) { mutableStateOf(cur.defaultAppImage) }
     var itemsPerPage by remember(cur) { mutableStateOf(cur.itemsPerPage.toString()) }
-    var recentViewLimit by remember(cur) { mutableStateOf(cur.recentViewLimit.toString()) }
-    var recommendedLimit by remember(cur) { mutableStateOf(cur.recommendedLimit.toString()) }
-    var apkVersion by remember(cur) { mutableStateOf(cur.apkVersion) }
-    var apkDownloadUrl by remember(cur) { mutableStateOf(cur.apkDownloadUrl) }
-
-    // Pricing & Payment
     var membershipFee by remember(cur) { mutableStateOf(cur.membershipFee.toInt().toString()) }
     var movieFee by remember(cur) { mutableStateOf(cur.movieFee.toInt().toString()) }
     var seasonFee by remember(cur) { mutableStateOf(cur.seasonFee.toInt().toString()) }
@@ -118,133 +91,31 @@ fun SyncAndSettingsScreen(
     var bankAccounts by remember(cur) { mutableStateOf(cur.bankAccounts) }
     var editingBank by remember { mutableStateOf<BankAccount?>(null) }
 
-    // Ticker & Maintenance & Feature Flags
-    var scrollingText by remember(cur) { mutableStateOf(cur.scrollingText) }
     var maintenanceMode by remember(cur) { mutableStateOf(cur.isMaintenanceModeEnabled) }
     var maintenanceMsg by remember(cur) { mutableStateOf(cur.maintenanceMessage) }
-    var maintenanceEndTime by remember(cur) { mutableStateOf(cur.maintenanceEndTime.orEmpty()) }
     var trialEnabled by remember(cur) { mutableStateOf(cur.isTrialEnabled) }
     var phoneLoginEnabled by remember(cur) { mutableStateOf(cur.isPhoneLoginEnabled) }
     var paymentEnabled by remember(cur) { mutableStateOf(cur.isPaymentEnabled) }
     var contactEnabled by remember(cur) { mutableStateOf(cur.isAdminContactEnabled) }
 
-    // Email / SMTP Settings
-    var emailProvider by remember(cur) { mutableStateOf(cur.emailSettings.emailProvider) }
-    var resendApiKey by remember(cur) { mutableStateOf(cur.emailSettings.resendApiKey) }
-    var smtpHost by remember(cur) { mutableStateOf(cur.emailSettings.smtpHost) }
-    var smtpPort by remember(cur) { mutableStateOf(cur.emailSettings.smtpPort.toString()) }
-    var smtpUser by remember(cur) { mutableStateOf(cur.emailSettings.smtpUser) }
-    var smtpPass by remember(cur) { mutableStateOf(cur.emailSettings.smtpPass) }
-    var smtpSecure by remember(cur) { mutableStateOf(cur.emailSettings.smtpSecure) }
-    var senderName by remember(cur) { mutableStateOf(cur.emailSettings.senderName) }
-    var senderEmail by remember(cur) { mutableStateOf(cur.emailSettings.senderEmail) }
-    var enableWelcomeEmail by remember(cur) { mutableStateOf(cur.emailSettings.enableWelcomeEmail) }
-    var enableNewContentEmail by remember(cur) { mutableStateOf(cur.emailSettings.enableNewContentEmail) }
-    var testSmtpRecipient by remember { mutableStateOf(state.currentAdmin?.email.orEmpty()) }
-
-    // GitHub Export Settings
-    var githubToken by remember(cur) { mutableStateOf(cur.githubToken) }
-    var githubRepo by remember(cur) { mutableStateOf(cur.githubRepo) }
-
-    // Admin Tabs Order & Hidden Tabs
-    var adminTabsOrder by remember(cur) { mutableStateOf(cur.adminTabsOrder) }
-    var hiddenAdminTabs by remember(cur) { mutableStateOf(cur.hiddenAdminTabs) }
-
-    // Service Accounts Config
-    var sourceKey by remember(cur) { mutableStateOf(cur.serviceAccounts.sourceKey) }
-    var serviceTargets by remember(cur) { mutableStateOf(cur.serviceAccounts.targets) }
-    var editingTarget by remember { mutableStateOf<ServiceAccountTarget?>(null) }
-
-    // Collapsible sections in Settings tab
-    var showEmailSection by remember { mutableStateOf(false) }
-    var showTabsSection by remember { mutableStateOf(false) }
-    var showServiceAccountsSection by remember { mutableStateOf(false) }
-    var showGmailSection by remember { mutableStateOf(false) }
-
-    // Gmail inputs
     var gmailTokenInput by remember { mutableStateOf("") }
     var gmailEmailInput by remember { mutableStateOf("") }
-    var gmailOauthCode by remember { mutableStateOf("") }
-    var gmailRedirectUri by remember { mutableStateOf("https://moviznow.com/auth/callback") }
 
     // DB Sync states
-    val syncTargets = remember(cur.serviceAccounts.targets, state.rawSettingsData) {
-        if (cur.serviceAccounts.targets.isNotEmpty()) {
-            cur.serviceAccounts.targets.mapIndexed { idx, t ->
-                idx to t.title.ifBlank { t.databaseId.ifBlank { "Target #${idx + 1}" } }
-            }
-        } else {
-            @Suppress("UNCHECKED_CAST")
-            val sa = state.rawSettingsData["serviceAccounts"] as? Map<String, Any?> ?: emptyMap()
-            @Suppress("UNCHECKED_CAST")
-            val list = sa["targets"] as? List<Map<String, Any?>> ?: emptyList()
-            list.mapIndexed { idx, m ->
-                val label = m["title"]?.toString()?.takeIf { it.isNotBlank() }
-                    ?: m["name"]?.toString()?.takeIf { it.isNotBlank() }
-                    ?: m["databaseId"]?.toString()?.takeIf { it.isNotBlank() }
-                    ?: "Target #${idx + 1}"
-                idx to label
-            }.ifEmpty { listOf(0 to "Primary Target") }
-        }
+    @Suppress("UNCHECKED_CAST")
+    val syncTargets = remember(state.rawSettingsData) {
+        val sa = state.rawSettingsData["serviceAccounts"] as? Map<String, Any?> ?: emptyMap()
+        val list = sa["targets"] as? List<Map<String, Any?>> ?: emptyList()
+        list.mapIndexed { idx, m ->
+            val label = m["name"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: m["databaseId"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: "Target #${idx + 1}"
+            idx to label
+        }.ifEmpty { listOf(0 to "Primary Target") }
     }
     var selectedTargetIdx by remember { mutableIntStateOf(0) }
     var onlyPublished by remember { mutableStateOf(false) }
     var syncAllData by remember { mutableStateOf(false) }
-
-    // Granular Sync Diff Selection: collection -> Set<docId>
-    var selectedDiffIds by remember(state.syncDiffs) {
-        mutableStateOf<Map<String, Set<String>>>(emptyMap())
-    }
-    var expandedDiffCollections by remember { mutableStateOf(setOf<String>()) }
-
-    fun buildCurrentSettings(): AppSettings = cur.copy(
-        headerText = headerText.trim(),
-        defaultAppImage = defaultAppImage.trim(),
-        itemsPerPage = itemsPerPage.toIntOrNull()?.coerceIn(5, 100) ?: cur.itemsPerPage,
-        recentViewLimit = recentViewLimit.toIntOrNull()?.coerceIn(1, 100) ?: cur.recentViewLimit,
-        recommendedLimit = recommendedLimit.toIntOrNull()?.coerceIn(1, 50) ?: cur.recommendedLimit,
-        apkVersion = apkVersion.trim(),
-        apkDownloadUrl = apkDownloadUrl.trim(),
-        membershipFee = membershipFee.toDoubleOrNull() ?: cur.membershipFee,
-        movieFee = movieFee.toDoubleOrNull() ?: cur.movieFee,
-        seasonFee = seasonFee.toDoubleOrNull() ?: cur.seasonFee,
-        supportNumber = supportNumber.trim(),
-        accountTitle = accountTitle.trim(),
-        accountNumber = accountNumber.trim(),
-        paymentDetails = paymentDetails.trim(),
-        whatsappChannelLink = whatsappChannelLink.trim(),
-        whatsappClipsLink = whatsappClipsLink.trim(),
-        scrollingText = scrollingText.trim(),
-        bankAccounts = bankAccounts,
-        isMaintenanceModeEnabled = maintenanceMode,
-        maintenanceMessage = maintenanceMsg.trim(),
-        maintenanceEndTime = maintenanceEndTime.trim().ifBlank { null },
-        isTrialEnabled = trialEnabled,
-        isPhoneLoginEnabled = phoneLoginEnabled,
-        isPaymentEnabled = paymentEnabled,
-        isAdminContactEnabled = contactEnabled,
-        githubToken = githubToken.trim(),
-        githubRepo = githubRepo.trim(),
-        adminTabsOrder = adminTabsOrder,
-        hiddenAdminTabs = hiddenAdminTabs,
-        emailSettings = EmailSettings(
-            resendApiKey = resendApiKey.trim(),
-            emailProvider = emailProvider,
-            smtpHost = smtpHost.trim(),
-            smtpPort = smtpPort.toIntOrNull() ?: 465,
-            smtpUser = smtpUser.trim(),
-            smtpPass = smtpPass.trim(),
-            smtpSecure = smtpSecure,
-            senderName = senderName.trim(),
-            senderEmail = senderEmail.trim(),
-            enableWelcomeEmail = enableWelcomeEmail,
-            enableNewContentEmail = enableNewContentEmail
-        ),
-        serviceAccounts = ServiceAccountsConfig(
-            sourceKey = sourceKey.trim(),
-            targets = serviceTargets
-        )
-    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(
@@ -296,15 +167,7 @@ fun SyncAndSettingsScreen(
                     OutlinedTextField(value = headerText, onValueChange = { headerText = it }, label = { Text("Site / App Title") }, singleLine = true, modifier = Modifier.weight(1.5f))
                     OutlinedTextField(value = itemsPerPage, onValueChange = { itemsPerPage = it }, label = { Text("Per Page") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(0.8f))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = recentViewLimit, onValueChange = { recentViewLimit = it }, label = { Text("Recent Limit") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = recommendedLimit, onValueChange = { recommendedLimit = it }, label = { Text("Recommended") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                }
                 OutlinedTextField(value = defaultAppImage, onValueChange = { defaultAppImage = it }, label = { Text("Default App Poster / Image URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = apkVersion, onValueChange = { apkVersion = it }, label = { Text("APK Version") }, singleLine = true, modifier = Modifier.weight(0.8f))
-                    OutlinedTextField(value = apkDownloadUrl, onValueChange = { apkDownloadUrl = it }, label = { Text("APK Download URL") }, singleLine = true, modifier = Modifier.weight(1.4f))
-                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = membershipFee, onValueChange = { membershipFee = it }, label = { Text("VIP Fee") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
@@ -318,14 +181,12 @@ fun SyncAndSettingsScreen(
                     OutlinedTextField(value = accountNumber, onValueChange = { accountNumber = it }, label = { Text("Legacy Acct Number") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = paymentDetails, onValueChange = { paymentDetails = it }, label = { Text("Payment Instructions / Details") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = scrollingText, onValueChange = { scrollingText = it }, label = { Text("Scrolling Marquee Announcement") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = whatsappChannelLink, onValueChange = { whatsappChannelLink = it }, label = { Text("WhatsApp Channel Link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = whatsappClipsLink, onValueChange = { whatsappClipsLink = it }, label = { Text("WhatsApp Clips Group Link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 SettingToggleRow("Maintenance Mode", maintenanceMode) { maintenanceMode = it }
                 if (maintenanceMode) {
                     OutlinedTextField(value = maintenanceMsg, onValueChange = { maintenanceMsg = it }, label = { Text("Maintenance Message") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = maintenanceEndTime, onValueChange = { maintenanceEndTime = it }, label = { Text("Maintenance End Time (ISO Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 SettingToggleRow("Enable Free Trial", trialEnabled) { trialEnabled = it }
                 SettingToggleRow("Enable Phone Login", phoneLoginEnabled) { phoneLoginEnabled = it }
@@ -370,212 +231,42 @@ fun SyncAndSettingsScreen(
                     }
                 }
 
-                // GitHub Export Config
-                HorizontalDivider(color = MovizColors.Border)
-                Text("GitHub Daily Export Config", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = githubRepo, onValueChange = { githubRepo = it }, label = { Text("GitHub Repo (owner/repo)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = githubToken, onValueChange = { githubToken = it }, label = { Text("GitHub PAT") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-
-                // Email / SMTP Settings Section
-                HorizontalDivider(color = MovizColors.Border)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showEmailSection = !showEmailSection },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Email & SMTP Settings (${emailProvider.uppercase()})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Icon(if (showEmailSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                        }
-                        if (showEmailSection) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("auto", "resend", "smtp").forEach { prov ->
-                                    FilterChip(selected = emailProvider == prov, onClick = { emailProvider = prov }, label = { Text(prov.uppercase(), fontSize = 11.sp) })
-                                }
-                            }
-                            OutlinedTextField(value = resendApiKey, onValueChange = { resendApiKey = it }, label = { Text("Resend API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = { Text("SMTP Host") }, singleLine = true, modifier = Modifier.weight(1.4f))
-                                OutlinedTextField(value = smtpPort, onValueChange = { smtpPort = it }, label = { Text("Port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(0.6f))
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = smtpUser, onValueChange = { smtpUser = it }, label = { Text("SMTP User") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = smtpPass, onValueChange = { smtpPass = it }, label = { Text("SMTP Pass") }, singleLine = true, modifier = Modifier.weight(1f))
-                            }
-                            SettingToggleRow("SMTP TLS/SSL Secure", smtpSecure) { smtpSecure = it }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = senderName, onValueChange = { senderName = it }, label = { Text("Sender Name") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = senderEmail, onValueChange = { senderEmail = it }, label = { Text("Sender Email") }, singleLine = true, modifier = Modifier.weight(1f))
-                            }
-                            SettingToggleRow("Enable Welcome Emails", enableWelcomeEmail) { enableWelcomeEmail = it }
-                            SettingToggleRow("Enable New Content Emails", enableNewContentEmail) { enableNewContentEmail = it }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = testSmtpRecipient, onValueChange = { testSmtpRecipient = it }, label = { Text("Test Recipient Email") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedButton(onClick = { onTestSmtpEmail(testSmtpRecipient.trim()) }) {
-                                    Text("Test SMTP", fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Admin Tabs Order & Hidden Visibility
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showTabsSection = !showTabsSection },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Admin Tabs Order & Visibility (${hiddenAdminTabs.size} hidden)", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Icon(if (showTabsSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                        }
-                        if (showTabsSection) {
-                            adminTabsOrder.forEachIndexed { idx, tabKey ->
-                                val isHidden = hiddenAdminTabs.contains(tabKey)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}. $tabKey",
-                                        color = if (isHidden) MovizColors.TextMuted else MovizColors.TextPrimary,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                if (idx > 0) {
-                                                    val mut = adminTabsOrder.toMutableList()
-                                                    val tmp = mut[idx - 1]
-                                                    mut[idx - 1] = mut[idx]
-                                                    mut[idx] = tmp
-                                                    adminTabsOrder = mut
-                                                }
-                                            },
-                                            enabled = idx > 0,
-                                            modifier = Modifier.size(30.dp)
-                                        ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
-                                        IconButton(
-                                            onClick = {
-                                                if (idx < adminTabsOrder.lastIndex) {
-                                                    val mut = adminTabsOrder.toMutableList()
-                                                    val tmp = mut[idx + 1]
-                                                    mut[idx + 1] = mut[idx]
-                                                    mut[idx] = tmp
-                                                    adminTabsOrder = mut
-                                                }
-                                            },
-                                            enabled = idx < adminTabsOrder.lastIndex,
-                                            modifier = Modifier.size(30.dp)
-                                        ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
-                                        IconButton(
-                                            onClick = {
-                                                hiddenAdminTabs = if (isHidden) hiddenAdminTabs - tabKey else hiddenAdminTabs + tabKey
-                                            },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = "Toggle Visibility",
-                                                tint = if (isHidden) MovizColors.Red else MovizColors.Emerald,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Service Accounts CRUD
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showServiceAccountsSection = !showServiceAccountsSection },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Sync Service Accounts (${serviceTargets.size} target)", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Icon(if (showServiceAccountsSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                        }
-                        if (showServiceAccountsSection) {
-                            OutlinedTextField(
-                                value = sourceKey,
-                                onValueChange = { sourceKey = it },
-                                label = { Text("Source Service Account JSON") },
-                                minLines = 3,
-                                maxLines = 6,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Target Databases", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                OutlinedButton(onClick = {
-                                    editingTarget = ServiceAccountTarget(id = "tgt_${UUID.randomUUID().toString().take(6)}", title = "Backup DB", databaseId = "moviznow-app")
-                                }) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text(" Add Target", fontSize = 11.sp)
-                                }
-                            }
-                            serviceTargets.forEach { tgt ->
-                                Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                    Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(tgt.title.ifBlank { "Target" }, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                            Text("DB ID: ${tgt.databaseId} • Key: ${if (tgt.key.isNotBlank()) "Present (${tgt.key.length} chars)" else "Empty"}", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                        }
-                                        IconButton(onClick = { editingTarget = tgt }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                        IconButton(onClick = { serviceTargets = serviceTargets.filterNot { it.id == tgt.id } }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Button(
-                    onClick = { onSaveSettings(buildCurrentSettings()) },
+                    onClick = {
+                        onSaveSettings(
+                            cur.copy(
+                                headerText = headerText.trim(),
+                                defaultAppImage = defaultAppImage.trim(),
+                                itemsPerPage = itemsPerPage.toIntOrNull()?.coerceIn(5, 100) ?: cur.itemsPerPage,
+                                membershipFee = membershipFee.toDoubleOrNull() ?: cur.membershipFee,
+                                movieFee = movieFee.toDoubleOrNull() ?: cur.movieFee,
+                                seasonFee = seasonFee.toDoubleOrNull() ?: cur.seasonFee,
+                                supportNumber = supportNumber.trim(),
+                                accountTitle = accountTitle.trim(),
+                                accountNumber = accountNumber.trim(),
+                                paymentDetails = paymentDetails.trim(),
+                                whatsappChannelLink = whatsappChannelLink.trim(),
+                                whatsappClipsLink = whatsappClipsLink.trim(),
+                                bankAccounts = bankAccounts,
+                                isMaintenanceModeEnabled = maintenanceMode,
+                                maintenanceMessage = maintenanceMsg.trim(),
+                                isTrialEnabled = trialEnabled,
+                                isPhoneLoginEnabled = phoneLoginEnabled,
+                                isPaymentEnabled = paymentEnabled,
+                                isAdminContactEnabled = contactEnabled
+                            )
+                        )
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Save All Settings to Firestore", fontWeight = FontWeight.Bold)
+                    Text("Save Settings to Firestore", fontWeight = FontWeight.Bold)
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
 
-                // Gmail AI Payment Monitor Card
+                // Gmail AI Manual Token Sync Card
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MovizColors.BgSurface,
@@ -583,22 +274,13 @@ fun SyncAndSettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showGmailSection = !showGmailSection },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Default.Email, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(18.dp))
                                 Text("Gmail AI Payment Monitor", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = MovizColors.Emerald)
-                                }
-                                Icon(if (showGmailSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                            IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = MovizColors.Emerald)
                             }
                         }
                         val gm = state.gmailStatus
@@ -611,49 +293,35 @@ fun SyncAndSettingsScreen(
                             color = if (gm?.isValid == true) MovizColors.Emerald else MovizColors.TextSecondary,
                             fontSize = 12.sp
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onTestBankSearch, enabled = !state.isTestingBankSearch, modifier = Modifier.weight(1f)) {
-                                Text(if (state.isTestingBankSearch) "Searching..." else "Test Bank Search", fontSize = 11.sp)
-                            }
-                            if (gm?.connected == true) {
-                                OutlinedButton(onClick = onDisconnectGmail, border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))) {
-                                    Text("Disconnect", fontSize = 11.sp, color = MovizColors.Red)
-                                }
-                            }
+                        OutlinedButton(onClick = onTestBankSearch, enabled = !state.isTestingBankSearch, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (state.isTestingBankSearch) "Searching Bank Emails..." else "Test Bank Email Search", fontSize = 12.sp)
                         }
-                        if (showGmailSection) {
-                            HorizontalDivider(color = MovizColors.Border)
-                            Text("Exchange OAuth Authorization Code", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            OutlinedTextField(value = gmailOauthCode, onValueChange = { gmailOauthCode = it }, label = { Text("Authorization Code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = gmailRedirectUri, onValueChange = { gmailRedirectUri = it }, label = { Text("Redirect URI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(
-                                onClick = {
-                                    if (gmailOauthCode.isNotBlank()) {
-                                        onExchangeGmailOauthCode(gmailOauthCode.trim(), gmailRedirectUri.trim().ifBlank { null })
-                                        gmailOauthCode = ""
-                                    }
-                                },
-                                enabled = gmailOauthCode.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Exchange OAuth Code", fontSize = 12.sp) }
-
-                            HorizontalDivider(color = MovizColors.Border)
-                            Text("Or Paste Direct Access Token", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            OutlinedTextField(value = gmailEmailInput, onValueChange = { gmailEmailInput = it }, label = { Text("Gmail Address (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = gmailTokenInput, onValueChange = { gmailTokenInput = it }, label = { Text("Paste Fresh Gmail OAuth Access Token") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                            Button(
-                                onClick = {
-                                    if (gmailTokenInput.isNotBlank()) {
-                                        onSyncGmailTokenManual(gmailTokenInput.trim(), gmailEmailInput.trim().ifBlank { null })
-                                        gmailTokenInput = ""
-                                    }
-                                },
-                                enabled = gmailTokenInput.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Sync Gmail OAuth Token", fontWeight = FontWeight.Bold)
-                            }
+                        OutlinedTextField(
+                            value = gmailEmailInput,
+                            onValueChange = { gmailEmailInput = it },
+                            label = { Text("Gmail Address (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = gmailTokenInput,
+                            onValueChange = { gmailTokenInput = it },
+                            label = { Text("Paste Fresh Gmail OAuth Access Token") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (gmailTokenInput.isNotBlank()) {
+                                    onSyncGmailTokenManual(gmailTokenInput.trim(), gmailEmailInput.trim().ifBlank { null })
+                                    gmailTokenInput = ""
+                                }
+                            },
+                            enabled = gmailTokenInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sync Gmail OAuth Token", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -709,25 +377,25 @@ fun SyncAndSettingsScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                             Button(
-                                onClick = { onPushSync("changed", selectedTargetIdx, onlyPublished, syncAllData, null) },
+                                onClick = { onPushSync("changed", selectedTargetIdx, onlyPublished, syncAllData) },
                                 enabled = !state.isRunningSync,
                                 colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                             ) {
                                 Text(if (state.isRunningSync) "Syncing..." else "Push Changed", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { onPushSync("all", selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
+                            OutlinedButton(onClick = { onPushSync("all", selectedTargetIdx, onlyPublished, syncAllData) }, enabled = !state.isRunningSync) {
                                 Text("Push All", fontSize = 12.sp)
                             }
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            OutlinedButton(onClick = { onPullSync("missing", selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
+                            OutlinedButton(onClick = { onPullSync("missing", selectedTargetIdx, onlyPublished, syncAllData) }, enabled = !state.isRunningSync) {
                                 Text("Pull Missing", fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { onPullSync("changed", selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
+                            OutlinedButton(onClick = { onPullSync("changed", selectedTargetIdx, onlyPublished, syncAllData) }, enabled = !state.isRunningSync) {
                                 Text("Pull Changed", fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { onPullSync("all", selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
+                            OutlinedButton(onClick = { onPullSync("all", selectedTargetIdx, onlyPublished, syncAllData) }, enabled = !state.isRunningSync) {
                                 Text("Pull All", fontSize = 12.sp)
                             }
                         }
@@ -735,98 +403,22 @@ fun SyncAndSettingsScreen(
                 }
 
                 if (state.syncDiffs.isNotEmpty()) {
-                    val totalSelectedIds = selectedDiffIds.values.sumOf { it.size }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MovizColors.BgSurface,
                         border = BorderStroke(1.dp, MovizColors.Border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Database Diff Summary", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                if (totalSelectedIds > 0) {
-                                    Text("$totalSelectedIds ID(s) selected", color = MovizColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
-                            if (totalSelectedIds > 0) {
-                                val specificMap = selectedDiffIds.mapValues { it.value.toList() }.filterValues { it.isNotEmpty() }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { onPushSync("specific", selectedTargetIdx, onlyPublished, syncAllData, specificMap) },
-                                        enabled = !state.isRunningSync,
-                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Push Selected ($totalSelectedIds)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                    OutlinedButton(
-                                        onClick = { onPullSync("specific", selectedTargetIdx, onlyPublished, syncAllData, specificMap) },
-                                        enabled = !state.isRunningSync,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Pull Selected ($totalSelectedIds)", fontSize = 11.sp) }
-                                }
-                            }
-
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Database Diff Summary", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             state.syncDiffs.forEach { d ->
-                                val isExpanded = expandedDiffCollections.contains(d.collection)
-                                val colSelected = selectedDiffIds[d.collection].orEmpty()
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MovizColors.BgElevated,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    expandedDiffCollections = if (isExpanded) expandedDiffCollections - d.collection else expandedDiffCollections + d.collection
-                                                },
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(d.collection, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text("+T:${d.missingInTarget} +S:${d.missingInSource} Δ:${d.different}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                                Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                        if (isExpanded && d.items.isNotEmpty()) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                TextButton(onClick = {
-                                                    selectedDiffIds = selectedDiffIds + (d.collection to d.items.map { it.id }.toSet())
-                                                }, contentPadding = PaddingValues(4.dp)) { Text("Select All (${d.items.size})", fontSize = 10.sp) }
-                                                TextButton(onClick = {
-                                                    selectedDiffIds = selectedDiffIds - d.collection
-                                                }, contentPadding = PaddingValues(4.dp)) { Text("Clear", fontSize = 10.sp) }
-                                            }
-                                            d.items.take(80).forEach { item ->
-                                                val checked = colSelected.contains(item.id)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable {
-                                                            val next = if (checked) colSelected - item.id else colSelected + item.id
-                                                            selectedDiffIds = selectedDiffIds + (d.collection to next)
-                                                        },
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Checkbox(
-                                                        checked = checked,
-                                                        onCheckedChange = { c ->
-                                                            val next = if (c) colSelected + item.id else colSelected - item.id
-                                                            selectedDiffIds = selectedDiffIds + (d.collection to next)
-                                                        },
-                                                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(item.label.ifBlank { item.id }, color = MovizColors.TextPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                        Text("${item.type} • ${item.details ?: item.id}", color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(d.collection, color = MovizColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                    Text(
+                                        "+T:${d.missingInTarget}  +S:${d.missingInSource}  Δ:${d.different}",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
                                 }
                             }
                         }
@@ -843,7 +435,7 @@ fun SyncAndSettingsScreen(
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Sync Logs", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             state.syncLogs.take(30).forEach { line ->
-                                Text(line, color = MovizColors.TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                Text(line, color = MovizColors.TextSecondary, fontSize = 11.sp)
                             }
                         }
                     }
@@ -858,20 +450,12 @@ fun SyncAndSettingsScreen(
             onDismiss = { editingBank = null },
             onSave = { saved ->
                 val exists = bankAccounts.any { it.id == saved.id }
-                bankAccounts = if (exists) bankAccounts.map { if (it.id == saved.id) saved else it } else bankAccounts + saved
+                bankAccounts = if (exists) {
+                    bankAccounts.map { if (it.id == saved.id) saved else it }
+                } else {
+                    bankAccounts + saved
+                }
                 editingBank = null
-            }
-        )
-    }
-
-    editingTarget?.let { tgt ->
-        ServiceAccountTargetDialog(
-            initial = tgt,
-            onDismiss = { editingTarget = null },
-            onSave = { saved ->
-                val exists = serviceTargets.any { it.id == saved.id }
-                serviceTargets = if (exists) serviceTargets.map { if (it.id == saved.id) saved else it } else serviceTargets + saved
-                editingTarget = null
             }
         )
     }
@@ -887,31 +471,16 @@ private fun BankAccountEditorDialog(
     var title by remember { mutableStateOf(initial.accountTitle) }
     var number by remember { mutableStateOf(initial.accountNumber) }
     var color by remember { mutableStateOf(initial.color) }
-    var labelColor by remember { mutableStateOf(initial.labelColor.orEmpty()) }
-    var textColor by remember { mutableStateOf(initial.textColor.orEmpty()) }
-    var iconUrl by remember { mutableStateOf(initial.iconUrl.orEmpty()) }
     var allowAuto by remember { mutableStateOf(initial.allowAutoApproval) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Bank Account", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Bank / Wallet Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Bank / Wallet Name (e.g. Easypaisa)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Account Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = number, onValueChange = { number = it }, label = { Text("Account Number / IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = color, onValueChange = { color = it }, label = { Text("Card Hex") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = labelColor, onValueChange = { labelColor = it }, label = { Text("Label Hex") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = textColor, onValueChange = { textColor = it }, label = { Text("Text Hex") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = iconUrl, onValueChange = { iconUrl = it }, label = { Text("Icon URL") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                OutlinedTextField(value = color, onValueChange = { color = it }, label = { Text("Accent Color Hex") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 SettingToggleRow("Allow Gmail AI Auto-Approval", allowAuto) { allowAuto = it }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -925,9 +494,6 @@ private fun BankAccountEditorDialog(
                                         accountTitle = title.trim(),
                                         accountNumber = number.trim(),
                                         color = color.trim().ifBlank { "#10B981" },
-                                        labelColor = labelColor.trim().ifBlank { null },
-                                        textColor = textColor.trim().ifBlank { null },
-                                        iconUrl = iconUrl.trim().ifBlank { null },
                                         allowAutoApproval = allowAuto
                                     )
                                 )
@@ -935,44 +501,6 @@ private fun BankAccountEditorDialog(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) { Text("Apply") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ServiceAccountTargetDialog(
-    initial: ServiceAccountTarget,
-    onDismiss: () -> Unit,
-    onSave: (ServiceAccountTarget) -> Unit
-) {
-    var title by remember { mutableStateOf(initial.title) }
-    var dbId by remember { mutableStateOf(initial.databaseId) }
-    var key by remember { mutableStateOf(initial.key) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = MovizColors.BgSurface
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Target Database Account", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Target Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = dbId, onValueChange = { dbId = it }, label = { Text("Firestore Database ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Target Service Account JSON") }, minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            onSave(initial.copy(title = title.trim(), databaseId = dbId.trim().ifBlank { "moviznow-app" }, key = key.trim()))
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                    ) { Text("Save Target") }
                 }
             }
         }

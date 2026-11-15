@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.moviznow.admin.data.model.FcmStatus
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -80,7 +79,7 @@ fun NotificationsScreen(
         sendFcm: Boolean,
         sendEmail: Boolean
     ) -> Unit,
-    onRunExpiryCheck: (Boolean) -> Unit,
+    onRunExpiryCheck: () -> Unit,
     onSaveTemplate: (String, String, String, String?, String?) -> Unit,
     onDeleteTemplate: (String) -> Unit
 ) {
@@ -96,35 +95,10 @@ fun NotificationsScreen(
     var buttonUrl by remember { mutableStateOf("") }
     var sendFcm by remember { mutableStateOf(true) }
     var sendEmail by remember { mutableStateOf(true) }
-    var forceExpiryCheck by remember { mutableStateOf(false) }
     var tplName by remember { mutableStateOf("") }
 
     var showUserPicker by remember { mutableStateOf(false) }
     var showContentPicker by remember { mutableStateOf(false) }
-
-    val estimatedFcmCount = remember(state.users, targetType, selectedUserIds) {
-        when (targetType) {
-            "specific" -> state.users.count { selectedUserIds.contains(it.uid) && it.fcmStatus == FcmStatus.ACTIVE }
-            "guests" -> state.users.count { it.email.isBlank() && it.fcmStatus == FcmStatus.ACTIVE }
-            "registered" -> state.users.count { it.email.isNotBlank() && it.fcmStatus == FcmStatus.ACTIVE }
-            else -> state.users.count { it.fcmStatus == FcmStatus.ACTIVE }
-        }
-    }
-    val estimatedEmailCount = remember(state.users, targetType, selectedUserIds) {
-        val base = when (targetType) {
-            "specific" -> state.users.filter { selectedUserIds.contains(it.uid) }
-            "guests" -> emptyList()
-            else -> state.users
-        }
-        base.count {
-            it.email.isNotBlank() &&
-                !it.email.endsWith("@moviznow.com") &&
-                it.emailNotificationsEnabled &&
-                !it.emailNotificationsDisabled &&
-                !it.isEmailUnsubscribed &&
-                it.status != "deleted"
-        }
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(
@@ -161,38 +135,14 @@ fun NotificationsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
+                Button(
+                    onClick = onRunExpiryCheck,
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.BgSurface, contentColor = MovizColors.Amber),
                     border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Force Re-notify (Bypass 24h cooldown)", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            Switch(
-                                checked = forceExpiryCheck,
-                                onCheckedChange = { forceExpiryCheck = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Amber)
-                            )
-                        }
-                        Button(
-                            onClick = { onRunExpiryCheck(forceExpiryCheck) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.BgElevated, contentColor = MovizColors.Amber),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(
-                                if (forceExpiryCheck) " Force Run Expiry Check" else " Trigger Automated Expiry Check",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
+                    Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" Trigger Automated Expiry Check Now", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
 
                 OutlinedButton(
@@ -246,30 +196,6 @@ fun NotificationsScreen(
                     }
                 }
 
-                // Quick audience selection presets
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = {
-                        val leastActive = state.users
-                            .filter { it.status != "deleted" && it.email.isNotBlank() && !it.email.endsWith("@moviznow.com") }
-                            .sortedBy { it.lastActive.orEmpty() }
-                            .take(50)
-                            .map { it.uid }
-                            .toSet()
-                        selectedUserIds = leastActive
-                        targetType = "specific"
-                    }) { Text("50 Least Active", fontSize = 11.sp, color = MovizColors.Sky) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.status == "active" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Active Only", fontSize = 11.sp, color = MovizColors.Emerald) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.status == "expired" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Expired Only", fontSize = 11.sp, color = MovizColors.Amber) }
-                }
-
                 if (targetType == "specific") {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -302,20 +228,6 @@ fun NotificationsScreen(
                             }
                         }
                     }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MovizColors.BgElevated,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Estimated Delivery: ~${if (sendFcm) estimatedFcmCount else 0} FCM device(s) • ${if (sendEmail) estimatedEmailCount else 0} email subscriber(s)",
-                        color = MovizColors.Emerald,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(10.dp)
-                    )
                 }
 
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notification Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())

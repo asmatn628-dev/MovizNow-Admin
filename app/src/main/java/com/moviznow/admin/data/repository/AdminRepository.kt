@@ -12,28 +12,18 @@ import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BankAccount
 import com.moviznow.admin.data.model.CartItem
-import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ClickHistoryEntry
 import com.moviznow.admin.data.model.ContentItem
-import com.moviznow.admin.data.model.DomainSettings
-import com.moviznow.admin.data.model.EmailChannelPrefs
-import com.moviznow.admin.data.model.EmailSettings
-import com.moviznow.admin.data.model.FcmChannelPrefs
-import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkDef
 import com.moviznow.admin.data.model.MovieRequestRecord
-import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.ReportedLinkRecord
-import com.moviznow.admin.data.model.ServiceAccountTarget
-import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.UserProfile
-import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
 import kotlinx.coroutines.tasks.await
@@ -314,36 +304,20 @@ class AdminRepository {
     }
 
     suspend fun fetchWhitelistedPhones(): Set<String> {
-        return fetchWhitelistedPhoneEntries().mapNotNull { entry ->
-            ChunkCodec.standardizePhone(entry).takeIf { it.isNotBlank() }
-        }.toSet()
-    }
-
-    suspend fun fetchWhitelistedPhoneEntries(): List<String> {
         val snap = db.collection("settings").document("whitelisted_phones").get().await()
-        val data = snap.data ?: return emptyList()
+        val data = snap.data ?: return emptySet()
         val rawNumbers = listOfNotNull(
             data["numbers"] as? List<*>,
             data["phones"] as? List<*>,
             data["whitelist"] as? List<*>
         ).flatten()
         return rawNumbers.mapNotNull { entry ->
-            when (entry) {
-                is Map<*, *> -> {
-                    val num = (entry["number"] ?: entry["phone"])?.toString().orEmpty()
-                    val uid = entry["uid"]?.toString()
-                    if (num.isBlank()) null else if (!uid.isNullOrBlank()) "$num:$uid" else num
-                }
-                else -> entry?.toString()?.takeIf { it.isNotBlank() }
+            val str = when (entry) {
+                is Map<*, *> -> (entry["number"] ?: entry["phone"])?.toString()
+                else -> entry?.toString()
             }
-        }.distinct()
-    }
-
-    suspend fun saveWhitelistedPhoneEntries(entries: List<String>) {
-        db.collection("settings").document("whitelisted_phones").set(
-            mapOf("numbers" to entries.distinct(), "updatedAt" to ChunkCodec.getNowUtcIso()),
-            SetOptions.merge()
-        ).await()
+            ChunkCodec.standardizePhone(str).takeIf { it.isNotBlank() }
+        }.toSet()
     }
 
     suspend fun fetchAllUsers(): List<UserProfile> {
@@ -399,17 +373,11 @@ class AdminRepository {
                 senderBank = (m["bank"] ?: m["senderBank"])?.toString(),
                 paymentMethodId = m["paymentMethodId"]?.toString(),
                 paymentMethodName = m["paymentMethodName"]?.toString(),
-                matchedEmailId = m["matchedEmailId"]?.toString(),
-                matchedEmailSubject = m["matchedEmailSubject"]?.toString(),
-                matchedEmailDate = m["matchedEmailDate"]?.toString(),
-                matchedEmailSnippet = m["matchedEmailSnippet"]?.toString(),
                 verifiedBy = (m["vb"] ?: m["verifiedBy"])?.toString(),
                 verifiedAt = m["verifiedAt"]?.toString(),
-                aiVerificationAttempted = m["aiVerificationAttempted"] == true,
                 aiVerificationReason = m["aiVerificationReason"]?.toString(),
                 aiConfidence = (m["aic"] ?: m["aiConfidence"])?.toString(),
-                allowAutoApproval = m["allowAutoApproval"] != false,
-                isManual = m["isManual"] == true
+                allowAutoApproval = m["allowAutoApproval"] != false
             )
         } ?: emptyList()
 
@@ -460,25 +428,6 @@ class AdminRepository {
             }
         } ?: emptyList()
 
-        val npMap = data["notificationPreferences"] as? Map<*, *>
-        val npFcm = npMap?.get("fcm") as? Map<*, *>
-        val npEmail = npMap?.get("email") as? Map<*, *>
-        val notifPrefs = NotificationPreferences(
-            fcm = FcmChannelPrefs(
-                enabled = npFcm?.get("enabled") != false && data["isFcmDisabled"] != true,
-                newContent = npFcm?.get("newContent") != false,
-                membership = npFcm?.get("membership") != false,
-                orders = npFcm?.get("orders") != false
-            ),
-            email = EmailChannelPrefs(
-                enabled = npEmail?.get("enabled") != false && data["emailNotificationsDisabled"] != true && data["emailNotificationsEnabled"] != false,
-                loginAlerts = npEmail?.get("loginAlerts") != false,
-                newContent = npEmail?.get("newContent") != false,
-                membership = npEmail?.get("membership") != false,
-                orders = npEmail?.get("orders") != false
-            )
-        )
-
         val isGoogle = email.isNotBlank() && !email.endsWith("@moviznow.com")
         val rawUser = UserProfile(
             uid = data["uid"]?.toString()?.ifBlank { uid } ?: uid,
@@ -489,11 +438,7 @@ class AdminRepository {
             status = data["status"]?.toString() ?: "pending",
             phone = rawPhone,
             city = data["city"]?.toString(),
-            dob = data["dob"]?.toString(),
-            gender = data["gender"]?.toString(),
             expiryDate = data["expiryDate"]?.toString(),
-            previousStatus = data["previousStatus"]?.toString(),
-            preferredLanguage = data["preferredLanguage"]?.toString(),
             assignedContent = (data["assignedContent"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             watchLater = (data["watchLater"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             favorites = (data["favorites"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
@@ -506,13 +451,7 @@ class AdminRepository {
             fcmToken = data["fcmToken"]?.toString(),
             notification = data["notification"]?.toString(),
             emailNotificationsEnabled = data["emailNotificationsEnabled"] != false && data["emailNotificationsDisabled"] != true,
-            emailNotificationsDisabled = data["emailNotificationsDisabled"] == true,
-            isEmailUnsubscribed = data["isEmailUnsubscribed"] == true || data["unsubscribed"] == true,
             isFcmDisabled = data["isFcmDisabled"] == true,
-            expiryNoticeSent = data["expiryNoticeSent"] == true,
-            expiryNoticeSentDate = data["expiryNoticeSentDate"]?.toString(),
-            lastExpiryNoticeFor = data["lastExpiryNoticeFor"]?.toString(),
-            lastExpiryNoticeSentAt = data["lastExpiryNoticeSentAt"]?.toString(),
             web = data["web"] == true,
             android = data["android"] == true,
             conshare = data["conshare"] == true,
@@ -526,13 +465,7 @@ class AdminRepository {
             isWhitelisted = stdPhone.isNotBlank() && whitelistedPhones.contains(stdPhone),
             hasPassword = data["hasPassword"] == true,
             requirePasswordReset = data["requirePasswordReset"] == true,
-            isGoogleUser = isGoogle,
-            trialActivated = data["trialActivated"] == true,
-            referralCode = data["referralCode"]?.toString(),
-            referredBy = data["referredBy"]?.toString(),
-            permissions = (data["permissions"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
-            notificationPreferences = notifPrefs,
-            rawFields = data
+            isGoogleUser = isGoogle
         )
         return ChunkCodec.normalizeUser(rawUser)
     }
@@ -552,11 +485,9 @@ class AdminRepository {
         city: String?,
         role: String,
         status: String,
-        expiryDate: String?,
-        conshare: Boolean = false
+        expiryDate: String?
     ): UserProfile {
-        val nowPkt = ChunkCodec.getNowPktIso()
-        val nowUtc = ChunkCodec.getNowUtcIso()
+        val nowIso = ChunkCodec.getNowUtcIso()
         val stdPhone = ChunkCodec.standardizePhone(phone)
         val cleanEmail = email.trim().ifBlank {
             val digits = stdPhone.filter { it.isDigit() }
@@ -569,17 +500,17 @@ class AdminRepository {
             put("displayName", displayName.trim().ifBlank { cleanEmail.substringBefore("@") })
             put("role", role)
             put("status", status)
-            put("createdAt", nowUtc)
-            put("updatedAt", nowUtc)
-            put("lastActive", nowUtc)
-            put("conshare", conshare)
+            put("createdAt", nowIso)
+            put("updatedAt", nowIso)
+            put("lastActive", nowIso)
+            put("conshare", false)
             if (stdPhone.isNotBlank()) put("phone", stdPhone)
             if (!city.isNullOrBlank()) put("city", city.trim())
             if (!expiryDate.isNullOrBlank()) put("expiryDate", expiryDate.trim())
         }
         db.collection("users").document(newUid).set(payload).await()
         db.collection("chunk_meta").document("versions").set(
-            mapOf("users" to mapOf(newUid to nowPkt), "users_version" to System.currentTimeMillis()),
+            mapOf("users" to mapOf(newUid to nowIso), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
         if (stdPhone.isNotBlank()) {
@@ -595,135 +526,17 @@ class AdminRepository {
                 phone = stdPhone.ifBlank { null },
                 city = city?.trim()?.ifBlank { null },
                 expiryDate = expiryDate?.trim()?.ifBlank { null },
-                createdAt = nowUtc,
-                updatedAt = nowUtc,
-                lastActive = nowUtc,
-                conshare = conshare,
-                isWhitelisted = stdPhone.isNotBlank(),
-                rawFields = payload
+                createdAt = nowIso,
+                updatedAt = nowIso,
+                lastActive = nowIso,
+                isWhitelisted = stdPhone.isNotBlank()
             )
-        )
-    }
-
-    suspend fun saveUserRawFields(uid: String, updates: Map<String, Any?>, deletions: Set<String> = emptySet()) {
-        val nowPkt = ChunkCodec.getNowPktIso()
-        val nowUtc = ChunkCodec.getNowUtcIso()
-        val docRef = db.collection("users").document(uid)
-        val writeMap = updates.toMutableMap()
-        writeMap["updatedAt"] = nowUtc
-        deletions.forEach { k -> writeMap[k] = FieldValue.delete() }
-        docRef.set(writeMap, SetOptions.merge()).await()
-        db.collection("chunk_meta").document("versions").set(
-            mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
-            SetOptions.merge()
-        ).await()
-    }
-
-    suspend fun claimPendingUser(
-        pendingUid: String,
-        email: String,
-        displayName: String,
-        phone: String?,
-        city: String?,
-        role: String,
-        status: String,
-        expiryDate: String?,
-        conshare: Boolean
-    ): UserProfile {
-        val nowPkt = ChunkCodec.getNowPktIso()
-        val nowUtc = ChunkCodec.getNowUtcIso()
-        val stdPhone = ChunkCodec.standardizePhone(phone)
-        val updates = buildMap<String, Any?> {
-            if (email.isNotBlank()) put("email", email.trim())
-            if (displayName.isNotBlank()) put("displayName", displayName.trim())
-            if (stdPhone.isNotBlank()) put("phone", stdPhone)
-            if (!city.isNullOrBlank()) put("city", city.trim())
-            put("role", role)
-            put("status", status)
-            put("expiryDate", expiryDate?.takeIf { it.isNotBlank() })
-            put("conshare", conshare)
-            put("updatedAt", nowUtc)
-        }
-        db.collection("users").document(pendingUid).set(updates, SetOptions.merge()).await()
-        db.collection("chunk_meta").document("versions").set(
-            mapOf("users" to mapOf(pendingUid to nowPkt), "users_version" to System.currentTimeMillis()),
-            SetOptions.merge()
-        ).await()
-        if (stdPhone.isNotBlank()) {
-            toggleWhitelistPhone(stdPhone, pendingUid, true)
-        }
-        val snap = db.collection("users").document(pendingUid).get().await()
-        val wl = fetchWhitelistedPhones()
-        return parseUserMap(pendingUid, snap.data ?: emptyMap(), wl)
-    }
-
-    suspend fun updateUserNotificationPreferences(uid: String, prefs: NotificationPreferences) {
-        val nowPkt = ChunkCodec.getNowPktIso()
-        val nowUtc = ChunkCodec.getNowUtcIso()
-        val payload = mapOf(
-            "notificationPreferences" to mapOf(
-                "fcm" to mapOf(
-                    "enabled" to prefs.fcm.enabled,
-                    "newContent" to prefs.fcm.newContent,
-                    "membership" to prefs.fcm.membership,
-                    "orders" to prefs.fcm.orders
-                ),
-                "email" to mapOf(
-                    "enabled" to prefs.email.enabled,
-                    "loginAlerts" to prefs.email.loginAlerts,
-                    "newContent" to prefs.email.newContent,
-                    "membership" to prefs.email.membership,
-                    "orders" to prefs.email.orders
-                )
-            ),
-            "isFcmDisabled" to !prefs.fcm.enabled,
-            "emailNotificationsEnabled" to prefs.email.enabled,
-            "emailNotificationsDisabled" to !prefs.email.enabled,
-            "updatedAt" to nowUtc
-        )
-        db.collection("users").document(uid).set(payload, SetOptions.merge()).await()
-        db.collection("chunk_meta").document("versions").set(
-            mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
-            SetOptions.merge()
-        ).await()
-    }
-
-    suspend fun fetchUserReviews(uid: String): List<UserReview> {
-        return try {
-            val snap = db.collection("reviews").whereEqualTo("userId", uid).get().await()
-            snap.documents.map { d ->
-                UserReview(
-                    id = d.id,
-                    userId = d.getString("userId").orEmpty(),
-                    userName = d.getString("userName").orEmpty(),
-                    rating = (d.get("rating") as? Number)?.toDouble() ?: 5.0,
-                    comment = d.getString("comment").orEmpty(),
-                    createdAt = d.getString("createdAt").orEmpty()
-                )
-            }.sortedByDescending { it.createdAt }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    suspend fun checkFcmRegistryToken(uid: String): FcmRegistryInfo {
-        val snap = db.collection("fcm_tokens").document(uid).get().await()
-        if (!snap.exists()) return FcmRegistryInfo(tokenFound = false)
-        val data = snap.data ?: emptyMap()
-        val token = (data["token"] ?: data["fcmToken"])?.toString().orEmpty()
-        val preview = if (token.length > 24) "${token.take(12)}...${token.takeLast(8)}" else token
-        return FcmRegistryInfo(
-            tokenFound = token.isNotBlank(),
-            tokenPreview = preview.ifBlank { null },
-            updatedAt = data["updatedAt"]?.toString(),
-            deviceInfo = data["deviceInfo"]?.toString()
         )
     }
 
     suspend fun commitPendingUserUpdates(pending: Map<String, Map<String, Any?>>) {
         if (pending.isEmpty()) return
-        val nowPkt = ChunkCodec.getNowPktIso()
-        val nowUtc = ChunkCodec.getNowUtcIso()
+        val nowIso = ChunkCodec.getNowUtcIso()
         val metaUsersUpdate = mutableMapOf<String, Any>()
         var batch = db.batch()
         var opCount = 0
@@ -742,15 +555,15 @@ class AdminRepository {
             }
             val writeMap = rawFields.toMutableMap()
             writeMap["uid"] = uid
-            writeMap["updatedAt"] = nowUtc
-            writeMap["lastActive"] = writeMap["lastActive"] ?: nowUtc
+            writeMap["updatedAt"] = nowIso
+            writeMap["lastActive"] = writeMap["lastActive"] ?: nowIso
             for ((k, v) in rawFields) {
                 if (v == "__DELETE_FIELD__") {
                     writeMap[k] = FieldValue.delete()
                 }
             }
             batch.set(db.collection("users").document(uid), writeMap, SetOptions.merge())
-            metaUsersUpdate[uid] = nowPkt
+            metaUsersUpdate[uid] = nowIso
             opCount++
         }
 
@@ -809,111 +622,6 @@ class AdminRepository {
             SetOptions.merge()
         ).await()
     }
-
-    // ==================== CHUNK_META/VERSIONS INSPECTOR & CLEANUP ====================
-
-    suspend fun fetchChunkMetaRaw(): Map<String, Any?> {
-        val snap = db.collection("chunk_meta").document("versions").get().await()
-        return snap.data ?: emptyMap()
-    }
-
-    suspend fun deleteChunkMetaKey(key: String) {
-        db.collection("chunk_meta").document("versions").update(key, FieldValue.delete()).await()
-    }
-
-    suspend fun saveChunkMetaRawMap(map: Map<String, Any?>) {
-        db.collection("chunk_meta").document("versions").set(map).await()
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    suspend fun mergeLegacyUserDotFields(): String {
-        val ref = db.collection("chunk_meta").document("versions")
-        val snap = ref.get().await()
-        val data = snap.data ?: emptyMap()
-        val existingUsers = ((data["users"] as? Map<String, Any?>) ?: emptyMap()).toMutableMap()
-        val updates = mutableMapOf<String, Any>()
-        var mergedCount = 0
-        for ((k, v) in data) {
-            if (k.startsWith("users.")) {
-                val uid = k.removePrefix("users.")
-                if (v != null && uid.isNotBlank()) existingUsers[uid] = v
-                updates[k] = FieldValue.delete()
-                mergedCount++
-            }
-        }
-        if (mergedCount > 0) {
-            updates["users"] = existingUsers
-            ref.set(updates, SetOptions.merge()).await()
-        }
-        return if (mergedCount > 0) "Merged $mergedCount legacy users.<uid> key(s)." else "No legacy dot keys found."
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    suspend fun cleanChunkMetaDoc(): String {
-        val ref = db.collection("chunk_meta").document("versions")
-        val snap = ref.get().await()
-        val data = (snap.data ?: emptyMap()).toMutableMap()
-        val existingUsers = ((data["users"] as? Map<String, Any?>) ?: emptyMap()).toMutableMap()
-        val deleteUpdates = mutableMapOf<String, Any>()
-        var cleanedCount = 0
-
-        for ((k, v) in data) {
-            when {
-                k.startsWith("users.") -> {
-                    val uid = k.removePrefix("users.")
-                    if (v != null && uid.isNotBlank()) existingUsers[uid] = v
-                    deleteUpdates[k] = FieldValue.delete()
-                    cleanedCount++
-                }
-                k.startsWith("content_chunk_") || k == "content_chunks" -> {
-                    deleteUpdates[k] = FieldValue.delete()
-                    cleanedCount++
-                }
-            }
-        }
-        if (existingUsers.isNotEmpty()) {
-            deleteUpdates["users"] = existingUsers
-        }
-        if (deleteUpdates.isNotEmpty()) {
-            ref.set(deleteUpdates, SetOptions.merge()).await()
-        }
-        return "Cleaned $cleanedCount legacy key(s) in chunk_meta/versions."
-    }
-
-    // ==================== GOOGLE CONTACTS TOKEN STORAGE ====================
-
-    suspend fun fetchGoogleContactsAuth(): Map<String, Any?> {
-        val snap = db.collection("settings").document("google_contacts").get().await()
-        return snap.data ?: emptyMap()
-    }
-
-    suspend fun saveGoogleContactsAuth(accessToken: String, expiry: Long, email: String) {
-        db.collection("settings").document("google_contacts").set(
-            mapOf(
-                "accessToken" to accessToken,
-                "expiry" to expiry,
-                "email" to email,
-                "isAuthorized" to true,
-                "updatedAt" to ChunkCodec.getNowUtcIso()
-            ),
-            SetOptions.merge()
-        ).await()
-    }
-
-    suspend fun clearGoogleContactsAuth() {
-        db.collection("settings").document("google_contacts").set(
-            mapOf(
-                "accessToken" to "",
-                "expiry" to 0L,
-                "email" to "",
-                "isAuthorized" to false,
-                "updatedAt" to ChunkCodec.getNowUtcIso()
-            ),
-            SetOptions.merge()
-        ).await()
-    }
-
-    // ==================== ORDERS MANAGEMENT ====================
 
     @Suppress("UNCHECKED_CAST")
     suspend fun updateOrderStatusOnUser(
@@ -981,33 +689,11 @@ class AdminRepository {
                 }
                 updates["assignedContent"] = existingAssigned.toList()
             }
-
-            // Create corresponding Income entry (matching Web OrdersManagement.tsx)
-            val amt = ((targetOrder!!["amt"] ?: targetOrder!!["amount"]) as? Number)?.toDouble() ?: 0.0
-            if (amt > 0.0) {
-                runCatching {
-                    val existingIncome = fetchIncomeRecords()
-                    val recId = "inc_ord_$orderId"
-                    if (existingIncome.none { it.id == recId }) {
-                        val uName = data["displayName"]?.toString()?.ifBlank { data["email"]?.toString() } ?: "User"
-                        val planDesc = (targetOrder!!["plan"] ?: targetOrder!!["planName"])?.toString() ?: orderType
-                        val newRec = IncomeRecord(
-                            id = recId,
-                            userId = userId,
-                            userName = uName,
-                            amount = amt,
-                            description = "Order #$orderId ($planDesc)",
-                            date = ChunkCodec.getNowUtcIso()
-                        )
-                        saveIncomeRecords(listOf(newRec) + existingIncome)
-                    }
-                }
-            }
         }
 
         userRef.set(updates, SetOptions.merge()).await()
         db.collection("chunk_meta").document("versions").set(
-            mapOf("users" to mapOf(userId to ChunkCodec.getNowPktIso()), "users_version" to System.currentTimeMillis()),
+            mapOf("users" to mapOf(userId to ChunkCodec.getNowUtcIso()), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
 
@@ -1074,8 +760,6 @@ class AdminRepository {
         ).await()
     }
 
-    // ==================== CONTENT CHUNKS (CANONICAL movie_chunk_X / series_chunk_X) ====================
-
     @Suppress("UNCHECKED_CAST")
     suspend fun fetchAllContent(): List<ContentItem> {
         val snap = db.collection("content_chunks").get().await()
@@ -1098,101 +782,51 @@ class AdminRepository {
         val finalId = item.id.ifBlank {
             "${if (item.type == "series") "ser" else "mov"}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
         }
-        val prefix = if (item.type == "series") "series_chunk_" else "movie_chunk_"
-        val maxCap = if (item.type == "series") ChunkCodec.CONTENT_CHUNK_SERIES_SIZE else ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE
-
-        val chunksSnap = db.collection("content_chunks").get().await()
-        var targetDocId: String? = null
-        var currentCount = 0
-
-        // Check if item already exists in a chunk document (including any legacy doc IDs)
-        val explicitCandidate = item.chunkId?.removePrefix("content_chunk_")
-        if (!explicitCandidate.isNullOrBlank()) {
-            val exact = chunksSnap.documents.firstOrNull {
-                it.id == explicitCandidate || it.id == "content_chunk_$explicitCandidate"
-            }
-            if (exact != null) {
-                targetDocId = exact.id
-                currentCount = (exact.get("items") as? Map<*, *>)?.size ?: 0
-            }
-        }
-        if (targetDocId == null) {
-            val foundDoc = chunksSnap.documents.firstOrNull { d ->
-                (d.get("items") as? Map<*, *>)?.containsKey(finalId) == true
-            }
-            if (foundDoc != null) {
-                targetDocId = foundDoc.id
-                currentCount = (foundDoc.get("items") as? Map<*, *>)?.size ?: 0
-            }
-        }
-        if (targetDocId == null) {
-            val matching = chunksSnap.documents
-                .filter { it.id.startsWith(prefix) }
-                .sortedBy { it.id.removePrefix(prefix).toIntOrNull() ?: 9999 }
-            val available = matching.lastOrNull { d ->
-                ((d.get("items") as? Map<*, *>)?.size ?: 0) < maxCap
-            }
-            if (available != null) {
-                targetDocId = available.id
-                currentCount = ((available.get("items") as? Map<*, *>)?.size ?: 0) + 1
-            } else {
-                val nextIdx = (matching.maxOfOrNull { it.id.removePrefix(prefix).toIntOrNull() ?: -1 } ?: -1) + 1
-                targetDocId = "$prefix$nextIdx"
-                currentCount = 1
-            }
+        val targetChunk = if (!item.chunkId.isNullOrBlank()) {
+            if (item.chunkId.startsWith("content_chunk_")) item.chunkId else "content_chunk_${item.chunkId}"
+        } else {
+            val chunks = db.collection("content_chunks").get().await()
+            val prefix = if (item.type == "series") "content_chunk_series_" else "content_chunk_movie_"
+            val matching = chunks.documents.filter { it.id.startsWith(prefix) }.sortedBy { it.id }
+            matching.lastOrNull { doc ->
+                val count = (doc.get("items") as? Map<*, *>)?.size ?: 0
+                val max = if (item.type == "series") 200 else 500
+                count < max
+            }?.id ?: "${prefix}${matching.size}"
         }
 
-        val resolvedDocId = targetDocId!!
         val updatedItem = item.copy(
             id = finalId,
-            chunkId = resolvedDocId.removePrefix("content_chunk_"),
+            chunkId = targetChunk.removePrefix("content_chunk_"),
             createdAt = item.createdAt.ifBlank { ChunkCodec.getNowUtcIso() },
             updatedAt = ChunkCodec.getNowUtcIso()
         )
         val minified = ChunkCodec.minifyContent(updatedItem)
 
-        db.collection("content_chunks").document(resolvedDocId).set(
+        db.collection("content_chunks").document(targetChunk).set(
             mapOf("items" to mapOf(finalId to minified)),
             SetOptions.merge()
         ).await()
 
         db.collection("chunk_meta").document("versions").set(
-            mapOf(
-                resolvedDocId to mapOf("updatedAt" to ChunkCodec.getNowPktIso(), "count" to currentCount)
-            ),
+            mapOf("content_chunks" to mapOf(targetChunk to System.currentTimeMillis()), "content_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
 
         return updatedItem
     }
 
-    suspend fun saveContentItemsBatch(items: List<ContentItem>): List<ContentItem> {
-        if (items.isEmpty()) return emptyList()
-        val saved = mutableListOf<ContentItem>()
-        for (item in items) {
-            saved.add(saveContentItem(item))
-        }
-        return saved
-    }
-
     suspend fun deleteContentItem(item: ContentItem) {
-        val snap = db.collection("content_chunks").get().await()
-        val matchingDoc = snap.documents.firstOrNull { d ->
-            val map = d.get("items") as? Map<*, *>
-            map?.containsKey(item.id) == true
-        } ?: item.chunkId?.let { cid ->
-            snap.documents.firstOrNull { it.id == cid || it.id == "content_chunk_$cid" }
-        } ?: return
+        val chunkDocId = if (!item.chunkId.isNullOrBlank()) {
+            if (item.chunkId.startsWith("content_chunk_")) item.chunkId else "content_chunk_${item.chunkId}"
+        } else return
 
-        val currentCount = ((matchingDoc.get("items") as? Map<*, *>)?.size ?: 1).coerceAtLeast(1) - 1
-        db.collection("content_chunks").document(matchingDoc.id)
+        db.collection("content_chunks").document(chunkDocId)
             .update("items.${item.id}", FieldValue.delete())
             .await()
 
         db.collection("chunk_meta").document("versions").set(
-            mapOf(
-                matchingDoc.id to mapOf("updatedAt" to ChunkCodec.getNowPktIso(), "count" to currentCount)
-            ),
+            mapOf("content_chunks" to mapOf(chunkDocId to System.currentTimeMillis()), "content_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
     }
@@ -1245,8 +879,6 @@ class AdminRepository {
         }
         return saveContentItem(updatedContent)
     }
-
-    // ==================== TAXONOMY & COLLECTIONS ====================
 
     suspend fun fetchGenres(): List<Genre> {
         val snap = db.collection("genres").get().await()
@@ -1394,8 +1026,6 @@ class AdminRepository {
         ).await()
     }
 
-    // ==================== INCOME, NOTIFICATIONS & SETTINGS ====================
-
     @Suppress("UNCHECKED_CAST")
     suspend fun fetchIncomeRecords(): List<IncomeRecord> {
         val snap = db.collection("income").document("data").get().await()
@@ -1492,34 +1122,6 @@ class AdminRepository {
         db.collection("notification_templates").document(id).delete().await()
     }
 
-    suspend fun fetchDomainSettings(): DomainSettings {
-        val snap = db.collection("settings").document("scraper_domains").get().await()
-        val data = snap.data ?: return DomainSettings()
-        return DomainSettings(
-            hubcloud = data["hubcloud"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN,
-            moviesdrive = data["moviesdrive"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_MOVIESDRIVE_DOMAIN,
-            skymovies = data["skymovies"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_SKYMOVIES_DOMAIN,
-            filmygo = data["filmygo"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYGO_DOMAIN,
-            hdhub4u = data["hdhub4u"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HDHUB4U_DOMAIN,
-            filmyfly = data["filmyfly"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYFLY_DOMAIN
-        )
-    }
-
-    suspend fun saveDomainSettings(domains: DomainSettings) {
-        db.collection("settings").document("scraper_domains").set(
-            mapOf(
-                "hubcloud" to domains.hubcloud.trim().trimEnd('/'),
-                "moviesdrive" to domains.moviesdrive.trim().trimEnd('/'),
-                "skymovies" to domains.skymovies.trim().trimEnd('/'),
-                "filmygo" to domains.filmygo.trim().trimEnd('/'),
-                "hdhub4u" to domains.hdhub4u.trim().trimEnd('/'),
-                "filmyfly" to domains.filmyfly.trim().trimEnd('/'),
-                "updatedAt" to ChunkCodec.getNowUtcIso()
-            ),
-            SetOptions.merge()
-        ).await()
-    }
-
     @Suppress("UNCHECKED_CAST")
     suspend fun fetchAppSettings(): Pair<AppSettings, Map<String, Any?>> {
         val snap = db.collection("settings").document("app_settings").get().await()
@@ -1532,44 +1134,9 @@ class AdminRepository {
                 accountNumber = m["accountNumber"]?.toString().orEmpty(),
                 accountTitle = m["accountTitle"]?.toString().orEmpty(),
                 color = m["color"]?.toString() ?: "#10B981",
-                labelColor = m["labelColor"]?.toString(),
-                textColor = m["textColor"]?.toString(),
-                iconUrl = m["iconUrl"]?.toString(),
                 allowAutoApproval = m["allowAutoApproval"] != false
             )
         } ?: emptyList()
-
-        val emailMap = data["emailSettings"] as? Map<*, *>
-        val emailSettings = if (emailMap != null) {
-            EmailSettings(
-                resendApiKey = emailMap["resendApiKey"]?.toString().orEmpty(),
-                emailProvider = emailMap["emailProvider"]?.toString() ?: "auto",
-                smtpHost = emailMap["smtpHost"]?.toString().orEmpty(),
-                smtpPort = (emailMap["smtpPort"] as? Number)?.toInt() ?: 465,
-                smtpUser = emailMap["smtpUser"]?.toString().orEmpty(),
-                smtpPass = emailMap["smtpPass"]?.toString().orEmpty(),
-                smtpSecure = emailMap["smtpSecure"] != false,
-                senderName = emailMap["senderName"]?.toString() ?: "MovizNow",
-                senderEmail = emailMap["senderEmail"]?.toString().orEmpty(),
-                enableWelcomeEmail = emailMap["enableWelcomeEmail"] != false,
-                enableNewContentEmail = emailMap["enableNewContentEmail"] != false
-            )
-        } else EmailSettings()
-
-        val saMap = data["serviceAccounts"] as? Map<*, *>
-        val saTargets = (saMap?.get("targets") as? List<*>)?.mapNotNull { t ->
-            val tm = t as? Map<*, *> ?: return@mapNotNull null
-            ServiceAccountTarget(
-                id = tm["id"]?.toString().orEmpty(),
-                title = tm["title"]?.toString().orEmpty(),
-                key = tm["key"]?.toString().orEmpty(),
-                databaseId = tm["databaseId"]?.toString() ?: "moviznow-app"
-            )
-        } ?: emptyList()
-
-        val defaultOrder = AppSettings().adminTabsOrder
-        val loadedOrder = (data["adminTabsOrder"] as? List<*>)?.mapNotNull { it?.toString() }?.takeIf { it.isNotEmpty() }
-            ?: defaultOrder
 
         val settings = AppSettings(
             headerText = data["headerText"]?.toString() ?: "MovizNow",
@@ -1582,73 +1149,32 @@ class AdminRepository {
             defaultAppImage = data["defaultAppImage"]?.toString().orEmpty(),
             paymentDetails = data["paymentDetails"]?.toString().orEmpty(),
             itemsPerPage = (data["itemsPerPage"] as? Number)?.toInt() ?: 20,
-            recentViewLimit = (data["recentViewLimit"] as? Number)?.toInt() ?: 20,
-            recommendedLimit = (data["recommendedLimit"] as? Number)?.toInt() ?: 12,
             isTrialEnabled = data["isTrialEnabled"] != false,
             isPhoneLoginEnabled = data["isPhoneLoginEnabled"] != false,
             isAdminContactEnabled = data["isAdminContactEnabled"] != false,
             isPaymentEnabled = data["isPaymentEnabled"] != false,
             isMaintenanceModeEnabled = data["isMaintenanceModeEnabled"] == true,
             maintenanceMessage = data["maintenanceMessage"]?.toString() ?: "App is currently under maintenance. Please try again later.",
-            maintenanceEndTime = data["maintenanceEndTime"]?.toString(),
             whatsappChannelLink = data["whatsappChannelLink"]?.toString().orEmpty(),
             whatsappClipsLink = data["whatsappClipsLink"]?.toString().orEmpty(),
-            scrollingText = data["scrollingText"]?.toString().orEmpty(),
-            apkDownloadUrl = data["apkDownloadUrl"]?.toString().orEmpty(),
-            apkVersion = data["apkVersion"]?.toString().orEmpty(),
             bankAccounts = banks,
-            hiddenAdminTabs = (data["hiddenAdminTabs"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
-            adminTabsOrder = loadedOrder,
-            emailSettings = emailSettings,
-            serviceAccounts = ServiceAccountsConfig(
-                sourceKey = saMap?.get("sourceKey")?.toString().orEmpty(),
-                targets = saTargets
-            ),
-            githubToken = data["githubToken"]?.toString().orEmpty(),
-            githubRepo = data["githubRepo"]?.toString().orEmpty()
+            hiddenAdminTabs = (data["hiddenAdminTabs"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
         )
         return settings to data
     }
 
     suspend fun saveAppSettings(settings: AppSettings) {
         val serializedBanks = settings.bankAccounts.map { b ->
-            buildMap<String, Any> {
-                put("id", b.id.ifBlank { "bank_${System.currentTimeMillis()}" })
-                put("name", b.name.trim())
-                put("accountNumber", b.accountNumber.trim())
-                put("accountTitle", b.accountTitle.trim())
-                put("color", b.color)
-                b.labelColor?.takeIf { it.isNotBlank() }?.let { put("labelColor", it) }
-                b.textColor?.takeIf { it.isNotBlank() }?.let { put("textColor", it) }
-                b.iconUrl?.takeIf { it.isNotBlank() }?.let { put("iconUrl", it) }
-                put("allowAutoApproval", b.allowAutoApproval)
-            }
+            mapOf(
+                "id" to b.id.ifBlank { "bank_${System.currentTimeMillis()}" },
+                "name" to b.name.trim(),
+                "accountNumber" to b.accountNumber.trim(),
+                "accountTitle" to b.accountTitle.trim(),
+                "color" to b.color,
+                "allowAutoApproval" to b.allowAutoApproval
+            )
         }
-        val emailMap = mapOf(
-            "resendApiKey" to settings.emailSettings.resendApiKey.trim(),
-            "emailProvider" to settings.emailSettings.emailProvider,
-            "smtpHost" to settings.emailSettings.smtpHost.trim(),
-            "smtpPort" to settings.emailSettings.smtpPort,
-            "smtpUser" to settings.emailSettings.smtpUser.trim(),
-            "smtpPass" to settings.emailSettings.smtpPass,
-            "smtpSecure" to settings.emailSettings.smtpSecure,
-            "senderName" to settings.emailSettings.senderName.trim(),
-            "senderEmail" to settings.emailSettings.senderEmail.trim(),
-            "enableWelcomeEmail" to settings.emailSettings.enableWelcomeEmail,
-            "enableNewContentEmail" to settings.emailSettings.enableNewContentEmail
-        )
-        val saMap = mapOf(
-            "sourceKey" to settings.serviceAccounts.sourceKey,
-            "targets" to settings.serviceAccounts.targets.map { t ->
-                mapOf(
-                    "id" to t.id.ifBlank { "tgt_${System.currentTimeMillis()}" },
-                    "title" to t.title,
-                    "key" to t.key,
-                    "databaseId" to t.databaseId.ifBlank { "moviznow-app" }
-                )
-            }
-        )
-        val updates = mutableMapOf<String, Any>(
+        val updates = mapOf(
             "headerText" to settings.headerText,
             "membershipFee" to settings.membershipFee,
             "movieFee" to settings.movieFee,
@@ -1659,8 +1185,6 @@ class AdminRepository {
             "defaultAppImage" to settings.defaultAppImage,
             "paymentDetails" to settings.paymentDetails,
             "itemsPerPage" to settings.itemsPerPage,
-            "recentViewLimit" to settings.recentViewLimit,
-            "recommendedLimit" to settings.recommendedLimit,
             "isTrialEnabled" to settings.isTrialEnabled,
             "isPhoneLoginEnabled" to settings.isPhoneLoginEnabled,
             "isAdminContactEnabled" to settings.isAdminContactEnabled,
@@ -1669,21 +1193,9 @@ class AdminRepository {
             "maintenanceMessage" to settings.maintenanceMessage,
             "whatsappChannelLink" to settings.whatsappChannelLink,
             "whatsappClipsLink" to settings.whatsappClipsLink,
-            "scrollingText" to settings.scrollingText,
-            "apkDownloadUrl" to settings.apkDownloadUrl,
-            "apkVersion" to settings.apkVersion,
             "bankAccounts" to serializedBanks,
-            "hiddenAdminTabs" to settings.hiddenAdminTabs,
-            "adminTabsOrder" to settings.adminTabsOrder,
-            "emailSettings" to emailMap,
-            "serviceAccounts" to saMap,
-            "githubToken" to settings.githubToken,
-            "githubRepo" to settings.githubRepo,
             "updatedAt" to ChunkCodec.getNowUtcIso()
         )
-        if (!settings.maintenanceEndTime.isNullOrBlank()) {
-            updates["maintenanceEndTime"] = settings.maintenanceEndTime
-        }
         db.collection("settings").document("app_settings").set(updates, SetOptions.merge()).await()
     }
 }

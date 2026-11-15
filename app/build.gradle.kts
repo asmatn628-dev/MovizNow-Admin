@@ -16,8 +16,8 @@ android {
         applicationId = "com.moviznow.admin"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "5.4.3-admin"
+        versionCode = 2
+        versionName = "5.4.4-admin"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
