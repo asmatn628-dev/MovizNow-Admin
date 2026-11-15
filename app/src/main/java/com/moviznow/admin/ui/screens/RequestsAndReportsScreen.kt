@@ -694,8 +694,9 @@ fun RequestsAndReportsScreen(
                         )
                     }
                     Text("${content.type.uppercase()} • ${content.year} • ${content.status.uppercase()}", color = MovizColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    if (content.genres.isNotEmpty()) {
-                        Text("Genres: ${content.genres.joinToString(", ")}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                    val genreNames = content.genreIds.mapNotNull { gid -> state.genres.find { it.id == gid }?.name }
+                    if (genreNames.isNotEmpty()) {
+                        Text("Genres: ${genreNames.joinToString(", ")}", color = MovizColors.TextSecondary, fontSize = 11.sp)
                     }
                     Text(content.description, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
@@ -738,10 +739,16 @@ fun RequestsAndReportsScreen(
                             onClick = {
                                 if (newUrl.isNotBlank()) {
                                     onDetectLinkMeta(newUrl) { res ->
-                                        res.size?.takeIf { it.isNotBlank() }?.let { newSize = it }
-                                        res.unit?.takeIf { it.isNotBlank() }?.let { newUnit = it }
+                                        val sz = res.fileSizeText.orEmpty()
+                                        val num = sz.replace(Regex("[^0-9.]"), "")
+                                        val un = if (sz.contains("GB", true)) "GB" else "MB"
+                                        if (num.isNotBlank()) {
+                                            newSize = num
+                                            newUnit = un
+                                        }
                                         if (newName.isBlank()) {
-                                            res.qualityLabel?.takeIf { it.isNotBlank() }?.let { newName = it }
+                                            val q = res.qualityLabel?.takeIf { it.isNotBlank() } ?: ChunkCodec.getItemQualityCategory(res)
+                                            if (q.isNotBlank()) newName = q
                                         }
                                     }
                                 }

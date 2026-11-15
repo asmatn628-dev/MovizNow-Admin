@@ -1101,12 +1101,10 @@ fun UserEditModal(
 
                     ExpiryDateSettingField(
                         expiryInput = expiryDate,
-                        currentRole = role,
-                        currentStatus = status,
-                        onExpiryAndStatusChange = { nextExpiry, nextStatus ->
-                            expiryDate = nextExpiry
-                            status = nextStatus
-                        }
+                        onExpiryChange = { expiryDate = it },
+                        status = status,
+                        onStatusChange = { status = it },
+                        role = role
                     )
 
                     val mgrName = allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy.ifBlank { "None" }
@@ -1373,12 +1371,10 @@ fun CreateOrEditUserModal(
 
                     ExpiryDateSettingField(
                         expiryInput = expiryDate,
-                        currentRole = role,
-                        currentStatus = status,
-                        onExpiryAndStatusChange = { nextExpiry, nextStatus ->
-                            expiryDate = nextExpiry
-                            status = nextStatus
-                        }
+                        onExpiryChange = { expiryDate = it },
+                        status = status,
+                        onStatusChange = { status = it },
+                        role = role
                     )
 
                     if (!isCreate) {

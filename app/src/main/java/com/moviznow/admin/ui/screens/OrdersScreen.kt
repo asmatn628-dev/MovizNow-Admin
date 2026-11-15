@@ -888,12 +888,10 @@ fun OrdersScreen(
                     if (target.type == "membership") {
                         ExpiryDateSettingField(
                             expiryInput = expiryOverride,
-                            currentRole = user?.role ?: "vip",
-                            currentStatus = approvalStatus,
-                            onExpiryAndStatusChange = { nextExpiry, nextStatus ->
-                                expiryOverride = nextExpiry
-                                approvalStatus = nextStatus
-                            }
+                            onExpiryChange = { expiryOverride = it },
+                            status = approvalStatus,
+                            onStatusChange = { approvalStatus = it },
+                            role = user?.role ?: "vip"
                         )
                     }
                 }

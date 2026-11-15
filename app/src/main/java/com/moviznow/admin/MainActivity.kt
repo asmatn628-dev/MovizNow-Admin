@@ -131,7 +131,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
         ) {
             CircularProgressIndicator(color = MovizColors.Emerald)
         }
-        return
+        return@SelectionContainer
     }
 
     val admin = state.currentAdmin
@@ -155,7 +155,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
             onSendPasswordReset = vm::sendPasswordResetForWhatsApp,
             onResetWhatsAppFlow = vm::resetWhatsAppFlow
         )
-        return
+        return@SelectionContainer
     }
 
     val allowed = vm.allowedDestinations()
