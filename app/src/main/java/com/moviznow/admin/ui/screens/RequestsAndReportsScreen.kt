@@ -75,6 +75,7 @@ fun RequestsAndReportsScreen(
     var testUrl by remember { mutableStateOf("") }
 
     var fulfillingRequest by remember { mutableStateOf<MovieRequestRecord?>(null) }
+    var rejectingRequest by remember { mutableStateOf<MovieRequestRecord?>(null) }
     var fixingReport by remember { mutableStateOf<ReportedLinkRecord?>(null) }
 
     val filteredRequests = remember(state.movieRequests, reqStatusFilter) {
@@ -182,7 +183,7 @@ fun RequestsAndReportsScreen(
                                         Text(" Mark Added", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { onUpdateRequestStatus(req, "rejected", "Currently unavailable", null) },
+                                        onClick = { rejectingRequest = req },
                                         border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f)),
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.weight(1f)
@@ -340,6 +341,34 @@ fun RequestsAndReportsScreen(
                 ) { Text("Mark Added", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { fulfillingRequest = null }) { Text("Cancel") } }
+        )
+    }
+
+    rejectingRequest?.let { req ->
+        var reason by remember(req.id) { mutableStateOf("Currently unavailable in good quality") }
+        AlertDialog(
+            onDismissRequest = { rejectingRequest = null },
+            containerColor = MovizColors.BgSurface,
+            title = { Text("Reject Request • ${req.title}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Rejection Reason / Admin Note") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateRequestStatus(req, "rejected", reason.trim().ifBlank { null }, null)
+                        rejectingRequest = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
+                ) { Text("Confirm Reject") }
+            },
+            dismissButton = { TextButton(onClick = { rejectingRequest = null }) { Text("Cancel") } }
         )
     }
 

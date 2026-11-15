@@ -97,6 +97,7 @@ fun OrdersScreen(
                 o.userName.lowercase().contains(q) ||
                 o.userEmail.lowercase().contains(q) ||
                 o.trxId.orEmpty().lowercase().contains(q) ||
+                o.accountTitle.orEmpty().lowercase().contains(q) ||
                 o.id.lowercase().contains(q)
             matchStatus && matchQ
         }
@@ -162,7 +163,7 @@ fun OrdersScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search user, email, Trx ID...") },
+            placeholder = { Text("Search user, email, Trx ID, sender title...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
@@ -185,20 +186,25 @@ fun OrdersScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("pending" to "Pending", "approved" to "Approved", "declined" to "Declined", "all" to "All")
-                .forEach { (key, label) ->
-                    FilterChip(
-                        selected = statusFilter == key,
-                        onClick = { statusFilter = key },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
-                            selectedLabelColor = MovizColors.Emerald,
-                            containerColor = MovizColors.BgSurface,
-                            labelColor = MovizColors.TextSecondary
-                        )
+            listOf(
+                "pending" to "Pending",
+                "approved" to "Approved",
+                "declined" to "Declined",
+                "cancelled" to "Cancelled",
+                "all" to "All"
+            ).forEach { (key, label) ->
+                FilterChip(
+                    selected = statusFilter == key,
+                    onClick = { statusFilter = key },
+                    label = { Text(label, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                        selectedLabelColor = MovizColors.Emerald,
+                        containerColor = MovizColors.BgSurface,
+                        labelColor = MovizColors.TextSecondary
                     )
-                }
+                )
+            }
         }
 
         LazyColumn(
@@ -227,7 +233,7 @@ fun OrdersScreen(
                                     fontSize = 15.sp
                                 )
                                 Text(
-                                    text = order.userEmail,
+                                    text = "${order.userEmail.ifBlank { order.userId }} • #${order.id.takeLast(6)}",
                                     color = MovizColors.TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -261,13 +267,25 @@ fun OrdersScreen(
                             )
                         }
 
+                        if (order.items.isNotEmpty()) {
+                            val itemTitles = order.items.mapNotNull { id ->
+                                state.contentList.find { it.id == id }?.title ?: id
+                            }
+                            Text(
+                                text = "Items: ${itemTitles.joinToString(", ")}",
+                                color = MovizColors.Sky,
+                                fontSize = 11.sp
+                            )
+                        }
+
                         val metaParts = listOfNotNull(
                             order.paymentMethodName?.takeIf { it.isNotBlank() },
                             order.senderBank?.takeIf { it.isNotBlank() }?.let { "Bank: $it" },
                             order.trxId?.takeIf { it.isNotBlank() }?.let { "Trx: $it" },
                             order.accountTitle?.takeIf { it.isNotBlank() }?.let { "Sender: $it" },
                             order.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "****$it" },
-                            order.paymentDateTime?.takeIf { it.isNotBlank() }
+                            order.paymentDateTime?.takeIf { it.isNotBlank() },
+                            order.verifiedBy?.takeIf { it.isNotBlank() }?.let { "By: $it" }
                         )
                         if (metaParts.isNotEmpty()) {
                             Text(
@@ -401,8 +419,8 @@ fun OrdersScreen(
                     OutlinedTextField(value = accountTitle, onValueChange = { accountTitle = it }, label = { Text("Sender Title") }, singleLine = true)
                     OutlinedTextField(value = accLast4, onValueChange = { accLast4 = it }, label = { Text("Last 4 Digits") }, singleLine = true)
                     OutlinedTextField(value = payDt, onValueChange = { payDt = it }, label = { Text("Payment Date/Time") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("pending", "approved", "declined").forEach { s ->
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("pending", "approved", "declined", "cancelled").forEach { s ->
                             FilterChip(selected = st == s, onClick = { st = s }, label = { Text(s.uppercase(), fontSize = 10.sp) })
                         }
                     }

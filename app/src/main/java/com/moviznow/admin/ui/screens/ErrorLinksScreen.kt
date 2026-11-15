@@ -1,23 +1,32 @@
 package com.moviznow.admin.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -45,7 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.moviznow.admin.data.model.CatalogErrorLink
+import com.moviznow.admin.data.model.ContentItem
+import com.moviznow.admin.data.model.DomainSettings
+import com.moviznow.admin.ui.components.LinkCheckerModalDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -54,13 +68,35 @@ import com.moviznow.admin.ui.viewmodel.AdminUiState
 fun ErrorLinksScreen(
     state: AdminUiState,
     onStartScan: (Boolean) -> Unit,
+    onPauseScan: () -> Unit,
+    onResumeScan: () -> Unit,
     onStopScan: () -> Unit,
+    onRecheckFiltered: (List<CatalogErrorLink>) -> Unit,
     onFixLink: (CatalogErrorLink, String, String, String, String) -> Unit,
-    onDeleteLink: (CatalogErrorLink) -> Unit
+    onDeleteLink: (CatalogErrorLink) -> Unit,
+    onAddManualLink: (
+        contentId: String,
+        listType: String,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        name: String,
+        url: String,
+        size: String,
+        unit: String
+    ) -> Unit,
+    onInspectLinks: (String, ContentItem?) -> Unit,
+    onRunWaterfall: (String) -> Unit,
+    onStopLinkChecker: () -> Unit,
+    onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onOpenBatchReview: () -> Unit,
+    onSaveDomainSettings: (DomainSettings) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var categoryFilter by remember { mutableStateOf("All") }
     var editingError by remember { mutableStateOf<CatalogErrorLink?>(null) }
+    var showAddManualDialog by remember { mutableStateOf(false) }
+    var showLinkCheckerModal by remember { mutableStateOf(false) }
+    var checkerTargetContent by remember { mutableStateOf<ContentItem?>(null) }
 
     val categories = remember(state.catalogErrorLinks) {
         listOf("All") + state.catalogErrorLinks.map { it.category }.distinct().sorted()
@@ -98,38 +134,73 @@ fun ErrorLinksScreen(
                     val pct = if (state.linkScanTotal > 0) state.linkScanProgress.toFloat() / state.linkScanTotal.toFloat() else 0f
                     LinearProgressIndicator(
                         progress = { pct.coerceIn(0f, 1f) },
-                        color = MovizColors.Emerald,
+                        color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.Emerald,
                         trackColor = MovizColors.BgElevated,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Checked ${state.linkScanProgress} / ${state.linkScanTotal} • ${state.catalogErrorLinks.size} issue(s) found",
-                        color = MovizColors.TextMuted,
+                        text = "Checked ${state.linkScanProgress} / ${state.linkScanTotal} • ${state.catalogErrorLinks.size} issue(s)${if (state.isPausedLinkScan) " (PAUSED)" else ""}",
+                        color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.TextMuted,
                         fontSize = 11.sp
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (state.isScanningCatalogLinks) {
+                        if (state.isPausedLinkScan) {
+                            Button(
+                                onClick = onResumeScan,
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        } else {
+                            OutlinedButton(onClick = onPauseScan) {
+                                Icon(Icons.Default.Pause, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(16.dp))
+                                Text(" Pause", color = MovizColors.Amber, fontSize = 12.sp)
+                            }
+                        }
                         Button(
                             onClick = onStopScan,
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red),
-                            modifier = Modifier.weight(1f)
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(" Stop Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(" Stop", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     } else {
                         Button(
                             onClick = { onStartScan(false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                            modifier = Modifier.weight(1f)
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(" Start Deep Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(" Deep Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                         OutlinedButton(onClick = { onStartScan(true) }) {
-                            Text("Force Re-check", fontSize = 12.sp)
+                            Text("Force Scan", fontSize = 12.sp)
                         }
+                    }
+
+                    if (filtered.isNotEmpty() && !state.isScanningCatalogLinks) {
+                        OutlinedButton(onClick = { onRecheckFiltered(filtered) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
+                            Text(" Re-check (${filtered.size})", fontSize = 12.sp, color = MovizColors.Sky)
+                        }
+                    }
+
+                    OutlinedButton(onClick = {
+                        checkerTargetContent = null
+                        showLinkCheckerModal = true
+                    }) {
+                        Icon(Icons.Default.Link, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                        Text(" LinkChecker", fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(onClick = { showAddManualDialog = true }) {
+                        Icon(Icons.Default.AddLink, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
+                        Text(" Add Manual Link", fontSize = 12.sp)
                     }
                 }
             }
@@ -204,10 +275,18 @@ fun ErrorLinksScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = {
+                                checkerTargetContent = state.contentList.find { it.id == err.contentId }
+                                showLinkCheckerModal = true
+                            }) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
+                                Text(" Find Replacement", fontSize = 11.sp)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             OutlinedButton(onClick = { editingError = err }) {
                                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(" Fix Link", fontSize = 12.sp)
+                                Text(" Fix", fontSize = 11.sp)
                             }
                             IconButton(onClick = { onDeleteLink(err) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove Link", tint = MovizColors.Red)
@@ -253,5 +332,171 @@ fun ErrorLinksScreen(
                 TextButton(onClick = { editingError = null }) { Text("Cancel") }
             }
         )
+    }
+
+    if (showAddManualDialog) {
+        AddManualLinkDialog(
+            catalog = state.contentList,
+            onDismiss = { showAddManualDialog = false },
+            onAdd = { cid, listType, sNum, eNum, name, url, size, unit ->
+                onAddManualLink(cid, listType, sNum, eNum, name, url, size, unit)
+                showAddManualDialog = false
+            }
+        )
+    }
+
+    if (showLinkCheckerModal) {
+        LinkCheckerModalDialog(
+            state = state,
+            targetContent = checkerTargetContent,
+            initialQuery = checkerTargetContent?.title.orEmpty(),
+            onDismiss = { showLinkCheckerModal = false },
+            onInspectLinks = onInspectLinks,
+            onRunWaterfall = onRunWaterfall,
+            onStop = onStopLinkChecker,
+            onLoadCatalogPosts = onLoadCatalogPosts,
+            onAddLinksToContent = { links ->
+                val tgt = checkerTargetContent
+                if (tgt != null) {
+                    links.forEach { lnk ->
+                        onAddManualLink(tgt.id, "movie", lnk.season, lnk.episode, lnk.name, lnk.url, lnk.size, lnk.unit)
+                    }
+                }
+                showLinkCheckerModal = false
+            },
+            onOpenBatchReview = {
+                showLinkCheckerModal = false
+                onOpenBatchReview()
+            },
+            onSaveDomainSettings = onSaveDomainSettings
+        )
+    }
+}
+
+@Composable
+private fun AddManualLinkDialog(
+    catalog: List<ContentItem>,
+    onDismiss: () -> Unit,
+    onAdd: (
+        contentId: String,
+        listType: String,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        name: String,
+        url: String,
+        size: String,
+        unit: String
+    ) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var selectedContent by remember { mutableStateOf<ContentItem?>(null) }
+    var listType by remember { mutableStateOf("movie") }
+    var seasonNum by remember { mutableStateOf("1") }
+    var episodeNum by remember { mutableStateOf("1") }
+    var name by remember { mutableStateOf("720p WEB-DL") }
+    var url by remember { mutableStateOf("") }
+    var size by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf("GB") }
+
+    val candidates = remember(catalog, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) catalog.take(15) else catalog.filter { it.title.lowercase().contains(q) }.take(20)
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Add Manual Link to Catalog", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search content title...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    candidates.take(6).forEach { c ->
+                        val active = selectedContent?.id == c.id
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
+                            border = if (active) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedContent = c
+                                    listType = if (c.type == "movie") "movie" else "zip"
+                                }
+                        ) {
+                            Text(
+                                "${c.title} (${c.year} • ${c.type})",
+                                color = if (active) MovizColors.Emerald else MovizColors.TextPrimary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (selectedContent?.type == "series") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("zip" to "Season ZIP", "mkv" to "Season MKV", "episode" to "Episode").forEach { (k, lbl) ->
+                            FilterChip(selected = listType == k, onClick = { listType = k }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = seasonNum, onValueChange = { seasonNum = it }, label = { Text("Season #") }, singleLine = true, modifier = Modifier.weight(1f))
+                        if (listType == "episode") {
+                            OutlinedTextField(value = episodeNum, onValueChange = { episodeNum = it }, label = { Text("Episode #") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Link Label (e.g. 1080p HEVC)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Download URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = size, onValueChange = { size = it }, label = { Text("Size (1.4)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit (MB/GB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val target = selectedContent ?: return@Button
+                            if (url.isBlank()) return@Button
+                            onAdd(
+                                target.id,
+                                listType,
+                                seasonNum.toIntOrNull(),
+                                episodeNum.toIntOrNull(),
+                                name,
+                                url,
+                                size,
+                                unit
+                            )
+                        },
+                        enabled = selectedContent != null && url.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) { Text("Add Link", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
     }
 }

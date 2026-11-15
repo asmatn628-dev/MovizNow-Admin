@@ -8,11 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -183,9 +183,26 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                     Spacer(modifier = Modifier.height(8.dp))
 
                     allowed.forEach { dest ->
+                        val badgeCount = when (dest) {
+                            AdminNavDestination.USERS -> state.pendingChangesCount
+                            AdminNavDestination.ORDERS -> state.pendingOrdersCount
+                            AdminNavDestination.REQUESTS_REPORTS -> state.pendingRequestsCount + state.pendingReportedLinksCount
+                            AdminNavDestination.ERROR_LINKS -> state.catalogErrorLinks.size
+                            else -> 0
+                        }
                         NavigationDrawerItem(
                             label = { Text(dest.label, fontSize = 14.sp) },
                             icon = { Icon(iconForDest(dest), contentDescription = null) },
+                            badge = if (badgeCount > 0) {
+                                {
+                                    Badge(
+                                        containerColor = MovizColors.Emerald,
+                                        contentColor = MovizColors.BgPrimary
+                                    ) {
+                                        Text("$badgeCount", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else null,
                             selected = currentDest == dest,
                             onClick = {
                                 if (dest != AdminNavDestination.USERS) {
@@ -334,7 +351,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             state = state,
                             onNavigate = { currentDest = it },
                             onSyncUsers = vm::syncPendingUserChanges,
-                            onRunExpiryCheck = vm::runExpiryCheck
+                            onRunExpiryCheck = { vm.runExpiryCheck() }
                         )
                         AdminNavDestination.USERS -> UsersScreen(
                             state = state,
@@ -347,7 +364,23 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onCreateManualUser = vm::createManualUser,
                             onAdminResetPassword = vm::adminResetUserPassword,
                             onSendStatusEmail = vm::notifyUserMembershipEmail,
-                            onClearManagedByFilter = { vm.setManagedByFilter(null) }
+                            onClearManagedByFilter = { vm.setManagedByFilter(null) },
+                            onSaveRawField = vm::saveUserRawField,
+                            onDeleteRawField = vm::deleteUserRawField,
+                            onCheckFcmRegistry = vm::checkFcmRegistryForUser,
+                            onMergeTwoUsers = vm::mergeTwoUsers,
+                            onLoadWhitelist = vm::loadWhitelistedPhones,
+                            onAddWhitelistEntry = vm::addWhitelistPhoneEntry,
+                            onRemoveWhitelistEntry = vm::removeWhitelistPhoneEntry,
+                            onLoadChunkMeta = vm::loadChunkMetaDoc,
+                            onCleanChunkMeta = vm::cleanChunkMetaDoc,
+                            onDeleteChunkMetaKey = vm::deleteChunkMetaKey,
+                            onSaveManualContactsToken = vm::saveManualGoogleContactsToken,
+                            onRefreshContactsServerToken = vm::refreshGoogleContactsServerToken,
+                            onDisconnectContacts = vm::disconnectGoogleContacts,
+                            onCompareContacts = { vm.compareGoogleContacts() },
+                            onToggleContactSelection = vm::toggleContactComparisonSelection,
+                            onSyncSelectedContacts = vm::syncSelectedGoogleContacts
                         )
                         AdminNavDestination.USER_MANAGERS -> UserManagersScreen(
                             state = state,
@@ -376,13 +409,38 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             state = state,
                             onSaveContent = vm::saveContent,
                             onDeleteContent = vm::deleteContent,
+                            onBulkUpdateStatus = vm::bulkUpdateContentStatus,
+                            onBulkDeleteContent = vm::bulkDeleteContent,
+                            onSaveAdjustedOrders = vm::saveAdjustedContentOrders,
+                            onMergeContents = vm::mergeContents,
                             onSearchTmdb = vm::searchTmdb,
                             onClearTmdb = vm::clearTmdbResults,
+                            onMasterFetchTmdb = vm::masterFetchTmdbDetails,
+                            onMasterFetchByImdb = vm::masterFetchByImdb,
                             onFetchImdb = vm::fetchImdbDetails,
                             onSearchYoutube = vm::findYoutubeTrailer,
                             onShortenUrl = vm::shortenLinkTinyUrl,
+                            onDetectLinkMeta = vm::detectLinkMetadataOnBlur,
                             onExtractLinks = vm::extractLinksFromSourceUrl,
                             onClearExtracted = vm::clearExtractedLinks,
+                            onInspectLinks = vm::inspectLinksInLinkChecker,
+                            onRunWaterfall = vm::runWaterfallBatchImport,
+                            onStopLinkChecker = vm::stopLinkChecker,
+                            onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onOpenBatchReview = vm::openBatchReviewModal,
+                            onDismissBatchReview = vm::dismissBatchReviewModal,
+                            onUpdateBatchReviewItem = vm::updateBatchReviewItem,
+                            onCommitBatchReview = vm::commitBatchReviewItemsToLibrary,
+                            onSaveDomainSettings = vm::saveDomainSettings,
+                            onUpdateBatchMediaPrefs = vm::updateBatchMediaPrefs,
+                            onStartBatchFetch = vm::batchFetchMissingMedia,
+                            onScanUpgrades = vm::scanQualityUpgrades,
+                            onToggleUpgradeSelection = vm::toggleUpgradeCandidateSelection,
+                            onApplyUpgrades = vm::applySelectedUpgrades,
+                            onPrepareShare = vm::prepareContentShare,
+                            onSendContentPushAlert = vm::sendContentPushAlert,
+                            onSendContentEmailAlertTo50 = vm::sendContentEmailAlertTo50,
+                            onTriggerGitHubExport = vm::triggerGitHubExport,
                             onSaveGenre = vm::saveGenre,
                             onDeleteGenre = vm::deleteGenre,
                             onSaveLanguage = vm::saveLanguage,
@@ -396,9 +454,22 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         AdminNavDestination.ERROR_LINKS -> ErrorLinksScreen(
                             state = state,
                             onStartScan = vm::startCatalogLinkScan,
+                            onPauseScan = vm::pauseCatalogLinkScan,
+                            onResumeScan = vm::resumeCatalogLinkScan,
                             onStopScan = vm::stopCatalogLinkScan,
+                            onRecheckFiltered = vm::recheckFilteredErrorLinks,
                             onFixLink = vm::fixCatalogErrorLink,
-                            onDeleteLink = vm::deleteCatalogErrorLink
+                            onDeleteLink = vm::deleteCatalogErrorLink,
+                            onAddManualLink = vm::addManualLinkToContent,
+                            onInspectLinks = vm::inspectLinksInLinkChecker,
+                            onRunWaterfall = vm::runWaterfallBatchImport,
+                            onStopLinkChecker = vm::stopLinkChecker,
+                            onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onOpenBatchReview = {
+                                vm.openBatchReviewModal()
+                                currentDest = AdminNavDestination.CONTENT
+                            },
+                            onSaveDomainSettings = vm::saveDomainSettings
                         )
                         AdminNavDestination.REQUESTS_REPORTS -> RequestsAndReportsScreen(
                             state = state,
@@ -425,12 +496,15 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         AdminNavDestination.SETTINGS_SYNC -> SyncAndSettingsScreen(
                             state = state,
                             onSaveSettings = vm::saveAppSettings,
+                            onTestSmtpEmail = vm::testSmtpEmail,
                             onCheckSyncStatus = vm::checkDatabaseSyncStatus,
                             onCompareDatabases = vm::compareDatabases,
                             onPushSync = vm::pushDatabaseSync,
                             onPullSync = vm::pullDatabaseSync,
                             onRefreshGmailStatus = vm::refreshGmailStatus,
                             onSyncGmailTokenManual = vm::syncGmailTokenManual,
+                            onDisconnectGmail = vm::disconnectGmail,
+                            onExchangeGmailOauthCode = vm::exchangeGmailOauthCode,
                             onTestBankSearch = { vm.testBankEmailSearch(null) }
                         )
                     }

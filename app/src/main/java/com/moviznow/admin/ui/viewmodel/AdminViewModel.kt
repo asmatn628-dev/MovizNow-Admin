@@ -9,28 +9,41 @@ import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BankEmailPreview
+import com.moviznow.admin.data.model.BatchMediaPreferences
+import com.moviznow.admin.data.model.BatchReviewItem
 import com.moviznow.admin.data.model.CatalogErrorLink
+import com.moviznow.admin.data.model.CatalogPostItem
+import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
+import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
+import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.GmailStatusResult
+import com.moviznow.admin.data.model.GoogleContactComparisonItem
+import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
+import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.LinkDef
 import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.ReportedLinkRecord
+import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.SyncDiffSummary
 import com.moviznow.admin.data.model.SyncStatusResult
 import com.moviznow.admin.data.model.TmdbSearchResult
+import com.moviznow.admin.data.model.UpgradeCandidate
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.data.model.WaterfallSearchResult
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,12 +83,26 @@ data class AdminUiState(
     val pendingUserUpdates: Map<String, Map<String, Any?>> = emptyMap(),
     val isSyncingUsers: Boolean = false,
     val managedByFilterUid: String? = null,
+    val whitelistEntries: List<String> = emptyList(),
+    val fcmRegistryInfo: FcmRegistryInfo? = null,
+    val chunkMetaEntries: List<ChunkMetaEntry> = emptyList(),
+    val isLoadingChunkMeta: Boolean = false,
+
+    // Google Contacts
+    val googleContactsAccessToken: String? = null,
+    val googleContactsEmail: String? = null,
+    val googleContactsAuthorized: Boolean = false,
+    val googleContactComparisons: List<GoogleContactComparisonItem> = emptyList(),
+    val isComparingContacts: Boolean = false,
+    val isSyncingContacts: Boolean = false,
 
     val contentList: List<ContentItem> = emptyList(),
     val genres: List<Genre> = emptyList(),
     val languages: List<Language> = emptyList(),
     val qualities: List<Quality> = emptyList(),
     val collections: List<AppCollection> = emptyList(),
+    val domainSettings: DomainSettings = DomainSettings(),
+    val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
 
     val orders: List<OrderRecord> = emptyList(),
     val gmailStatus: GmailStatusResult? = null,
@@ -96,11 +123,29 @@ data class AdminUiState(
     val extractedLinks: List<ExtractedLinkCandidate> = emptyList(),
     val isExtractingLinks: Boolean = false,
 
+    // LinkCheckerModal, Catalog Explorer & Batch Review
+    val linkCheckerResults: List<LinkCheckResult> = emptyList(),
+    val isRunningLinkChecker: Boolean = false,
+    val linkCheckerLogs: List<String> = emptyList(),
+    val catalogPosts: List<CatalogPostItem> = emptyList(),
+    val isLoadingCatalog: Boolean = false,
+    val batchReviewItems: List<BatchReviewItem> = emptyList(),
+    val showBatchReviewModal: Boolean = false,
+
+    // Batch Fetch & Quality Upgrades
+    val isBatchFetching: Boolean = false,
+    val batchFetchProgress: Pair<Int, Int>? = null,
+    val isScanningUpgrades: Boolean = false,
+    val upgradeCandidates: List<UpgradeCandidate> = emptyList(),
+
+    // Error Links Scanner
     val isScanningCatalogLinks: Boolean = false,
+    val isPausedLinkScan: Boolean = false,
     val linkScanProgress: Int = 0,
     val linkScanTotal: Int = 0,
     val catalogErrorLinks: List<CatalogErrorLink> = emptyList(),
 
+    // Database Sync
     val syncStatus: SyncStatusResult? = null,
     val syncDiffs: List<SyncDiffSummary> = emptyList(),
     val syncLogs: List<String> = emptyList(),
@@ -159,6 +204,7 @@ class AdminViewModel(
     private val _uiState = MutableStateFlow(AdminUiState())
     val uiState: StateFlow<AdminUiState> = _uiState.asStateFlow()
     private var scanJob: Job? = null
+    private var linkCheckerJob: Job? = null
 
     init {
         checkExistingSession()
@@ -168,7 +214,7 @@ class AdminViewModel(
         _uiState.update { it.copy(toastMessage = null) }
     }
 
-    private fun showToast(msg: String) {
+    fun showToast(msg: String) {
         _uiState.update { it.copy(toastMessage = msg) }
     }
 
@@ -176,12 +222,11 @@ class AdminViewModel(
         _uiState.update { it.copy(isLoggingIn = false, authError = msg) }
     }
 
-    // ==================== AUTHENTICATION (EMAIL, GOOGLE, WHATSAPP) ====================
+    // ==================== AUTHENTICATION ====================
 
     private fun checkExistingSession() {
         viewModelScope.launch {
             MovizNowFirebase.verifyConnection()
-            // Also preload support settings so Login screen has support WhatsApp number if needed
             val settingsPair = runCatching { repo.fetchAppSettings() }.getOrNull()
             val current = repo.getCurrentFirebaseUser()
             if (current == null) {
@@ -274,23 +319,12 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.lookupWhatsAppAccount(phoneInput)
             res.onSuccess { lookup ->
-                val nextStep = if (lookup.hasPassword) {
-                    WhatsAppAuthStep.PASSWORD_LOGIN
-                } else {
-                    WhatsAppAuthStep.SET_INITIAL_PASSWORD
-                }
+                val nextStep = if (lookup.hasPassword) WhatsAppAuthStep.PASSWORD_LOGIN else WhatsAppAuthStep.SET_INITIAL_PASSWORD
                 _uiState.update {
-                    it.copy(
-                        isLoggingIn = false,
-                        whatsappLookup = lookup,
-                        whatsappStep = nextStep,
-                        authError = null
-                    )
+                    it.copy(isLoggingIn = false, whatsappLookup = lookup, whatsappStep = nextStep, authError = null)
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(isLoggingIn = false, authError = err.message ?: "Phone lookup failed.")
-                }
+                _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Phone lookup failed.") }
             }
         }
     }
@@ -316,9 +350,7 @@ class AdminViewModel(
                 }
                 loadAllAdminData()
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(isLoggingIn = false, authError = err.message ?: "Incorrect password.")
-                }
+                _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Incorrect password.") }
             }
         }
     }
@@ -342,33 +374,18 @@ class AdminViewModel(
             res.onSuccess { json ->
                 val customToken = json.optString("customToken").takeIf { it.isNotBlank() && it != "null" }
                 if (customToken != null) {
-                    val tokenRes = repo.signInWithCustomToken(customToken)
-                    tokenRes.onSuccess { profile ->
+                    repo.signInWithCustomToken(customToken).onSuccess { profile ->
                         _uiState.update {
-                            it.copy(
-                                isLoggingIn = false,
-                                currentAdmin = profile,
-                                authError = null,
-                                whatsappStep = WhatsAppAuthStep.PHONE_INPUT,
-                                whatsappLookup = null
-                            )
+                            it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
                         loadAllAdminData()
-                        return@onSuccess
                     }.onFailure { err ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = err.message) }
                     }
                 } else {
-                    val pwRes = repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password)
-                    pwRes.onSuccess { profile ->
+                    repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password).onSuccess { profile ->
                         _uiState.update {
-                            it.copy(
-                                isLoggingIn = false,
-                                currentAdmin = profile,
-                                authError = null,
-                                whatsappStep = WhatsAppAuthStep.PHONE_INPUT,
-                                whatsappLookup = null
-                            )
+                            it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
                         loadAllAdminData()
                     }.onFailure { err ->
@@ -416,47 +433,22 @@ class AdminViewModel(
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
-            val verifyRes = ApiClient.verifyLoginOtp(uid, otp)
-            verifyRes.onSuccess { json ->
+            ApiClient.verifyLoginOtp(uid, otp).onSuccess { json ->
                 val verifyToken = json.optString("verifyToken")
-                val setupRes = ApiClient.completePhonePasswordSetup(uid, lookup.standardizedPhone, newPassword, verifyToken)
-                setupRes.onSuccess { setupJson ->
+                ApiClient.completePhonePasswordSetup(uid, lookup.standardizedPhone, newPassword, verifyToken).onSuccess { setupJson ->
                     val customToken = setupJson.optString("customToken").takeIf { it.isNotBlank() && it != "null" }
-                    if (customToken != null) {
-                        repo.signInWithCustomToken(customToken).onSuccess { profile ->
-                            _uiState.update {
-                                it.copy(
-                                    isLoggingIn = false,
-                                    currentAdmin = profile,
-                                    whatsappStep = WhatsAppAuthStep.PHONE_INPUT,
-                                    whatsappLookup = null
-                                )
-                            }
-                            loadAllAdminData()
-                        }.onFailure { e ->
-                            _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
+                    val authRes = if (customToken != null) repo.signInWithCustomToken(customToken)
+                    else repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, newPassword)
+                    authRes.onSuccess { profile ->
+                        _uiState.update {
+                            it.copy(isLoggingIn = false, currentAdmin = profile, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                    } else {
-                        repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, newPassword).onSuccess { profile ->
-                            _uiState.update {
-                                it.copy(
-                                    isLoggingIn = false,
-                                    currentAdmin = profile,
-                                    whatsappStep = WhatsAppAuthStep.PHONE_INPUT,
-                                    whatsappLookup = null
-                                )
-                            }
-                            loadAllAdminData()
-                        }.onFailure { e ->
-                            _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
-                        }
+                        loadAllAdminData()
+                    }.onFailure { e ->
+                        _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
                     }
-                }.onFailure { e ->
-                    _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
-                }
-            }.onFailure { e ->
-                _uiState.update { it.copy(isLoggingIn = false, authError = e.message ?: "Invalid OTP") }
-            }
+                }.onFailure { e -> _uiState.update { it.copy(isLoggingIn = false, authError = e.message) } }
+            }.onFailure { e -> _uiState.update { it.copy(isLoggingIn = false, authError = e.message ?: "Invalid OTP") } }
         }
     }
 
@@ -470,52 +462,67 @@ class AdminViewModel(
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
-            val res = repo.sendPasswordResetEmail(email)
-            res.onSuccess {
-                _uiState.update {
-                    it.copy(isLoggingIn = false, authInfoMessage = "Password reset link sent to $email")
-                }
+            repo.sendPasswordResetEmail(email).onSuccess {
+                _uiState.update { it.copy(isLoggingIn = false, authInfoMessage = "Password reset link sent to $email") }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(isLoggingIn = false, authError = err.message ?: "Failed to send reset link.")
-                }
+                _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Failed to send reset link.") }
             }
         }
     }
 
     fun resetWhatsAppFlow() {
         _uiState.update {
-            it.copy(
-                whatsappStep = WhatsAppAuthStep.PHONE_INPUT,
-                whatsappLookup = null,
-                authError = null,
-                authInfoMessage = null
-            )
+            it.copy(whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null, authError = null, authInfoMessage = null)
         }
     }
 
     fun signOut() {
         scanJob?.cancel()
+        linkCheckerJob?.cancel()
         repo.signOut()
         _uiState.value = AdminUiState(isCheckingAuth = false)
     }
 
+    private fun mapSettingsTabKeyToDest(tabKey: String): AdminNavDestination? = when (tabKey) {
+        "dashboard", "Dashboard" -> AdminNavDestination.DASHBOARD
+        "users", "Users" -> AdminNavDestination.USERS
+        "user_managers", "UserManagers" -> AdminNavDestination.USER_MANAGERS
+        "selected_content", "Selected" -> AdminNavDestination.SELECTED_CONTENT
+        "orders", "Orders" -> AdminNavDestination.ORDERS
+        "content", "Content" -> AdminNavDestination.CONTENT
+        "error_links", "ErrorLinks" -> AdminNavDestination.ERROR_LINKS
+        "requests", "reported_links", "Requests" -> AdminNavDestination.REQUESTS_REPORTS
+        "notifications", "Notifications" -> AdminNavDestination.NOTIFICATIONS
+        "analytics", "income", "Analytics" -> AdminNavDestination.ANALYTICS_INCOME
+        "sync", "settings", "Settings" -> AdminNavDestination.SETTINGS_SYNC
+        else -> null
+    }
+
     fun allowedDestinations(): List<AdminNavDestination> {
         val role = _uiState.value.currentAdmin?.role ?: return emptyList()
-        val hidden = _uiState.value.appSettings.hiddenAdminTabs
-        val list = when (role) {
+        val settings = _uiState.value.appSettings
+        val hidden = settings.hiddenAdminTabs
+
+        val baseList = when (role) {
             "content_manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.CONTENT, AdminNavDestination.ERROR_LINKS)
             "user_manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.USERS, AdminNavDestination.SELECTED_CONTENT)
-            "manager" -> listOf(
-                AdminNavDestination.DASHBOARD,
-                AdminNavDestination.USERS,
-                AdminNavDestination.SELECTED_CONTENT,
-                AdminNavDestination.CONTENT
-            )
+            "manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.USERS, AdminNavDestination.SELECTED_CONTENT, AdminNavDestination.CONTENT)
             "owner" -> AdminNavDestination.entries
             else -> AdminNavDestination.entries.filter { it != AdminNavDestination.SETTINGS_SYNC }
         }
-        return if (role == "owner") list else list.filterNot { hidden.contains(it.id) }
+
+        val ordered = mutableListOf<AdminNavDestination>()
+        settings.adminTabsOrder.forEach { tabKey ->
+            val dest = mapSettingsTabKeyToDest(tabKey)
+            if (dest != null && dest in baseList && dest !in ordered) {
+                ordered.add(dest)
+            }
+        }
+        baseList.forEach { dest -> if (dest !in ordered) ordered.add(dest) }
+
+        return if (role == "owner") ordered else ordered.filterNot { dest ->
+            hidden.contains(dest.id) || hidden.contains(dest.name.lowercase(Locale.US))
+        }
     }
 
     fun setManagedByFilter(managerUid: String?) {
@@ -526,9 +533,7 @@ class AdminViewModel(
 
     fun loadAllAdminData(isManualRefresh: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update {
-                if (isManualRefresh) it.copy(isRefreshing = true) else it.copy(isLoading = true)
-            }
+            _uiState.update { if (isManualRefresh) it.copy(isRefreshing = true) else it.copy(isLoading = true) }
             try {
                 val usersDef = async { runCatching { repo.fetchAllUsers() }.getOrDefault(emptyList()) }
                 val contentDef = async { runCatching { repo.fetchAllContent() }.getOrDefault(emptyList()) }
@@ -540,6 +545,9 @@ class AdminViewModel(
                 val notifHistDef = async { runCatching { repo.fetchNotificationHistory() }.getOrDefault(emptyList()) }
                 val notifTplDef = async { runCatching { repo.fetchNotificationTemplates() }.getOrDefault(emptyList()) }
                 val settingsDef = async { runCatching { repo.fetchAppSettings() }.getOrNull() }
+                val domainsDef = async { runCatching { repo.fetchDomainSettings() }.getOrNull() }
+                val wlDef = async { runCatching { repo.fetchWhitelistedPhoneEntries() }.getOrDefault(emptyList()) }
+                val gcDef = async { runCatching { repo.fetchGoogleContactsAuth() }.getOrDefault(emptyMap()) }
 
                 val users = usersDef.await()
                 val content = contentDef.await()
@@ -551,6 +559,9 @@ class AdminViewModel(
                 val notifHistory = notifHistDef.await()
                 val notifTemplates = notifTplDef.await()
                 val settingsPair = settingsDef.await()
+                val domains = domainsDef.await()
+                val wl = wlDef.await()
+                val gcAuth = gcDef.await()
 
                 val derivedOrders = users.flatMap { it.orders }.sortedByDescending { it.createdAt }
                 val derivedRequests = aggregateMovieRequests(users)
@@ -578,7 +589,12 @@ class AdminViewModel(
                         notificationHistory = notifHistory,
                         notificationTemplates = notifTemplates,
                         appSettings = settingsPair?.first ?: state.appSettings,
-                        rawSettingsData = settingsPair?.second ?: state.rawSettingsData
+                        rawSettingsData = settingsPair?.second ?: state.rawSettingsData,
+                        domainSettings = domains ?: state.domainSettings,
+                        whitelistEntries = wl,
+                        googleContactsAccessToken = gcAuth["accessToken"]?.toString()?.takeIf { it.isNotBlank() },
+                        googleContactsEmail = gcAuth["email"]?.toString()?.takeIf { it.isNotBlank() },
+                        googleContactsAuthorized = gcAuth["isAuthorized"] == true
                     )
                 }
             } catch (e: Exception) {
@@ -607,13 +623,11 @@ class AdminViewModel(
         return map.values.sortedByDescending { it.requestCount }
     }
 
-    // ==================== USER MANAGEMENT ====================
+    // ==================== USER MANAGEMENT & MODALS ====================
 
     fun queueUserUpdate(uid: String, fields: Map<String, Any?>) {
         _uiState.update { state ->
-            val updatedUsers = state.users.map { u ->
-                if (u.uid != uid) u else applyLocalFields(u, fields)
-            }
+            val updatedUsers = state.users.map { u -> if (u.uid != uid) u else applyLocalFields(u, fields) }
             val currentPending = state.pendingUserUpdates.toMutableMap()
             val merged = (currentPending[uid] ?: emptyMap()).toMutableMap()
             merged.putAll(fields)
@@ -643,6 +657,10 @@ class AdminViewModel(
 
     private fun applyLocalFields(u: UserProfile, fields: Map<String, Any?>): UserProfile {
         @Suppress("UNCHECKED_CAST")
+        val updatedRaw = u.rawFields.toMutableMap().apply {
+            fields.forEach { (k, v) -> if (v == "__DELETE_FIELD__") remove(k) else put(k, v) }
+        }
+        @Suppress("UNCHECKED_CAST")
         val updated = u.copy(
             role = fields["role"]?.toString() ?: u.role,
             status = fields["status"]?.toString() ?: u.status,
@@ -652,11 +670,12 @@ class AdminViewModel(
             } else u.expiryDate,
             conshare = (fields["conshare"] as? Boolean) ?: u.conshare,
             displayName = fields["displayName"]?.toString() ?: u.displayName,
-            phone = if (fields.containsKey("phone")) fields["phone"]?.toString() else u.phone,
-            city = if (fields.containsKey("city")) fields["city"]?.toString() else u.city,
+            phone = if (fields.containsKey("phone")) fields["phone"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.phone,
+            city = if (fields.containsKey("city")) fields["city"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.city,
             assignedContent = (fields["assignedContent"] as? List<String>) ?: u.assignedContent,
             isUserManager = (fields["isUserManager"] as? Boolean) ?: u.isUserManager,
-            managedBy = if (fields.containsKey("managedBy")) fields["managedBy"]?.toString() else u.managedBy
+            managedBy = if (fields.containsKey("managedBy")) fields["managedBy"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.managedBy,
+            rawFields = updatedRaw
         )
         return ChunkCodec.normalizeUser(updated)
     }
@@ -684,16 +703,322 @@ class AdminViewModel(
         city: String?,
         role: String,
         status: String,
-        expiryDate: String?
+        expiryDate: String?,
+        conshare: Boolean = false
     ) {
         viewModelScope.launch {
             try {
-                val created = repo.createManualUser(email, displayName, phone, city, role, status, expiryDate)
+                val created = repo.createManualUser(email, displayName, phone, city, role, status, expiryDate, conshare)
                 _uiState.update { it.copy(users = listOf(created) + it.users) }
                 showToast("Created ${created.effectiveName}")
             } catch (e: Exception) {
                 showToast("Create failed: ${e.message}")
             }
+        }
+    }
+
+    fun saveUserRawField(uid: String, key: String, value: Any?) {
+        viewModelScope.launch {
+            try {
+                repo.saveUserRawFields(uid, mapOf(key to value))
+                loadAllAdminData(isManualRefresh = true)
+                showToast("Updated field '$key'")
+            } catch (e: Exception) {
+                showToast("Field update failed: ${e.message}")
+            }
+        }
+    }
+
+    fun deleteUserRawField(uid: String, key: String) {
+        viewModelScope.launch {
+            try {
+                repo.saveUserRawFields(uid, emptyMap(), setOf(key))
+                loadAllAdminData(isManualRefresh = true)
+                showToast("Removed field '$key'")
+            } catch (e: Exception) {
+                showToast("Remove failed: ${e.message}")
+            }
+        }
+    }
+
+    fun checkFcmRegistryForUser(uid: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(fcmRegistryInfo = null) }
+            runCatching { repo.checkFcmRegistryToken(uid) }
+                .onSuccess { info -> _uiState.update { it.copy(fcmRegistryInfo = info) } }
+                .onFailure { showToast("FCM check failed: ${it.message}") }
+        }
+    }
+
+    fun mergeTwoUsers(primaryUid: String, secondaryUid: String) {
+        val u1 = _uiState.value.users.find { it.uid == primaryUid } ?: return
+        val u2 = _uiState.value.users.find { it.uid == secondaryUid } ?: return
+        val adminUid = _uiState.value.currentAdmin?.uid ?: return
+        viewModelScope.launch {
+            try {
+                val mergedAssigned = (u1.assignedContent + u2.assignedContent).distinct()
+                val mergedFavs = (u1.favorites + u2.favorites).distinct()
+                val mergedWatchLater = (u1.watchLater + u2.watchLater).distinct()
+                val mergedOrders = (u1.orders + u2.orders).distinctBy { it.id }.map { o ->
+                    buildMap<String, Any> {
+                        put("id", o.id)
+                        put("type", o.type)
+                        put("amount", o.amount)
+                        put("status", o.status)
+                        put("createdAt", o.createdAt)
+                        put("months", o.months)
+                        o.planName?.let { put("planName", it) }
+                        o.trxId?.let { put("trxId", it) }
+                        o.senderBank?.let { put("senderBank", it) }
+                    }
+                }
+                val updates = mutableMapOf<String, Any?>(
+                    "assignedContent" to mergedAssigned,
+                    "favorites" to mergedFavs,
+                    "watchLater" to mergedWatchLater
+                )
+                if (u1.phone.isNullOrBlank() && !u2.phone.isNullOrBlank()) updates["phone"] = u2.phone
+                if (u1.city.isNullOrBlank() && !u2.city.isNullOrBlank()) updates["city"] = u2.city
+                if (mergedOrders.isNotEmpty()) updates["orders"] = mergedOrders
+
+                repo.saveUserRawFields(u1.uid, updates)
+                repo.deleteUsersImmediate(listOf(u2.uid), adminUid)
+                loadAllAdminData(isManualRefresh = true)
+                showToast("Merged ${u2.effectiveName} into ${u1.effectiveName}")
+            } catch (e: Exception) {
+                showToast("Merge users failed: ${e.message}")
+            }
+        }
+    }
+
+    fun loadWhitelistedPhones() {
+        viewModelScope.launch {
+            runCatching { repo.fetchWhitelistedPhoneEntries() }
+                .onSuccess { list -> _uiState.update { it.copy(whitelistEntries = list) } }
+                .onFailure { showToast("Load whitelist failed: ${it.message}") }
+        }
+    }
+
+    fun addWhitelistPhoneEntry(rawPhone: String, uid: String? = null) {
+        val std = ChunkCodec.standardizePhone(rawPhone)
+        if (std.isBlank()) {
+            showToast("Enter a valid phone number")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repo.toggleWhitelistPhone(std, uid, true)
+                val updated = repo.fetchWhitelistedPhoneEntries()
+                _uiState.update { it.copy(whitelistEntries = updated) }
+                showToast("Added $std to whitelist")
+            } catch (e: Exception) {
+                showToast("Add failed: ${e.message}")
+            }
+        }
+    }
+
+    fun removeWhitelistPhoneEntry(entry: String) {
+        viewModelScope.launch {
+            try {
+                val updated = _uiState.value.whitelistEntries.filterNot { it == entry }
+                repo.saveWhitelistedPhoneEntries(updated)
+                _uiState.update { it.copy(whitelistEntries = updated) }
+                showToast("Removed from whitelist")
+            } catch (e: Exception) {
+                showToast("Remove failed: ${e.message}")
+            }
+        }
+    }
+
+    fun loadChunkMetaDoc() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingChunkMeta = true) }
+            try {
+                val raw = repo.fetchChunkMetaRaw()
+                val entries = raw.entries.map { (k, v) ->
+                    when (v) {
+                        is Map<*, *> -> ChunkMetaEntry(
+                            key = k,
+                            updatedAt = v["updatedAt"]?.toString() ?: "",
+                            count = (v["count"] as? Number)?.toInt() ?: v.size,
+                            rawValue = v.toString()
+                        )
+                        else -> ChunkMetaEntry(
+                            key = k,
+                            updatedAt = v?.toString().orEmpty(),
+                            count = null,
+                            rawValue = v?.toString().orEmpty()
+                        )
+                    }
+                }.sortedBy { it.key }
+                _uiState.update { it.copy(isLoadingChunkMeta = false, chunkMetaEntries = entries) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoadingChunkMeta = false) }
+                showToast("ChunkMeta load error: ${e.message}")
+            }
+        }
+    }
+
+    fun cleanChunkMetaDoc() {
+        viewModelScope.launch {
+            runCatching { repo.cleanChunkMetaDoc() }
+                .onSuccess { msg ->
+                    showToast(msg)
+                    loadChunkMetaDoc()
+                }
+                .onFailure { showToast("Cleanup failed: ${it.message}") }
+        }
+    }
+
+    fun deleteChunkMetaKey(key: String) {
+        viewModelScope.launch {
+            runCatching { repo.deleteChunkMetaKey(key) }
+                .onSuccess {
+                    showToast("Deleted key '$key'")
+                    loadChunkMetaDoc()
+                }
+                .onFailure { showToast("Delete key failed: ${it.message}") }
+        }
+    }
+
+    // ==================== GOOGLE CONTACTS COMPARE & SYNC ====================
+
+    fun saveManualGoogleContactsToken(accessToken: String, email: String) {
+        if (accessToken.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val expiry = System.currentTimeMillis() + 3500_000L
+                repo.saveGoogleContactsAuth(accessToken.trim(), expiry, email.trim().ifBlank { "wmoviznow@gmail.com" })
+                _uiState.update {
+                    it.copy(
+                        googleContactsAccessToken = accessToken.trim(),
+                        googleContactsEmail = email.trim().ifBlank { "wmoviznow@gmail.com" },
+                        googleContactsAuthorized = true
+                    )
+                }
+                showToast("Google Contacts token saved")
+            } catch (e: Exception) {
+                showToast("Save token failed: ${e.message}")
+            }
+        }
+    }
+
+    fun refreshGoogleContactsServerToken() {
+        viewModelScope.launch {
+            ApiClient.refreshContactsToken().onSuccess { json ->
+                val tok = json.optString("accessToken")
+                val email = json.optString("email").ifBlank { "wmoviznow@gmail.com" }
+                if (tok.isNotBlank()) {
+                    repo.saveGoogleContactsAuth(tok, json.optLong("expiry", System.currentTimeMillis() + 3500_000L), email)
+                    _uiState.update {
+                        it.copy(googleContactsAccessToken = tok, googleContactsEmail = email, googleContactsAuthorized = true)
+                    }
+                    showToast("Refreshed Google Contacts token ($email)")
+                }
+            }.onFailure { showToast("Refresh failed: ${it.message}") }
+        }
+    }
+
+    fun disconnectGoogleContacts() {
+        viewModelScope.launch {
+            repo.clearGoogleContactsAuth()
+            _uiState.update {
+                it.copy(googleContactsAccessToken = null, googleContactsAuthorized = false, googleContactComparisons = emptyList())
+            }
+            showToast("Google Contacts disconnected")
+        }
+    }
+
+    fun compareGoogleContacts(targetUsers: List<UserProfile> = _uiState.value.users) {
+        val token = _uiState.value.googleContactsAccessToken
+        if (token.isNullOrBlank()) {
+            showToast("Connect or paste a Google Contacts OAuth token first")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isComparingContacts = true) }
+            ApiClient.fetchAllGoogleContacts(token).onSuccess { people ->
+                val usersWithPhone = targetUsers.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+                val comparisons = usersWithPhone.map { u ->
+                    val matched = people.firstOrNull { ChunkCodec.isPhoneMatchInContact(u.phone, it) }
+                    val expectedName = ChunkCodec.formatGoogleContactName(u, matched?.displayName)
+                    val currentName = matched?.displayName.orEmpty()
+                    val action = when {
+                        matched == null -> "create"
+                        currentName != expectedName -> "update"
+                        else -> "synced"
+                    }
+                    val reason = when (action) {
+                        "create" -> "Missing in Google Contacts"
+                        "update" -> "Name differs: \"$currentName\" -> \"$expectedName\""
+                        else -> "Up to date"
+                    }
+                    GoogleContactComparisonItem(
+                        user = u,
+                        matchedContact = matched,
+                        expectedContactName = expectedName,
+                        currentContactName = currentName,
+                        action = action,
+                        diffReason = reason,
+                        selected = action != "synced"
+                    )
+                }.sortedBy {
+                    when (it.action) {
+                        "create" -> 0
+                        "update" -> 1
+                        else -> 2
+                    }
+                }
+                _uiState.update { it.copy(isComparingContacts = false, googleContactComparisons = comparisons) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isComparingContacts = false) }
+                showToast("Contacts fetch failed: ${err.message}")
+            }
+        }
+    }
+
+    fun toggleContactComparisonSelection(uid: String) {
+        _uiState.update { state ->
+            state.copy(
+                googleContactComparisons = state.googleContactComparisons.map {
+                    if (it.user.uid == uid) it.copy(selected = !it.selected) else it
+                }
+            )
+        }
+    }
+
+    fun syncSelectedGoogleContacts() {
+        val token = _uiState.value.googleContactsAccessToken ?: return
+        val selected = _uiState.value.googleContactComparisons.filter { it.selected && it.action != "synced" }
+        if (selected.isEmpty()) {
+            showToast("No pending contact changes selected")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingContacts = true) }
+            var success = 0
+            var failed = 0
+            val createdGroup = ApiClient.getOrCreateContactGroup("Created by MovizNow", token)
+            val modifiedGroup = ApiClient.getOrCreateContactGroup("Modified by MovizNow", token)
+            for (item in selected) {
+                val stdPhone = ChunkCodec.standardizePhone(item.user.phone)
+                if (stdPhone.isBlank()) continue
+                val note = "UID: ${item.user.uid} | Role: ${item.user.role} | Status: ${item.user.status} | Expiry: ${item.user.expiryDate ?: "None"}"
+                val groupRes = if (item.action == "create") createdGroup else modifiedGroup
+                val res = ApiClient.upsertGoogleContact(
+                    accessToken = token,
+                    existing = item.matchedContact,
+                    formattedName = item.expectedContactName,
+                    phone = stdPhone,
+                    email = item.user.email,
+                    note = note,
+                    groupResourceName = groupRes
+                )
+                if (res.isSuccess) success++ else failed++
+            }
+            _uiState.update { it.copy(isSyncingContacts = false) }
+            showToast("Synced $success contact(s)" + if (failed > 0) ", $failed failed" else "")
+            compareGoogleContacts()
         }
     }
 
@@ -723,9 +1048,7 @@ class AdminViewModel(
                 repo.toggleWhitelistPhone(phone, user.uid, targetState)
                 _uiState.update { state ->
                     state.copy(
-                        users = state.users.map {
-                            if (it.uid == user.uid) it.copy(isWhitelisted = targetState) else it
-                        }
+                        users = state.users.map { if (it.uid == user.uid) it.copy(isWhitelisted = targetState) else it }
                     )
                 }
                 showToast(if (targetState) "Phone whitelisted" else "Removed from whitelist")
@@ -743,14 +1066,13 @@ class AdminViewModel(
     ) {
         val adminUid = _uiState.value.currentAdmin?.uid ?: return
         viewModelScope.launch {
-            val res = ApiClient.adminResetPassword(
+            ApiClient.adminResetPassword(
                 uid = user.uid,
                 adminUid = adminUid,
                 newPassword = newPassword,
                 requirePasswordReset = requirePasswordReset,
                 clearPassword = clearPassword
-            )
-            res.onSuccess { json ->
+            ).onSuccess { json ->
                 val msg = json.optString("message").ifBlank { "Password updated" }
                 _uiState.update { state ->
                     state.copy(
@@ -771,9 +1093,7 @@ class AdminViewModel(
         }
     }
 
-    fun deleteUser(uid: String) {
-        deleteUsers(listOf(uid))
-    }
+    fun deleteUser(uid: String) = deleteUsers(listOf(uid))
 
     fun deleteUsers(uids: List<String>) {
         if (uids.isEmpty()) return
@@ -802,15 +1122,14 @@ class AdminViewModel(
             return
         }
         viewModelScope.launch {
-            val res = ApiClient.sendUserStatusEmail(
+            ApiClient.sendUserStatusEmail(
                 userId = user.uid,
                 email = user.email,
                 displayName = user.effectiveName,
                 status = user.status,
                 role = user.role,
                 expiryDate = user.expiryDate
-            )
-            res.onSuccess {
+            ).onSuccess {
                 showToast("Status email sent to ${user.email}")
             }.onFailure {
                 showToast("Email failed: ${it.message}")
@@ -901,8 +1220,7 @@ class AdminViewModel(
     fun verifyOrderWithAi(order: OrderRecord) {
         viewModelScope.launch {
             showToast("Running Gemini AI verification...")
-            val res = ApiClient.verifyOrderWithAi(order.userId, order.id)
-            res.onSuccess { json ->
+            ApiClient.verifyOrderWithAi(order.userId, order.id).onSuccess { json ->
                 val verified = json.optBoolean("verified", false) || json.optBoolean("approved", false)
                 val reason = json.optString("reason").ifBlank { json.optString("message") }
                 showToast(if (verified) "AI Approved: $reason" else "AI Result: $reason")
@@ -916,8 +1234,7 @@ class AdminViewModel(
     fun refreshGmailStatus() {
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingGmail = true) }
-            val res = ApiClient.getGmailStatus()
-            res.onSuccess { st ->
+            ApiClient.getGmailStatus().onSuccess { st ->
                 _uiState.update { it.copy(isCheckingGmail = false, gmailStatus = st) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isCheckingGmail = false) }
@@ -929,8 +1246,7 @@ class AdminViewModel(
     fun testBankEmailSearch(paymentDateTime: String? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingBankSearch = true) }
-            val res = ApiClient.testBankSearch(paymentDateTime)
-            res.onSuccess { list ->
+            ApiClient.testBankSearch(paymentDateTime).onSuccess { list ->
                 _uiState.update { it.copy(isTestingBankSearch = false, bankEmailsPreview = list) }
                 showToast("Found ${list.size} matching bank email(s)")
             }.onFailure { err ->
@@ -943,8 +1259,7 @@ class AdminViewModel(
     fun syncGmailTokenManual(token: String, email: String?) {
         if (token.isBlank()) return
         viewModelScope.launch {
-            val res = ApiClient.syncGmailToken(token, email)
-            res.onSuccess { json ->
+            ApiClient.syncGmailToken(token, email).onSuccess { json ->
                 showToast(json.optString("message").ifBlank { "Gmail token synced!" })
                 refreshGmailStatus()
             }.onFailure { err ->
@@ -953,12 +1268,53 @@ class AdminViewModel(
         }
     }
 
-    // ==================== CONTENT, EXTRACTORS & TAXONOMY ====================
+    fun disconnectGmail() {
+        viewModelScope.launch {
+            ApiClient.disconnectGmail().onSuccess {
+                showToast("Gmail disconnected")
+                refreshGmailStatus()
+            }.onFailure { showToast("Disconnect failed: ${it.message}") }
+        }
+    }
+
+    fun exchangeGmailOauthCode(code: String, redirectUri: String?) {
+        if (code.isBlank()) return
+        viewModelScope.launch {
+            ApiClient.exchangeOauthCode(code, redirectUri).onSuccess { json ->
+                showToast(json.optString("message").ifBlank { "OAuth code exchanged" })
+                refreshGmailStatus()
+            }.onFailure { showToast("OAuth exchange failed: ${it.message}") }
+        }
+    }
+
+    // ==================== CONTENT, MASTER FETCH, BATCH, UPGRADES & SHARE ====================
+
+    fun saveDomainSettings(domains: DomainSettings) {
+        viewModelScope.launch {
+            runCatching { repo.saveDomainSettings(domains) }
+                .onSuccess {
+                    _uiState.update { it.copy(domainSettings = domains) }
+                    showToast("Scraper domains saved")
+                }
+                .onFailure { showToast("Save domains failed: ${it.message}") }
+        }
+    }
+
+    fun updateBatchMediaPrefs(prefs: BatchMediaPreferences) {
+        _uiState.update { it.copy(batchMediaPrefs = prefs) }
+    }
 
     fun saveContent(item: ContentItem, notifyUsers: Boolean = false, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                val saved = repo.saveContentItem(item)
+                val maxOrder = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
+                val admin = _uiState.value.currentAdmin
+                val computed = ChunkCodec.computeUnifiedSaveState(item, maxOrder).let {
+                    if (it.addedBy.isNullOrBlank() && admin != null) {
+                        it.copy(addedBy = admin.uid, addedByRole = admin.role, addedByName = admin.effectiveName)
+                    } else it
+                }
+                val saved = repo.saveContentItem(computed)
                 _uiState.update { state ->
                     val exists = state.contentList.any { it.id == saved.id }
                     val updated = if (exists) {
@@ -966,18 +1322,10 @@ class AdminViewModel(
                     } else {
                         listOf(saved) + state.contentList
                     }
-                    state.copy(contentList = updated)
+                    state.copy(contentList = updated.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt }))
                 }
                 if (notifyUsers && saved.status == "published") {
-                    ApiClient.sendNotification(
-                        title = "New Release: ${saved.title}",
-                        body = "Now streaming on MovizNow (${saved.year}). Tap to watch or download!",
-                        targetAudience = "all",
-                        targetUserIds = emptyList(),
-                        posterUrl = saved.posterUrl.ifBlank { null },
-                        contentId = saved.id,
-                        contentType = saved.type
-                    )
+                    sendContentPushAlert(saved)
                 }
                 showToast("${saved.title} saved to Firestore")
                 onDone()
@@ -987,26 +1335,154 @@ class AdminViewModel(
         }
     }
 
-    fun deleteContent(item: ContentItem) {
+    fun bulkUpdateContentStatus(ids: Set<String>, newStatus: String) {
+        if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                repo.deleteContentItem(item)
-                _uiState.update { state ->
-                    state.copy(contentList = state.contentList.filterNot { it.id == item.id })
+                val targets = _uiState.value.contentList.filter { ids.contains(it.id) }.map { it.copy(status = newStatus) }
+                val saved = repo.saveContentItemsBatch(targets)
+                val map = saved.associateBy { it.id }
+                _uiState.update { st ->
+                    st.copy(contentList = st.contentList.map { map[it.id] ?: it })
                 }
-                showToast("Deleted ${item.title}")
+                showToast("Updated ${saved.size} item(s) to $newStatus")
             } catch (e: Exception) {
-                showToast("Delete failed: ${e.message}")
+                showToast("Bulk update failed: ${e.message}")
             }
         }
     }
 
-    fun searchTmdb(query: String) {
+    fun bulkDeleteContent(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val targets = _uiState.value.contentList.filter { ids.contains(it.id) }
+                targets.forEach { repo.deleteContentItem(it) }
+                _uiState.update { st -> st.copy(contentList = st.contentList.filterNot { ids.contains(it.id) }) }
+                showToast("Deleted ${targets.size} item(s)")
+            } catch (e: Exception) {
+                showToast("Bulk delete failed: ${e.message}")
+            }
+        }
+    }
+
+    fun saveAdjustedContentOrders(reordered: List<ContentItem>) {
+        viewModelScope.launch {
+            try {
+                val total = reordered.size
+                val updatedItems = reordered.mapIndexed { idx, c -> c.copy(order = total - idx) }
+                val saved = repo.saveContentItemsBatch(updatedItems)
+                val map = saved.associateBy { it.id }
+                _uiState.update { st ->
+                    val nextList = st.contentList.map { map[it.id] ?: it }
+                        .sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
+                    st.copy(contentList = nextList)
+                }
+                showToast("Saved display order for ${saved.size} item(s)")
+            } catch (e: Exception) {
+                showToast("Save order failed: ${e.message}")
+            }
+        }
+    }
+
+    fun mergeContents(selectedIds: Set<String>) {
+        val candidates = _uiState.value.contentList.filter { selectedIds.contains(it.id) }
+        if (candidates.size < 2) {
+            showToast("Select at least 2 items to merge")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val sorted = candidates.sortedBy { it.createdAt.ifBlank { "9999" } }
+                val primary = sorted.first()
+                val others = sorted.drop(1)
+                val mergedStatus = if (candidates.any { it.status == "published" }) "published"
+                else if (candidates.any { it.status == "selected_content" }) "selected_content" else primary.status
+
+                val mergedMovieLinks = (primary.movieLinks + others.flatMap { it.movieLinks })
+                    .distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                val seasonsByNum = linkedMapOf<Int, Season>()
+                (primary.seasons + others.flatMap { it.seasons }).forEach { s ->
+                    val existing = seasonsByNum[s.seasonNumber]
+                    if (existing == null) {
+                        seasonsByNum[s.seasonNumber] = s
+                    } else {
+                        val epsMap = linkedMapOf<Int, com.moviznow.admin.data.model.Episode>()
+                        (existing.episodes + s.episodes).forEach { ep ->
+                            val curEp = epsMap[ep.episodeNumber]
+                            if (curEp == null) epsMap[ep.episodeNumber] = ep
+                            else epsMap[ep.episodeNumber] = curEp.copy(
+                                links = (curEp.links + ep.links).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                            )
+                        }
+                        seasonsByNum[s.seasonNumber] = existing.copy(
+                            zipLinks = (existing.zipLinks + s.zipLinks).distinctBy { ChunkCodec.normalizeUrl(it.url) },
+                            mkvLinks = (existing.mkvLinks + s.mkvLinks).distinctBy { ChunkCodec.normalizeUrl(it.url) },
+                            episodes = epsMap.values.sortedBy { it.episodeNumber }
+                        )
+                    }
+                }
+                val mergedItem = primary.copy(
+                    status = mergedStatus,
+                    secondTitle = primary.secondTitle ?: others.firstNotNullOfOrNull { it.secondTitle },
+                    description = primary.description.ifBlank { others.firstNotNullOfOrNull { o -> o.description.ifBlank { null } }.orEmpty() },
+                    posterUrl = primary.posterUrl.ifBlank { others.firstNotNullOfOrNull { o -> o.posterUrl.ifBlank { null } }.orEmpty() },
+                    backdropUrl = primary.backdropUrl ?: others.firstNotNullOfOrNull { it.backdropUrl },
+                    trailerUrl = primary.trailerUrl.ifBlank { others.firstNotNullOfOrNull { o -> o.trailerUrl.ifBlank { null } }.orEmpty() },
+                    trailers = (primary.trailers + others.flatMap { it.trailers }).distinctBy { it.url },
+                    genreIds = (primary.genreIds + others.flatMap { it.genreIds }).distinct(),
+                    languageIds = (primary.languageIds + others.flatMap { it.languageIds }).distinct(),
+                    cast = (primary.cast + others.flatMap { it.cast }).distinct(),
+                    qualityId = primary.qualityId ?: others.firstNotNullOfOrNull { it.qualityId },
+                    imdbLink = primary.imdbLink ?: others.firstNotNullOfOrNull { it.imdbLink },
+                    imdbRating = primary.imdbRating ?: others.firstNotNullOfOrNull { it.imdbRating },
+                    ottPlatform = primary.ottPlatform ?: others.firstNotNullOfOrNull { it.ottPlatform },
+                    movieLinks = mergedMovieLinks,
+                    seasons = seasonsByNum.values.sortedBy { it.seasonNumber }
+                )
+                val maxOrder = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
+                val saved = repo.saveContentItem(ChunkCodec.computeUnifiedSaveState(mergedItem, maxOrder))
+                others.forEach { repo.deleteContentItem(it) }
+                val removedIds = others.map { it.id }.toSet()
+                _uiState.update { st ->
+                    st.copy(contentList = st.contentList.filterNot { removedIds.contains(it.id) }.map { if (it.id == saved.id) saved else it })
+                }
+                showToast("Merged ${candidates.size} items into '${saved.title}'")
+            } catch (e: Exception) {
+                showToast("Merge failed: ${e.message}")
+            }
+        }
+    }
+
+    fun addContentToCollection(contentId: String, collectionTitle: String) {
+        viewModelScope.launch {
+            try {
+                val col = _uiState.value.collections.find { it.title.equals(collectionTitle, true) }
+                if (col == null) {
+                    val created = AppCollection(
+                        id = "col_${System.currentTimeMillis()}",
+                        title = collectionTitle,
+                        contentIds = listOf(contentId),
+                        order = _uiState.value.collections.size + 1,
+                        createdAt = ChunkCodec.getNowUtcIso()
+                    )
+                    repo.saveCollection(created)
+                } else if (!col.contentIds.contains(contentId)) {
+                    repo.saveCollection(col.copy(contentIds = listOf(contentId) + col.contentIds))
+                }
+                _uiState.update { it.copy(collections = repo.fetchCollections()) }
+                showToast("Added to '$collectionTitle'")
+            } catch (e: Exception) {
+                showToast("Collection add failed: ${e.message}")
+            }
+        }
+    }
+
+    fun searchTmdb(query: String, type: String = "multi") {
         if (query.isBlank()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSearchingTmdb = true) }
-            val res = ApiClient.searchTmdb(query)
-            res.onSuccess { list ->
+            ApiClient.searchTmdb(query, type).onSuccess { list ->
                 _uiState.update { it.copy(isSearchingTmdb = false, tmdbResults = list) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isSearchingTmdb = false) }
@@ -1019,15 +1495,52 @@ class AdminViewModel(
         _uiState.update { it.copy(tmdbResults = emptyList()) }
     }
 
-    fun findYoutubeTrailer(title: String, onResult: (String) -> Unit) {
+    fun masterFetchTmdbDetails(tmdbId: Int, type: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingTmdb = true) }
+            val detailRes = ApiClient.getTmdbFullDetails(tmdbId, type)
+            detailRes.onSuccess { details ->
+                var finalDetails = details
+                if (finalDetails.trailerUrl.isNullOrBlank()) {
+                    val kc = ApiClient.fetchKinocheckTrailer(tmdbId, type)
+                    if (kc != null) {
+                        finalDetails = finalDetails.copy(trailerUrl = kc.first, trailerTitle = kc.second)
+                    }
+                }
+                val seasons = if (finalDetails.type == "series") {
+                    ApiClient.getTmdbTvSeasons(tmdbId).getOrDefault(emptyList())
+                } else emptyList()
+                _uiState.update { it.copy(isSearchingTmdb = false) }
+                onDone(finalDetails, seasons)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSearchingTmdb = false) }
+                showToast("Master Fetch failed: ${err.message}")
+            }
+        }
+    }
+
+    fun masterFetchByImdb(imdbUrlOrId: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
+        if (imdbUrlOrId.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingTmdb = true) }
+            ApiClient.findTmdbByImdb(imdbUrlOrId).onSuccess { found ->
+                masterFetchTmdbDetails(found.id, found.type, onDone)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSearchingTmdb = false) }
+                showToast("IMDb lookup failed: ${err.message}")
+            }
+        }
+    }
+
+    fun findYoutubeTrailer(title: String, onResult: (String, String?) -> Unit) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            val res = ApiClient.searchYoutube("$title official trailer")
-            res.onSuccess { json ->
+            ApiClient.searchYoutube("$title official trailer").onSuccess { json ->
                 val url = json.optString("url")
+                val vTitle = json.optString("title").takeIf { it.isNotBlank() }
                 if (url.isNotBlank()) {
-                    onResult(url)
-                    showToast("Found trailer: ${json.optString("title")}")
+                    onResult(url, vTitle)
+                    showToast("Found trailer: ${vTitle ?: url}")
                 }
             }.onFailure { err ->
                 showToast("YouTube lookup failed: ${err.message}")
@@ -1035,43 +1548,38 @@ class AdminViewModel(
         }
     }
 
+    fun findYoutubeTrailer(title: String, onResult: (String) -> Unit) = findYoutubeTrailer(title) { url, _ -> onResult(url) }
+
     fun fetchImdbDetails(imdbUrlOrId: String, onResult: (title: String?, overview: String?, runtime: String?, genres: List<String>) -> Unit) {
         if (imdbUrlOrId.isBlank()) return
         viewModelScope.launch {
-            val res = ApiClient.fetchImdb(imdbUrlOrId)
-            res.onSuccess { json ->
+            ApiClient.fetchImdb(imdbUrlOrId).onSuccess { json ->
                 val name = json.optString("name").takeIf { it.isNotBlank() }
-                val summary = json.optString("summary")
-                    .replace(Regex("<[^>]*>"), "")
-                    .trim()
-                    .takeIf { it.isNotBlank() }
+                val summary = json.optString("summary").replace(Regex("<[^>]*>"), "").trim().takeIf { it.isNotBlank() }
                 val runtimeInt = json.optInt("averageRuntime", json.optInt("runtime", 0))
                 val runtimeStr = if (runtimeInt > 0) "${runtimeInt} min" else null
                 val genresArr = json.optJSONArray("genres")
-                val gList = mutableListOf<String>()
-                if (genresArr != null) {
-                    for (i in 0 until genresArr.length()) {
-                        gList.add(genresArr.optString(i))
-                    }
-                }
+                val gList = (0 until (genresArr?.length() ?: 0)).mapNotNull { genresArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
                 onResult(name, summary, runtimeStr, gList)
                 showToast("IMDb metadata loaded")
-            }.onFailure { err ->
-                showToast("IMDb fetch failed: ${err.message}")
-            }
+            }.onFailure { err -> showToast("IMDb fetch failed: ${err.message}") }
+        }
+    }
+
+    fun detectLinkMetadataOnBlur(url: String, onDetected: (LinkCheckResult) -> Unit) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            ApiClient.checkLinkHealth(url, force = false).onSuccess { onDetected(it) }
         }
     }
 
     fun shortenLinkTinyUrl(url: String, onResult: (String) -> Unit) {
         if (url.isBlank()) return
         viewModelScope.launch {
-            val res = ApiClient.shortenTinyUrl(url)
-            res.onSuccess { short ->
+            ApiClient.shortenTinyUrl(url).onSuccess { short ->
                 onResult(short)
                 showToast("Shortened with TinyURL")
-            }.onFailure { err ->
-                showToast("TinyURL failed: ${err.message}")
-            }
+            }.onFailure { err -> showToast("TinyURL failed: ${err.message}") }
         }
     }
 
@@ -1080,9 +1588,8 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isExtractingLinks = true, extractedLinks = emptyList()) }
             val trimmed = url.trim()
-            if (trimmed.contains("mdrive", ignoreCase = true) || trimmed.contains("mdrvie", ignoreCase = true)) {
-                val res = ApiClient.extractMDrive(trimmed)
-                res.onSuccess { list ->
+            if (trimmed.contains("mdrive", true) || trimmed.contains("mdrvie", true)) {
+                ApiClient.extractMDrive(trimmed).onSuccess { list ->
                     _uiState.update { it.copy(isExtractingLinks = false, extractedLinks = list) }
                     if (list.isEmpty()) showToast("No HubCloud links found on page")
                 }.onFailure { err ->
@@ -1090,14 +1597,14 @@ class AdminViewModel(
                     showToast("MDrive extract failed: ${err.message}")
                 }
             } else {
-                val res = ApiClient.extractHubCloud(trimmed, force = true)
-                res.onSuccess { json ->
+                ApiClient.extractHubCloud(trimmed, force = true).onSuccess { json ->
                     val directUrl = json.optString("url").ifBlank { trimmed }
                     val title = json.optString("title").ifBlank { json.optString("original_title") }.ifBlank { "Extracted File" }
                     val size = json.optString("size")
                     val unit = json.optString("unit").ifBlank { "MB" }
-                    val candidate = ExtractedLinkCandidate(title = title, url = directUrl, size = size, unit = unit)
-                    _uiState.update { it.copy(isExtractingLinks = false, extractedLinks = listOf(candidate)) }
+                    _uiState.update {
+                        it.copy(isExtractingLinks = false, extractedLinks = listOf(ExtractedLinkCandidate(title, directUrl, size, unit)))
+                    }
                 }.onFailure { err ->
                     _uiState.update { it.copy(isExtractingLinks = false) }
                     showToast("Extract failed: ${err.message}")
@@ -1110,7 +1617,607 @@ class AdminViewModel(
         _uiState.update { it.copy(extractedLinks = emptyList()) }
     }
 
-    // ==================== CATALOG ERROR LINKS SCANNER ====================
+    // ==================== BATCH FETCH MISSING MEDIA & LINKS ====================
+
+    fun batchFetchMissingMedia(items: List<ContentItem>) {
+        if (items.isEmpty() || _uiState.value.isBatchFetching) return
+        val prefs = _uiState.value.batchMediaPrefs
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBatchFetching = true, batchFetchProgress = 0 to items.size) }
+            val genresMap = _uiState.value.genres.associateBy { it.name.lowercase(Locale.US) }
+            val langsMap = _uiState.value.languages.associateBy { it.name.lowercase(Locale.US) }
+            val updatedList = mutableListOf<ContentItem>()
+            items.forEachIndexed { idx, item ->
+                _uiState.update { it.copy(batchFetchProgress = (idx + 1) to items.size) }
+                val res = ApiClient.searchTmdb(item.title, if (item.type == "series") "tv" else "movie").getOrNull()
+                val match = res?.firstOrNull { it.year == item.year } ?: res?.firstOrNull()
+                if (match != null) {
+                    val details = ApiClient.getTmdbFullDetails(match.id, item.type).getOrNull() ?: match
+                    val matchedGenres = details.genres.mapNotNull { genresMap[it.lowercase(Locale.US)]?.id }
+                    val matchedLangs = details.languages.mapNotNull { langsMap[it.lowercase(Locale.US)]?.id }
+                    val nextItem = item.copy(
+                        title = if (prefs.fetchTitle && details.title.isNotBlank()) details.title else item.title,
+                        posterUrl = if (prefs.fetchPoster && item.posterUrl.isBlank()) details.posterUrl else item.posterUrl,
+                        backdropUrl = if (prefs.fetchBackdrop && item.backdropUrl.isNullOrBlank()) details.backdropUrl else item.backdropUrl,
+                        description = if (prefs.fetchDescription && item.description.isBlank()) details.overview else item.description,
+                        trailerUrl = if (prefs.fetchTrailer && item.trailerUrl.isBlank()) (details.trailerUrl ?: item.trailerUrl) else item.trailerUrl,
+                        imdbLink = if (prefs.fetchImdbLink && item.imdbLink.isNullOrBlank() && !details.imdbId.isNullOrBlank()) "https://www.imdb.com/title/${details.imdbId}/" else item.imdbLink,
+                        imdbRating = if (prefs.fetchImdbRating && item.imdbRating.isNullOrBlank()) details.voteAverage else item.imdbRating,
+                        runtime = if (prefs.fetchRuntime && item.runtime.isNullOrBlank()) details.runtime else item.runtime,
+                        country = if (prefs.fetchCountry && item.country.isNullOrBlank()) details.country else item.country,
+                        releaseDate = if (prefs.fetchReleaseDate && item.releaseDate.isNullOrBlank()) details.releaseDate else item.releaseDate,
+                        ottPlatform = if (prefs.fetchOttPlatform && item.ottPlatform.isNullOrBlank()) details.ottPlatform else item.ottPlatform,
+                        cast = if (prefs.fetchCast && item.cast.isEmpty() && details.cast.isNotEmpty()) details.cast else item.cast,
+                        genreIds = if (prefs.fetchGenres && item.genreIds.isEmpty() && matchedGenres.isNotEmpty()) matchedGenres else item.genreIds,
+                        languageIds = if (prefs.fetchLanguages && item.languageIds.isEmpty() && matchedLangs.isNotEmpty()) matchedLangs else item.languageIds
+                    )
+                    runCatching { repo.saveContentItem(nextItem) }.onSuccess { updatedList.add(it) }
+                }
+            }
+            val map = updatedList.associateBy { it.id }
+            _uiState.update { st ->
+                st.copy(
+                    isBatchFetching = false,
+                    batchFetchProgress = null,
+                    contentList = st.contentList.map { map[it.id] ?: it }
+                )
+            }
+            showToast("Batch updated ${updatedList.size} item(s)")
+        }
+    }
+
+    // ==================== QUALITY UPGRADE ALERTS ====================
+
+    fun scanQualityUpgrades() {
+        val candidates = _uiState.value.contentList.filter { item ->
+            if (item.type != "movie") return@filter false
+            val text = item.movieLinks.joinToString(" ") { "${it.name} ${it.url}" }.lowercase(Locale.US)
+            val isLowPrint = Regex("""\b(cam|camrip|hdcam|predvd|pre-dvd|telesync|hdts|480p)\b""").containsMatchIn(text) &&
+                !Regex("""\b(1080p|2160p|4k|web-dl|bluray)\b""").containsMatchIn(text)
+            item.movieLinks.isEmpty() || isLowPrint
+        }.take(25)
+        if (candidates.isEmpty()) {
+            showToast("No CAM / low-quality items found in catalog")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningUpgrades = true, upgradeCandidates = emptyList()) }
+            val found = mutableListOf<UpgradeCandidate>()
+            for (c in candidates) {
+                val wf = executeWaterfallSearchInternal(c.title, c.year, "movie", stopAfterFound = true)
+                if (wf.links.isNotEmpty() && wf.hasHdVersion) {
+                    val qSummary = listOfNotNull(
+                        if (wf.has480p) "480p" else null,
+                        if (wf.has720p) "720p" else null,
+                        if (wf.has1080p) "1080p" else null,
+                        if (wf.has2160p) "4K" else null
+                    ).joinToString(" • ")
+                    found.add(
+                        UpgradeCandidate(
+                            content = c,
+                            currentMaxQuality = if (c.movieLinks.isEmpty()) "Missing" else "CAM / SD",
+                            currentLinksCount = c.movieLinks.size,
+                            newLinks = wf.links,
+                            newProvider = wf.providerUsed,
+                            newQualitySummary = qSummary,
+                            detectedLanguages = wf.detectedLanguages,
+                            printQuality = wf.printQuality,
+                            subtitles = wf.subtitles,
+                            sampleUrl = wf.sampleUrl
+                        )
+                    )
+                }
+            }
+            _uiState.update { it.copy(isScanningUpgrades = false, upgradeCandidates = found) }
+            showToast("Found ${found.size} HD upgrade(s)")
+        }
+    }
+
+    fun toggleUpgradeCandidateSelection(contentId: String) {
+        _uiState.update { st ->
+            st.copy(
+                upgradeCandidates = st.upgradeCandidates.map {
+                    if (it.content.id == contentId) it.copy(selected = !it.selected) else it
+                }
+            )
+        }
+    }
+
+    fun applySelectedUpgrades() {
+        val selected = _uiState.value.upgradeCandidates.filter { it.selected }
+        if (selected.isEmpty()) return
+        viewModelScope.launch {
+            val savedItems = mutableListOf<ContentItem>()
+            for (cand in selected) {
+                val hdQual = _uiState.value.qualities.firstOrNull {
+                    it.name.contains("WEB-DL", true) || it.name.contains("HD", true)
+                }
+                val updated = cand.content.copy(
+                    movieLinks = cand.newLinks,
+                    qualityId = hdQual?.id ?: cand.content.qualityId,
+                    subtitles = cand.subtitles || cand.content.subtitles,
+                    sampleUrl = cand.sampleUrl ?: cand.content.sampleUrl,
+                    isUpcoming = false
+                )
+                runCatching { repo.saveContentItem(updated) }.onSuccess { savedItems.add(it) }
+            }
+            val map = savedItems.associateBy { it.id }
+            val upgradedIds = savedItems.map { it.id }.toSet()
+            _uiState.update { st ->
+                st.copy(
+                    contentList = st.contentList.map { map[it.id] ?: it },
+                    upgradeCandidates = st.upgradeCandidates.filterNot { upgradedIds.contains(it.content.id) }
+                )
+            }
+            showToast("Upgraded ${savedItems.size} item(s) to HD")
+        }
+    }
+
+    // ==================== CONTENT SHARE, EMAIL, PUSH & GITHUB EXPORT ====================
+
+    fun prepareContentShare(
+        content: ContentItem,
+        seasonNumber: Int? = null,
+        onReady: (List<Pair<String, String>>) -> Unit
+    ) {
+        viewModelScope.launch {
+            showToast("Extracting & shortening share links...")
+            val rawLinks = when {
+                content.type == "movie" -> content.movieLinks
+                seasonNumber != null -> {
+                    val s = content.seasons.find { it.seasonNumber == seasonNumber }
+                    (s?.zipLinks.orEmpty() + s?.mkvLinks.orEmpty() + s?.episodes?.flatMap { it.links }.orEmpty()).take(8)
+                }
+                else -> content.seasons.flatMap { it.zipLinks + it.mkvLinks }.take(6)
+            }
+            val out = mutableListOf<Pair<String, String>>()
+            for (lnk in rawLinks) {
+                if (lnk.url.isBlank()) continue
+                val direct = ApiClient.extractHubCloudDirectLink(lnk.url).getOrNull()?.optString("url")
+                    ?.takeIf { it.startsWith("http") } ?: lnk.url
+                val tiny = ApiClient.shortenTinyUrl(direct).getOrNull() ?: direct
+                val label = listOfNotNull(lnk.name.ifBlank { null }, if (lnk.size.isNotBlank()) "${lnk.size} ${lnk.unit}" else null)
+                    .joinToString(" ")
+                    .ifBlank { "Download Link" }
+                out.add(label to tiny)
+            }
+            onReady(out)
+        }
+    }
+
+    fun sendContentPushAlert(content: ContentItem) {
+        viewModelScope.launch {
+            ApiClient.sendNotification(
+                title = "New Release: ${content.title}",
+                body = "Now streaming on MovizNow (${content.year}). Tap to watch or download!",
+                targetAudience = "all",
+                targetUserIds = emptyList(),
+                posterUrl = content.posterUrl.ifBlank { null },
+                contentId = content.id,
+                contentType = content.type
+            ).onSuccess {
+                showToast("Push notification sent for ${content.title}")
+            }.onFailure { showToast("Push failed: ${it.message}") }
+        }
+    }
+
+    fun sendContentEmailAlertTo50(content: ContentItem) {
+        viewModelScope.launch {
+            var description = content.description
+            if (description.isBlank()) {
+                val match = ApiClient.searchTmdb(content.title, if (content.type == "series") "tv" else "movie")
+                    .getOrNull()?.firstOrNull()
+                if (match != null && match.overview.isNotBlank()) description = match.overview
+            }
+            val recipients = _uiState.value.users
+                .filter {
+                    it.email.isNotBlank() &&
+                        !it.email.endsWith("@moviznow.com") &&
+                        it.emailNotificationsEnabled &&
+                        !it.emailNotificationsDisabled &&
+                        !it.isEmailUnsubscribed &&
+                        it.status != "deleted"
+                }
+                .sortedBy { it.lastActive ?: "" }
+                .take(50)
+            if (recipients.isEmpty()) {
+                showToast("No eligible email subscribers found")
+                return@launch
+            }
+            val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
+            ApiClient.sendMovieEmailNotification(
+                movieTitle = content.title,
+                moviePoster = content.posterUrl,
+                movieDescription = description,
+                contentId = content.id,
+                contentType = content.type,
+                year = content.year,
+                quality = qualName,
+                recipientEmails = recipients.map { it.email },
+                targetUserIds = recipients.map { it.uid }
+            ).onSuccess {
+                showToast("Movie email dispatched to ${recipients.size} least-active users")
+            }.onFailure { showToast("Email alert failed: ${it.message}") }
+        }
+    }
+
+    fun triggerGitHubExport() {
+        val token = _uiState.value.appSettings.githubToken
+        val repoPath = _uiState.value.appSettings.githubRepo
+        if (token.isBlank() || repoPath.isBlank()) {
+            showToast("Configure GitHub Token & Repo in Admin Settings first")
+            return
+        }
+        viewModelScope.launch {
+            ApiClient.triggerGitHubExportWorkflow(token, repoPath)
+                .onSuccess { showToast("GitHub Daily Export workflow dispatched!") }
+                .onFailure { showToast("GitHub dispatch failed: ${it.message}") }
+        }
+    }
+
+    // ==================== LINKCHECKERMODAL, WATERFALL & CATALOG EXPLORER ====================
+
+    fun loadCatalogPosts(provider: String, query: String, page: Int = 1) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingCatalog = true) }
+            val d = _uiState.value.domainSettings
+            val domain = when (provider.lowercase(Locale.US)) {
+                "filmygo" -> d.filmygo
+                "moviesdrive" -> d.moviesdrive
+                "hdhub4u" -> d.hdhub4u
+                "skymovies" -> d.skymovies
+                else -> d.filmyfly
+            }
+            ApiClient.scrapeProviderPosts(provider, domain, query, page).onSuccess { posts ->
+                val libTitles = _uiState.value.contentList
+                val matched = posts.map { post ->
+                    val (cleanTitle, yr) = ChunkCodec.extractTitleAndYear(post.title)
+                    val found = libTitles.firstOrNull { c ->
+                        c.title.equals(cleanTitle, ignoreCase = true) && (yr == null || c.year == yr || kotlin.math.abs(c.year - yr) <= 1)
+                    }
+                    post.copy(
+                        isAvailableInLibrary = found != null,
+                        matchedContentId = found?.id,
+                        matchedContentTitle = found?.title
+                    )
+                }
+                _uiState.update { it.copy(isLoadingCatalog = false, catalogPosts = matched) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoadingCatalog = false) }
+                showToast("Catalog load error: ${err.message}")
+            }
+        }
+    }
+
+    fun inspectLinksInLinkChecker(rawText: String, targetContent: ContentItem? = null) {
+        val urls = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            .findAll(rawText)
+            .map { ChunkCodec.normalizeHubcloudDomain(it.value.trimEnd('.', ',', ';', ')'), _uiState.value.domainSettings.hubcloud) }
+            .filterNot { ChunkCodec.isHubcloudRecoveryLink(it) }
+            .distinct()
+            .toList()
+        if (urls.isEmpty()) {
+            showToast("No valid URLs found to check")
+            return
+        }
+        linkCheckerJob?.cancel()
+        linkCheckerJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRunningLinkChecker = true,
+                    linkCheckerResults = emptyList(),
+                    linkCheckerLogs = listOf("Checking ${urls.size} URL(s)...")
+                )
+            }
+            val collected = mutableListOf<LinkCheckResult>()
+            val chunks = urls.chunked(12)
+            for (batch in chunks) {
+                val res = ApiClient.checkLinksBatchDetailed(batch, force = false).getOrNull()
+                if (res != null) {
+                    val scored = res.map { r ->
+                        val warnings = mutableListOf<String>()
+                        var score = if (r.ok) 85 else 15
+                        if (targetContent != null && !r.fileName.isNullOrBlank()) {
+                            val (fnTitle, fnYear) = ChunkCodec.extractTitleAndYear(r.fileName)
+                            if (fnTitle.isNotBlank() && !r.fileName.contains(targetContent.title.take(5), true)) {
+                                warnings.add("Title mismatch vs '${targetContent.title}'")
+                                score -= 25
+                            }
+                            if (fnYear != null && kotlin.math.abs(fnYear - targetContent.year) > 1) {
+                                warnings.add("Year mismatch ($fnYear vs ${targetContent.year})")
+                                score -= 20
+                            }
+                        }
+                        if (r.isSample) {
+                            warnings.add("Sample Clip Detected")
+                        }
+                        r.copy(confidenceScore = score.coerceIn(0, 100), mismatchWarnings = warnings)
+                    }
+                    collected.addAll(scored)
+                }
+                _uiState.update { it.copy(linkCheckerResults = collected.toList()) }
+            }
+            _uiState.update {
+                it.copy(
+                    isRunningLinkChecker = false,
+                    linkCheckerLogs = it.linkCheckerLogs + "Done: ${collected.count { r -> r.ok }} working / ${collected.size} total."
+                )
+            }
+        }
+    }
+
+    fun stopLinkChecker() {
+        linkCheckerJob?.cancel()
+        linkCheckerJob = null
+        _uiState.update { it.copy(isRunningLinkChecker = false) }
+    }
+
+    fun runWaterfallBatchImport(queriesRaw: String) {
+        val lines = queriesRaw.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (lines.isEmpty()) return
+        linkCheckerJob?.cancel()
+        linkCheckerJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRunningLinkChecker = true,
+                    linkCheckerLogs = listOf("Starting 5-Stage Waterfall Import for ${lines.size} title(s)..."),
+                    batchReviewItems = emptyList()
+                )
+            }
+            val reviewList = mutableListOf<BatchReviewItem>()
+            for ((idx, line) in lines.withIndex()) {
+                val (cleanTitle, year) = ChunkCodec.extractTitleAndYear(line)
+                _uiState.update { it.copy(linkCheckerLogs = it.linkCheckerLogs + "[${idx + 1}/${lines.size}] Searching: $cleanTitle (${year ?: "Any"})") }
+                val wf = executeWaterfallSearchInternal(cleanTitle, year, "movie", stopAfterFound = false)
+                val tmdb = wf.tmdbData
+                val dup = _uiState.value.contentList.firstOrNull {
+                    it.title.equals(tmdb?.title ?: cleanTitle, true) && (year == null || it.year == year || kotlin.math.abs(it.year - year) <= 1)
+                }
+                val item = BatchReviewItem(
+                    id = "br_${System.currentTimeMillis()}_$idx",
+                    originalQuery = line,
+                    sourceTitle = tmdb?.title ?: cleanTitle,
+                    title = tmdb?.title ?: cleanTitle,
+                    year = tmdb?.year ?: year ?: 2026,
+                    type = tmdb?.type ?: "movie",
+                    imdbId = tmdb?.imdbId,
+                    tmdbId = tmdb?.id,
+                    posterUrl = tmdb?.posterUrl.orEmpty(),
+                    backdropUrl = tmdb?.backdropUrl,
+                    description = tmdb?.overview.orEmpty(),
+                    cast = tmdb?.cast.orEmpty(),
+                    runtime = tmdb?.runtime,
+                    country = tmdb?.country,
+                    imdbRating = tmdb?.voteAverage,
+                    releaseDate = tmdb?.releaseDate,
+                    trailerUrl = tmdb?.trailerUrl.orEmpty(),
+                    trailerTitle = tmdb?.trailerTitle,
+                    sampleUrl = wf.sampleUrl,
+                    ottPlatform = tmdb?.ottPlatform,
+                    subtitles = wf.subtitles,
+                    links = wf.links,
+                    isComplete = wf.isComplete,
+                    providerUsed = wf.providerUsed,
+                    isDuplicate = dup != null,
+                    existingContentId = dup?.id,
+                    selected = wf.links.isNotEmpty()
+                )
+                reviewList.add(item)
+                _uiState.update {
+                    it.copy(
+                        batchReviewItems = reviewList.toList(),
+                        linkCheckerLogs = it.linkCheckerLogs + wf.logs
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isRunningLinkChecker = false,
+                    showBatchReviewModal = reviewList.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    private suspend fun executeWaterfallSearchInternal(
+        cleanTitle: String,
+        year: Int?,
+        type: String,
+        stopAfterFound: Boolean
+    ): WaterfallSearchResult {
+        val logs = mutableListOf<String>()
+        val tmdbHit = ApiClient.searchTmdb(cleanTitle, if (type == "series") "tv" else "multi").getOrNull()
+            ?.let { list -> list.firstOrNull { year == null || it.year == year } ?: list.firstOrNull() }
+        val tmdbDetails = if (tmdbHit != null) {
+            ApiClient.getTmdbFullDetails(tmdbHit.id, tmdbHit.type).getOrNull() ?: tmdbHit
+        } else null
+        val queryTitle = tmdbDetails?.title ?: cleanTitle
+        val queryYear = tmdbDetails?.year ?: year
+        val targetType = tmdbDetails?.type ?: type
+        val d = _uiState.value.domainSettings
+
+        val stages = listOf(
+            "FilmyGo" to d.filmygo,
+            "MoviesDrive" to d.moviesdrive,
+            "HDHub4U" to d.hdhub4u,
+            "SkyMoviesHD" to d.skymovies,
+            "FilmyFly" to d.filmyfly
+        )
+
+        val allChecked = mutableListOf<LinkCheckResult>()
+        var usedProvider = ""
+        for ((providerName, domain) in stages) {
+            logs.add("Querying $providerName ($domain) for '$queryTitle'...")
+            val posts = ApiClient.scrapeProviderPosts(providerName, domain, queryTitle, 1).getOrDefault(emptyList())
+            val matchedPost = posts.firstOrNull { p ->
+                p.title.contains(queryTitle.take(6), true) && (queryYear == null || p.year == null || kotlin.math.abs(p.year - queryYear) <= 1)
+            } ?: posts.firstOrNull { it.title.contains(queryTitle.take(5), true) }
+            if (matchedPost != null) {
+                usedProvider = providerName
+                val hits = ApiClient.scrapeProviderPostLinks(providerName, matchedPost.url).getOrDefault(emptyList())
+                val expandedUrls = mutableListOf<String>()
+                for (h in hits.take(10)) {
+                    val lower = h.url.lowercase(Locale.US)
+                    if (lower.contains("mdrive", true) || lower.contains("mdrvie", true)) {
+                        ApiClient.extractMDrive(h.url).getOrDefault(emptyList()).forEach { mh ->
+                            if (!mh.url.contains("gdflix", true)) expandedUrls.add(mh.url)
+                        }
+                    } else if (lower.contains("howblogs") || lower.contains("filesdl")) {
+                        expandedUrls.add(ApiClient.unwrapIntermediateLink(h.url))
+                    } else {
+                        expandedUrls.add(h.url)
+                    }
+                }
+                val validHubUrls = expandedUrls
+                    .filter { !ChunkCodec.isHubcloudRecoveryLink(it) }
+                    .map { ChunkCodec.normalizeHubcloudDomain(it, d.hubcloud) }
+                    .distinct()
+                    .take(12)
+                if (validHubUrls.isNotEmpty()) {
+                    val checked = ApiClient.checkLinksBatchDetailed(validHubUrls, force = false).getOrDefault(emptyList())
+                    allChecked.addAll(checked.filter { it.ok })
+                    val working = allChecked.filter { !it.isSample && ChunkCodec.isHubcloudLibraryLink(it.url) }
+                    val has480 = working.any { ChunkCodec.getItemQualityCategory(it) == "480p" }
+                    val has720 = working.any { ChunkCodec.getItemQualityCategory(it) == "720p" }
+                    val has1080 = working.any { ChunkCodec.getItemQualityCategory(it) == "1080p" }
+                    if (stopAfterFound && working.isNotEmpty()) break
+                    if (has480 && has720 && has1080) break
+                }
+            }
+        }
+
+        val workingLibs = allChecked.filter { it.ok && !it.isSample && ChunkCodec.isHubcloudLibraryLink(it.url) }
+            .distinctBy { ChunkCodec.normalizeUrl(it.url) }
+        val linkDefs = workingLibs.mapIndexed { idx, r ->
+            val qCat = ChunkCodec.getItemQualityCategory(r)
+            val szText = r.fileSizeText.orEmpty()
+            val num = szText.replace(Regex("[^0-9.]"), "")
+            val unit = if (szText.contains("GB", true)) "GB" else "MB"
+            LinkDef(
+                id = "wf_${System.currentTimeMillis()}_$idx",
+                name = buildString {
+                    append(qCat)
+                    if (r.isHevc) append(" HEVC")
+                },
+                url = ChunkCodec.getHubcloudLibraryUrl(r.url, r.finalUrl, d.hubcloud),
+                size = num,
+                unit = unit,
+                season = r.season,
+                episode = r.episode
+            )
+        }
+        val sampleRes = allChecked.firstOrNull { it.isSample }
+        return WaterfallSearchResult(
+            links = linkDefs,
+            results = allChecked,
+            tmdbData = tmdbDetails,
+            detectedLanguages = allChecked.mapNotNull { it.audioLabel }.distinct(),
+            printQuality = allChecked.firstNotNullOfOrNull { it.printQualityLabel },
+            subtitles = allChecked.any { !it.subtitleLabel.isNullOrBlank() },
+            sampleUrl = sampleRes?.url,
+            providerUsed = usedProvider.ifBlank { "None" },
+            isComplete = workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "720p" } &&
+                workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "1080p" },
+            has480p = workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "480p" },
+            has720p = workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "720p" },
+            has1080p = workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "1080p" },
+            has2160p = workingLibs.any { ChunkCodec.getItemQualityCategory(it) == "2160p" },
+            hasHdVersion = workingLibs.any { ChunkCodec.getItemQualityCategory(it) in setOf("720p", "1080p", "2160p") },
+            logs = logs
+        )
+    }
+
+    fun dismissBatchReviewModal() {
+        _uiState.update { it.copy(showBatchReviewModal = false) }
+    }
+
+    fun openBatchReviewModal() {
+        _uiState.update { it.copy(showBatchReviewModal = true) }
+    }
+
+    fun updateBatchReviewItem(updated: BatchReviewItem) {
+        _uiState.update { st ->
+            st.copy(batchReviewItems = st.batchReviewItems.map { if (it.id == updated.id) updated else it })
+        }
+    }
+
+    fun commitBatchReviewItemsToLibrary() {
+        val selected = _uiState.value.batchReviewItems.filter { it.selected && it.title.isNotBlank() }
+        if (selected.isEmpty()) {
+            showToast("No items selected in review")
+            return
+        }
+        viewModelScope.launch {
+            var maxOrder = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
+            val admin = _uiState.value.currentAdmin
+            val toSave = selected.map { br ->
+                maxOrder++
+                val existing = br.existingContentId?.let { eid -> _uiState.value.contentList.find { it.id == eid } }
+                val base = existing?.copy(
+                    movieLinks = (existing.movieLinks + br.links).distinctBy { ChunkCodec.normalizeUrl(it.url) },
+                    isUpcoming = false
+                ) ?: ContentItem(
+                    id = "",
+                    type = br.type,
+                    title = br.title,
+                    secondTitle = br.secondTitle,
+                    description = br.description,
+                    posterUrl = br.posterUrl,
+                    backdropUrl = br.backdropUrl,
+                    trailerUrl = br.trailerUrl,
+                    trailerTitle = br.trailerTitle,
+                    sampleUrl = br.sampleUrl,
+                    imdbLink = br.imdbId?.let { "https://www.imdb.com/title/$it/" },
+                    imdbRating = br.imdbRating,
+                    genreIds = br.genreIds,
+                    languageIds = br.languageIds,
+                    qualityId = br.qualityId,
+                    cast = br.cast,
+                    year = br.year,
+                    releaseDate = br.releaseDate,
+                    runtime = br.runtime,
+                    country = br.country,
+                    ottPlatform = br.ottPlatform,
+                    subtitles = br.subtitles,
+                    status = br.status,
+                    order = maxOrder,
+                    addedBy = admin?.uid,
+                    addedByRole = admin?.role,
+                    addedByName = admin?.effectiveName,
+                    movieLinks = br.links
+                )
+                ChunkCodec.computeUnifiedSaveState(base, maxOrder)
+            }
+            val saved = repo.saveContentItemsBatch(toSave)
+            _uiState.update { it.copy(showBatchReviewModal = false, batchReviewItems = emptyList()) }
+            showToast("Saved ${saved.size} batch item(s) to library")
+            loadAllAdminData(isManualRefresh = true)
+        }
+    }
+
+    fun deleteContent(item: ContentItem) {
+        viewModelScope.launch {
+            try {
+                repo.deleteContentItem(item)
+                _uiState.update { state -> state.copy(contentList = state.contentList.filterNot { it.id == item.id }) }
+                showToast("Deleted ${item.title}")
+            } catch (e: Exception) {
+                showToast("Delete failed: ${e.message}")
+            }
+        }
+    }
+
+    // ==================== CATALOG ERROR LINKS SCANNER (START / PAUSE / RESUME / STOP) ====================
+
+    fun pauseCatalogLinkScan() {
+        _uiState.update { it.copy(isPausedLinkScan = true) }
+        showToast("Link scan paused")
+    }
+
+    fun resumeCatalogLinkScan() {
+        _uiState.update { it.copy(isPausedLinkScan = false) }
+        showToast("Link scan resumed")
+    }
 
     fun startCatalogLinkScan(force: Boolean = false) {
         if (_uiState.value.isScanningCatalogLinks) return
@@ -1137,63 +2244,19 @@ class AdminViewModel(
             catalog.forEach { content ->
                 if (content.type == "movie") {
                     content.movieLinks.forEachIndexed { idx, lnk ->
-                        allTargets.add(
-                            ScanTarget(
-                                uid = "${content.id}_mov_$idx",
-                                content = content,
-                                listType = "movie",
-                                seasonIndex = null,
-                                episodeIndex = null,
-                                linkIndex = idx,
-                                location = "Movie Link",
-                                link = lnk
-                            )
-                        )
+                        allTargets.add(ScanTarget("${content.id}_mov_$idx", content, "movie", null, null, idx, "Movie Link", lnk))
                     }
                 } else {
                     content.seasons.forEachIndexed { sIdx, s ->
                         s.zipLinks.forEachIndexed { lIdx, lnk ->
-                            allTargets.add(
-                                ScanTarget(
-                                    uid = "${content.id}_s${sIdx}_zip_$lIdx",
-                                    content = content,
-                                    listType = "zip",
-                                    seasonIndex = sIdx,
-                                    episodeIndex = null,
-                                    linkIndex = lIdx,
-                                    location = "S${s.seasonNumber} ZIP",
-                                    link = lnk
-                                )
-                            )
+                            allTargets.add(ScanTarget("${content.id}_s${sIdx}_zip_$lIdx", content, "zip", sIdx, null, lIdx, "S${s.seasonNumber} ZIP", lnk))
                         }
                         s.mkvLinks.forEachIndexed { lIdx, lnk ->
-                            allTargets.add(
-                                ScanTarget(
-                                    uid = "${content.id}_s${sIdx}_mkv_$lIdx",
-                                    content = content,
-                                    listType = "mkv",
-                                    seasonIndex = sIdx,
-                                    episodeIndex = null,
-                                    linkIndex = lIdx,
-                                    location = "S${s.seasonNumber} MKV",
-                                    link = lnk
-                                )
-                            )
+                            allTargets.add(ScanTarget("${content.id}_s${sIdx}_mkv_$lIdx", content, "mkv", sIdx, null, lIdx, "S${s.seasonNumber} MKV", lnk))
                         }
                         s.episodes.forEachIndexed { eIdx, ep ->
                             ep.links.forEachIndexed { lIdx, lnk ->
-                                allTargets.add(
-                                    ScanTarget(
-                                        uid = "${content.id}_s${sIdx}_e${eIdx}_$lIdx",
-                                        content = content,
-                                        listType = "episode",
-                                        seasonIndex = sIdx,
-                                        episodeIndex = eIdx,
-                                        linkIndex = lIdx,
-                                        location = "S${s.seasonNumber} E${ep.episodeNumber}",
-                                        link = lnk
-                                    )
-                                )
+                                allTargets.add(ScanTarget("${content.id}_s${sIdx}_e${eIdx}_$lIdx", content, "episode", sIdx, eIdx, lIdx, "S${s.seasonNumber} E${ep.episodeNumber}", lnk))
                             }
                         }
                     }
@@ -1203,6 +2266,7 @@ class AdminViewModel(
             _uiState.update {
                 it.copy(
                     isScanningCatalogLinks = true,
+                    isPausedLinkScan = false,
                     linkScanProgress = 0,
                     linkScanTotal = allTargets.size,
                     catalogErrorLinks = emptyList()
@@ -1210,67 +2274,39 @@ class AdminViewModel(
             }
 
             val errorsFound = mutableListOf<CatalogErrorLink>()
-            // 1. Metadata validation immediately
             val urlTargets = mutableListOf<ScanTarget>()
             allTargets.forEach { t ->
                 if (t.link.url.isBlank()) {
                     errorsFound.add(
-                        CatalogErrorLink(
-                            uid = t.uid,
-                            contentId = t.content.id,
-                            contentTitle = t.content.title,
-                            contentType = t.content.type,
-                            listType = t.listType,
-                            seasonIndex = t.seasonIndex,
-                            episodeIndex = t.episodeIndex,
-                            linkIndex = t.linkIndex,
-                            location = t.location,
-                            link = t.link,
-                            errorDetail = "Missing URL",
-                            category = "Missing URL"
-                        )
+                        CatalogErrorLink(t.uid, t.content.id, t.content.title, t.content.year, t.content.type, t.listType, t.seasonIndex, t.episodeIndex, t.linkIndex, t.location, t.link, "Missing URL", "Missing URL", t.content.createdAt)
                     )
                 } else {
                     if (t.link.size.isBlank()) {
                         errorsFound.add(
-                            CatalogErrorLink(
-                                uid = "${t.uid}_size",
-                                contentId = t.content.id,
-                                contentTitle = t.content.title,
-                                contentType = t.content.type,
-                                listType = t.listType,
-                                seasonIndex = t.seasonIndex,
-                                episodeIndex = t.episodeIndex,
-                                linkIndex = t.linkIndex,
-                                location = t.location,
-                                link = t.link,
-                                errorDetail = "Missing Size",
-                                category = "Missing Size"
-                            )
+                            CatalogErrorLink("${t.uid}_size", t.content.id, t.content.title, t.content.year, t.content.type, t.listType, t.seasonIndex, t.episodeIndex, t.linkIndex, t.location, t.link, "Missing Size", "Missing Size", t.content.createdAt)
                         )
                     }
                     urlTargets.add(t)
                 }
             }
 
-            // 2. Batch HTTP probe chunks of 20 URLs via /api/check-links-batch
-            val chunkSize = 20
             var processed = allTargets.size - urlTargets.size
-            val chunks = urlTargets.chunked(chunkSize)
-
-            for (chunk in chunks) {
+            for (chunk in urlTargets.chunked(20)) {
+                while (_uiState.value.isPausedLinkScan) {
+                    delay(350)
+                }
                 val distinctUrls = chunk.map { it.link.url }.distinct()
                 val batchResult = ApiClient.checkLinksBatch(distinctUrls, force)
                 batchResult.onSuccess { map ->
                     chunk.forEach { t ->
-                        val res = map[t.link.url]
+                        val res = map[t.link.url] ?: map[ChunkCodec.normalizeHubcloudDomain(t.link.url)]
                         if (res != null && !res.ok) {
-                            val detail = "${res.statusLabel}: ${res.message}".trim()
                             errorsFound.add(
                                 CatalogErrorLink(
                                     uid = t.uid,
                                     contentId = t.content.id,
                                     contentTitle = t.content.title,
+                                    contentYear = t.content.year,
                                     contentType = t.content.type,
                                     listType = t.listType,
                                     seasonIndex = t.seasonIndex,
@@ -1278,8 +2314,9 @@ class AdminViewModel(
                                     linkIndex = t.linkIndex,
                                     location = t.location,
                                     link = t.link,
-                                    errorDetail = detail,
-                                    category = res.statusLabel.ifBlank { "Broken" }
+                                    errorDetail = "${res.statusLabel}: ${res.message}".trim(),
+                                    category = res.statusLabel.ifBlank { "BROKEN" },
+                                    createdAt = t.content.createdAt
                                 )
                             )
                         }
@@ -1287,47 +2324,97 @@ class AdminViewModel(
                 }.onFailure { err ->
                     chunk.forEach { t ->
                         errorsFound.add(
-                            CatalogErrorLink(
-                                uid = t.uid,
-                                contentId = t.content.id,
-                                contentTitle = t.content.title,
-                                contentType = t.content.type,
-                                listType = t.listType,
-                                seasonIndex = t.seasonIndex,
-                                episodeIndex = t.episodeIndex,
-                                linkIndex = t.linkIndex,
-                                location = t.location,
-                                link = t.link,
-                                errorDetail = err.message ?: "Scan network error",
-                                category = "Unavailable"
-                            )
+                            CatalogErrorLink(t.uid, t.content.id, t.content.title, t.content.year, t.content.type, t.listType, t.seasonIndex, t.episodeIndex, t.linkIndex, t.location, t.link, err.message ?: "Scan network error", "UNAVAILABLE", t.content.createdAt)
                         )
                     }
                 }
                 processed += chunk.size
                 _uiState.update {
-                    it.copy(
-                        linkScanProgress = processed.coerceAtMost(allTargets.size),
-                        catalogErrorLinks = errorsFound.toList()
-                    )
+                    it.copy(linkScanProgress = processed.coerceAtMost(allTargets.size), catalogErrorLinks = errorsFound.toList())
                 }
             }
 
             _uiState.update {
-                it.copy(
-                    isScanningCatalogLinks = false,
-                    linkScanProgress = allTargets.size,
-                    catalogErrorLinks = errorsFound.toList()
-                )
+                it.copy(isScanningCatalogLinks = false, isPausedLinkScan = false, linkScanProgress = allTargets.size, catalogErrorLinks = errorsFound.toList())
             }
             showToast("Link scan complete: ${errorsFound.size} issue(s) found")
+        }
+    }
+
+    fun recheckFilteredErrorLinks(subset: List<CatalogErrorLink>) {
+        if (subset.isEmpty()) return
+        viewModelScope.launch {
+            showToast("Re-checking ${subset.size} link(s)...")
+            val urls = subset.mapNotNull { it.link.url.takeIf { u -> u.isNotBlank() } }.distinct()
+            val map = ApiClient.checkLinksBatch(urls, force = true).getOrDefault(emptyMap())
+            val resolvedUids = mutableSetOf<String>()
+            subset.forEach { item ->
+                val res = map[item.link.url] ?: map[ChunkCodec.normalizeHubcloudDomain(item.link.url)]
+                if (res != null && res.ok && item.category != "Missing Size") {
+                    resolvedUids.add(item.uid)
+                }
+            }
+            _uiState.update { st ->
+                st.copy(catalogErrorLinks = st.catalogErrorLinks.filterNot { resolvedUids.contains(it.uid) })
+            }
+            showToast("Re-check complete: ${resolvedUids.size} recovered")
+        }
+    }
+
+    fun addManualLinkToContent(
+        contentId: String,
+        listType: String,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        name: String,
+        url: String,
+        size: String,
+        unit: String
+    ) {
+        val content = _uiState.value.contentList.find { it.id == contentId } ?: return
+        viewModelScope.launch {
+            val newLink = LinkDef(
+                id = "lnk_${System.currentTimeMillis()}",
+                name = name.trim(),
+                url = ChunkCodec.normalizeHubcloudDomain(url.trim()),
+                size = size.trim(),
+                unit = unit.ifBlank { "MB" }
+            )
+            val updated = when {
+                content.type == "movie" -> content.copy(movieLinks = content.movieLinks + newLink, isUpcoming = false)
+                else -> {
+                    val sNum = seasonNumber ?: 1
+                    val seasons = content.seasons.toMutableList()
+                    val sIdx = seasons.indexOfFirst { it.seasonNumber == sNum }
+                    if (sIdx < 0) {
+                        val newSeason = Season(id = "s$sNum", seasonNumber = sNum, zipLinks = if (listType == "zip") listOf(newLink) else emptyList(), mkvLinks = if (listType == "mkv") listOf(newLink) else emptyList())
+                        seasons.add(newSeason)
+                    } else {
+                        val curS = seasons[sIdx]
+                        seasons[sIdx] = when (listType) {
+                            "zip" -> curS.copy(zipLinks = curS.zipLinks + newLink, isUpcoming = false)
+                            "mkv" -> curS.copy(mkvLinks = curS.mkvLinks + newLink, isUpcoming = false)
+                            else -> {
+                                val epNum = episodeNumber ?: 1
+                                val eps = curS.episodes.toMutableList()
+                                val eIdx = eps.indexOfFirst { it.episodeNumber == epNum }
+                                if (eIdx >= 0) eps[eIdx] = eps[eIdx].copy(links = eps[eIdx].links + newLink, isUpcoming = false)
+                                else eps.add(com.moviznow.admin.data.model.Episode(id = "e$epNum", episodeNumber = epNum, title = "Episode $epNum", links = listOf(newLink), isUpcoming = false))
+                                curS.copy(episodes = eps.sortedBy { it.episodeNumber }, isUpcoming = false)
+                            }
+                        }
+                    }
+                    content.copy(seasons = seasons.sortedBy { it.seasonNumber })
+                }
+            }
+            saveContent(updated)
         }
     }
 
     fun stopCatalogLinkScan() {
         scanJob?.cancel()
         scanJob = null
-        _uiState.update { it.copy(isScanningCatalogLinks = false) }
+        _uiState.update { it.copy(isScanningCatalogLinks = false, isPausedLinkScan = false) }
         showToast("Link scan stopped")
     }
 
@@ -1337,7 +2424,7 @@ class AdminViewModel(
             try {
                 val updatedLink = errItem.link.copy(
                     name = newName.trim(),
-                    url = newUrl.trim(),
+                    url = ChunkCodec.normalizeHubcloudDomain(newUrl.trim()),
                     size = newSize.trim(),
                     unit = newUnit.trim().ifBlank { "MB" }
                 )
@@ -1366,14 +2453,7 @@ class AdminViewModel(
         viewModelScope.launch {
             val content = _uiState.value.contentList.find { it.id == errItem.contentId } ?: return@launch
             try {
-                val saved = repo.updateLinkInContent(
-                    content = content,
-                    listType = errItem.listType,
-                    seasonIndex = errItem.seasonIndex,
-                    episodeIndex = errItem.episodeIndex,
-                    linkIndex = errItem.linkIndex,
-                    replacement = null
-                )
+                val saved = repo.updateLinkInContent(content, errItem.listType, errItem.seasonIndex, errItem.episodeIndex, errItem.linkIndex, null)
                 _uiState.update { state ->
                     state.copy(
                         contentList = state.contentList.map { if (it.id == saved.id) saved else it },
@@ -1397,15 +2477,10 @@ class AdminViewModel(
             try {
                 var savedContent: ContentItem? = null
                 if (content.type == "movie") {
-                    val idx = content.movieLinks.indexOfFirst {
-                        it.id == report.linkId || it.url == report.linkUrl || it.name == report.linkName
-                    }
+                    val idx = content.movieLinks.indexOfFirst { it.id == report.linkId || it.url == report.linkUrl || it.name == report.linkName }
                     if (idx >= 0) {
                         val old = content.movieLinks[idx]
-                        savedContent = repo.updateLinkInContent(
-                            content, "movie", null, null, idx,
-                            old.copy(name = newName.trim().ifBlank { old.name }, url = newUrl.trim())
-                        )
+                        savedContent = repo.updateLinkInContent(content, "movie", null, null, idx, old.copy(name = newName.trim().ifBlank { old.name }, url = newUrl.trim()))
                     }
                 } else {
                     outer@ for ((sIdx, s) in content.seasons.withIndex()) {
@@ -1429,9 +2504,7 @@ class AdminViewModel(
                     }
                 }
                 if (savedContent != null) {
-                    _uiState.update { state ->
-                        state.copy(contentList = state.contentList.map { if (it.id == savedContent.id) savedContent else it })
-                    }
+                    _uiState.update { state -> state.copy(contentList = state.contentList.map { if (it.id == savedContent.id) savedContent else it }) }
                     resolveReportedLink(report)
                 } else {
                     showToast("Matching link index not found; open Content editor manually")
@@ -1451,9 +2524,7 @@ class AdminViewModel(
                 repo.saveGenre(id, name, order)
                 _uiState.update { it.copy(genres = repo.fetchGenres()) }
                 showToast("Genre saved")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1463,9 +2534,7 @@ class AdminViewModel(
                 repo.deleteGenre(id)
                 _uiState.update { it.copy(genres = it.genres.filterNot { g -> g.id == id }) }
                 showToast("Genre deleted")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1476,9 +2545,7 @@ class AdminViewModel(
                 repo.saveLanguage(id, name, order)
                 _uiState.update { it.copy(languages = repo.fetchLanguages()) }
                 showToast("Language saved")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1488,9 +2555,7 @@ class AdminViewModel(
                 repo.deleteLanguage(id)
                 _uiState.update { it.copy(languages = it.languages.filterNot { l -> l.id == id }) }
                 showToast("Language deleted")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1501,9 +2566,7 @@ class AdminViewModel(
                 repo.saveQuality(id, name, color, order)
                 _uiState.update { it.copy(qualities = repo.fetchQualities()) }
                 showToast("Quality saved")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1513,9 +2576,7 @@ class AdminViewModel(
                 repo.deleteQuality(id)
                 _uiState.update { it.copy(qualities = it.qualities.filterNot { q -> q.id == id }) }
                 showToast("Quality deleted")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1525,9 +2586,7 @@ class AdminViewModel(
                 repo.saveCollection(col)
                 _uiState.update { it.copy(collections = repo.fetchCollections()) }
                 showToast("Collection saved")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1554,9 +2613,7 @@ class AdminViewModel(
                 repo.deleteCollection(id)
                 _uiState.update { it.copy(collections = it.collections.filterNot { c -> c.id == id }) }
                 showToast("Collection deleted")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1662,9 +2719,7 @@ class AdminViewModel(
                 db.collection("users").document(user.uid).update("reported_links", updated).await()
                 showToast("Report marked resolved")
                 loadAllAdminData(isManualRefresh = true)
-            } catch (e: Exception) {
-                showToast("Failed: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Failed: ${e.message}") }
         }
     }
 
@@ -1689,9 +2744,7 @@ class AdminViewModel(
                 db.collection("users").document(user.uid).update("reported_links", remaining).await()
                 showToast("Report deleted")
                 loadAllAdminData(isManualRefresh = true)
-            } catch (e: Exception) {
-                showToast("Delete failed: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
         }
     }
 
@@ -1699,14 +2752,8 @@ class AdminViewModel(
         if (url.isBlank()) return
         viewModelScope.launch {
             _uiState.update { it.copy(linkCheckOutput = "Checking $url...") }
-            val res = ApiClient.checkLinkHealth(url, force = true)
-            res.onSuccess { json ->
-                val ok = json.optBoolean("ok", false) || json.optBoolean("working", false)
-                val statusLabel = json.optString("statusLabel").ifBlank { if (ok) "WORKING" else "BROKEN" }
-                val msg = json.optString("message").ifBlank { json.optString("detail") }
-                _uiState.update {
-                    it.copy(linkCheckOutput = "$statusLabel • $msg".trim())
-                }
+            ApiClient.checkLinkHealth(url, force = true).onSuccess { r ->
+                _uiState.update { it.copy(linkCheckOutput = "${r.statusLabel} • ${r.message}".trim()) }
             }.onFailure { err ->
                 _uiState.update { it.copy(linkCheckOutput = "Check failed: ${err.message}") }
             }
@@ -1737,7 +2784,7 @@ class AdminViewModel(
             return
         }
         viewModelScope.launch {
-            val res = ApiClient.sendNotification(
+            ApiClient.sendNotification(
                 title = title,
                 body = body,
                 targetAudience = targetAudience,
@@ -1749,8 +2796,7 @@ class AdminViewModel(
                 buttonUrl = buttonUrl,
                 sendFcm = sendFcm,
                 sendEmail = sendEmail
-            )
-            res.onSuccess {
+            ).onSuccess {
                 showToast("Notification dispatched")
                 loadAllAdminData(isManualRefresh = true)
             }.onFailure { err ->
@@ -1763,8 +2809,7 @@ class AdminViewModel(
         viewModelScope.launch {
             showToast("Running automated expiry check...")
             val adminUid = _uiState.value.currentAdmin?.uid
-            val res = ApiClient.runExpiryCheck(adminUid = adminUid, force = force)
-            res.onSuccess { json ->
+            ApiClient.runExpiryCheck(adminUid = adminUid, force = force).onSuccess { json ->
                 val sent = json.optInt("sentCount", json.optInt("notified", 0))
                 showToast("Expiry check complete ($sent notified)")
             }.onFailure { err ->
@@ -1777,21 +2822,11 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveNotificationTemplate(
-                    NotificationTemplate(
-                        id = "tpl_${System.currentTimeMillis()}",
-                        name = name,
-                        title = title,
-                        body = body,
-                        buttonLabel = buttonLabel,
-                        buttonUrl = buttonUrl,
-                        createdAt = ChunkCodec.getNowUtcIso()
-                    )
+                    NotificationTemplate("tpl_${System.currentTimeMillis()}", name, title, body, buttonLabel, buttonUrl, ChunkCodec.getNowUtcIso())
                 )
                 _uiState.update { it.copy(notificationTemplates = repo.fetchNotificationTemplates()) }
                 showToast("Template saved")
-            } catch (e: Exception) {
-                showToast("Template error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Template error: ${e.message}") }
         }
     }
 
@@ -1799,13 +2834,9 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.deleteNotificationTemplate(id)
-                _uiState.update { state ->
-                    state.copy(notificationTemplates = state.notificationTemplates.filterNot { it.id == id })
-                }
+                _uiState.update { state -> state.copy(notificationTemplates = state.notificationTemplates.filterNot { it.id == id }) }
                 showToast("Template removed")
-            } catch (e: Exception) {
-                showToast("Delete failed: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
         }
     }
 
@@ -1814,20 +2845,12 @@ class AdminViewModel(
     fun addIncomeRecord(amount: Double, description: String, userName: String, dateIso: String) {
         viewModelScope.launch {
             try {
-                val newRec = IncomeRecord(
-                    id = "inc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
-                    amount = amount,
-                    description = description,
-                    userName = userName.ifBlank { "Anonymous" },
-                    date = dateIso
-                )
+                val newRec = IncomeRecord("inc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}", null, userName.ifBlank { "Anonymous" }, amount, description, dateIso)
                 val updated = (listOf(newRec) + _uiState.value.incomeRecords).sortedByDescending { it.date }
                 repo.saveIncomeRecords(updated)
                 _uiState.update { it.copy(incomeRecords = updated) }
                 showToast("Income recorded")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1838,9 +2861,7 @@ class AdminViewModel(
                 repo.saveIncomeRecords(updated)
                 _uiState.update { it.copy(incomeRecords = updated) }
                 showToast("Income entry deleted")
-            } catch (e: Exception) {
-                showToast("Error: ${e.message}")
-            }
+            } catch (e: Exception) { showToast("Error: ${e.message}") }
         }
     }
 
@@ -1858,23 +2879,38 @@ class AdminViewModel(
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
+    fun testSmtpEmail(toEmail: String) {
+        if (toEmail.isBlank()) {
+            showToast("Enter a recipient email address to test")
+            return
+        }
+        viewModelScope.launch {
+            ApiClient.testSmtpSettings(toEmail)
+                .onSuccess { showToast("Test email sent to $toEmail") }
+                .onFailure { showToast("SMTP test failed: ${it.message}") }
+        }
+    }
+
     private fun extractSyncTarget(targetIndex: Int): Triple<String, String, String>? {
+        val sa = _uiState.value.appSettings.serviceAccounts
+        val target = sa.targets.getOrNull(targetIndex)
+        if (target != null) {
+            return Triple(sa.sourceKey, target.key, target.databaseId)
+        }
+        @Suppress("UNCHECKED_CAST")
         val serviceAccounts = _uiState.value.rawSettingsData["serviceAccounts"] as? Map<String, Any?> ?: emptyMap()
         val sourceKey = serviceAccounts["sourceKey"]?.toString().orEmpty()
+        @Suppress("UNCHECKED_CAST")
         val targets = serviceAccounts["targets"] as? List<Map<String, Any?>> ?: emptyList()
-        val target = targets.getOrNull(targetIndex) ?: return null
-        val targetKey = target["key"]?.toString().orEmpty()
-        val targetDbId = target["databaseId"]?.toString().orEmpty()
-        return Triple(sourceKey, targetKey, targetDbId)
+        val t = targets.getOrNull(targetIndex) ?: return null
+        return Triple(sourceKey, t["key"]?.toString().orEmpty(), t["databaseId"]?.toString().orEmpty())
     }
 
     fun checkDatabaseSyncStatus(targetIndex: Int = 0) {
         val (sourceKey, targetKey, targetDbId) = extractSyncTarget(targetIndex) ?: Triple("", "", "")
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningSync = true) }
-            val res = ApiClient.checkSyncStatus(sourceKey, targetKey, targetDbId)
-            res.onSuccess { status ->
+            ApiClient.checkSyncStatus(sourceKey, targetKey, targetDbId).onSuccess { status ->
                 _uiState.update {
                     it.copy(
                         isRunningSync = false,
@@ -1884,10 +2920,7 @@ class AdminViewModel(
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(
-                        isRunningSync = false,
-                        syncLogs = listOf("Status check failed: ${err.message}") + it.syncLogs
-                    )
+                    it.copy(isRunningSync = false, syncLogs = listOf("Status check failed: ${err.message}") + it.syncLogs)
                 }
             }
         }
@@ -1900,8 +2933,7 @@ class AdminViewModel(
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningSync = true) }
-            val res = ApiClient.compareDatabases(sourceKey, targetKey, targetDbId, onlyPublished, syncAllData)
-            res.onSuccess { diffs ->
+            ApiClient.compareDatabases(sourceKey, targetKey, targetDbId, onlyPublished, syncAllData).onSuccess { diffs ->
                 _uiState.update {
                     it.copy(
                         isRunningSync = false,
@@ -1918,22 +2950,22 @@ class AdminViewModel(
         }
     }
 
-    fun pushDatabaseSync(mode: String = "changed", targetIndex: Int = 0, onlyPublished: Boolean = false, syncAllData: Boolean = false) {
+    fun pushDatabaseSync(
+        mode: String = "changed",
+        targetIndex: Int = 0,
+        onlyPublished: Boolean = false,
+        syncAllData: Boolean = false,
+        specificIds: Map<String, List<String>>? = null
+    ) {
         val (sourceKey, targetKey, targetDbId) = extractSyncTarget(targetIndex) ?: run {
             showToast("No target DB configured in Admin Settings")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningSync = true) }
-            val res = ApiClient.pushSync(sourceKey, targetKey, targetDbId, mode, onlyPublished, syncAllData)
-            res.onSuccess { json ->
+            ApiClient.pushSync(sourceKey, targetKey, targetDbId, mode, onlyPublished, syncAllData, specificIds).onSuccess { json ->
                 val logsArr = json.optJSONArray("logs")
-                val serverLogs = mutableListOf<String>()
-                if (logsArr != null) {
-                    for (i in 0 until logsArr.length()) {
-                        serverLogs.add(logsArr.optString(i))
-                    }
-                }
+                val serverLogs = (0 until (logsArr?.length() ?: 0)).map { logsArr!!.optString(it) }
                 _uiState.update {
                     it.copy(
                         isRunningSync = false,
@@ -1943,32 +2975,29 @@ class AdminViewModel(
                 showToast("Database push ($mode) finished")
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(
-                        isRunningSync = false,
-                        syncLogs = listOf("Push error: ${err.message}") + it.syncLogs
-                    )
+                    it.copy(isRunningSync = false, syncLogs = listOf("Push error: ${err.message}") + it.syncLogs)
                 }
                 showToast("Sync push failed: ${err.message}")
             }
         }
     }
 
-    fun pullDatabaseSync(mode: String = "missing", targetIndex: Int = 0, onlyPublished: Boolean = false, syncAllData: Boolean = false) {
+    fun pullDatabaseSync(
+        mode: String = "missing",
+        targetIndex: Int = 0,
+        onlyPublished: Boolean = false,
+        syncAllData: Boolean = false,
+        specificIds: Map<String, List<String>>? = null
+    ) {
         val (sourceKey, targetKey, targetDbId) = extractSyncTarget(targetIndex) ?: run {
             showToast("No target DB configured in Admin Settings")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningSync = true) }
-            val res = ApiClient.pullSync(sourceKey, targetKey, targetDbId, mode, onlyPublished, syncAllData)
-            res.onSuccess { json ->
+            ApiClient.pullSync(sourceKey, targetKey, targetDbId, mode, onlyPublished, syncAllData, specificIds).onSuccess { json ->
                 val logsArr = json.optJSONArray("logs")
-                val serverLogs = mutableListOf<String>()
-                if (logsArr != null) {
-                    for (i in 0 until logsArr.length()) {
-                        serverLogs.add(logsArr.optString(i))
-                    }
-                }
+                val serverLogs = (0 until (logsArr?.length() ?: 0)).map { logsArr!!.optString(it) }
                 _uiState.update {
                     it.copy(
                         isRunningSync = false,
@@ -1979,10 +3008,7 @@ class AdminViewModel(
                 loadAllAdminData(isManualRefresh = true)
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(
-                        isRunningSync = false,
-                        syncLogs = listOf("Pull error: ${err.message}") + it.syncLogs
-                    )
+                    it.copy(isRunningSync = false, syncLogs = listOf("Pull error: ${err.message}") + it.syncLogs)
                 }
                 showToast("Sync pull failed: ${err.message}")
             }
