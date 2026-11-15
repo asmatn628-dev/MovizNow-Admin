@@ -2,8 +2,10 @@ package com.moviznow.admin.data.remote
 
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.model.BankEmailPreview
+import com.moviznow.admin.data.model.EmailSettingsConfig
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.GmailStatusResult
+import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.model.SyncDiffSummary
 import com.moviznow.admin.data.model.SyncStatusResult
 import com.moviznow.admin.data.model.TmdbSearchResult
@@ -91,7 +93,7 @@ object ApiClient {
                 }
                 if (!res.isSuccessful) {
                     val errMsg = json.optString("error").ifBlank { json.optString("message") }.ifBlank { "HTTP ${res.code}" }
-                    Result.failure(Exception(errMsg))
+                    Result.failure(Exception("${res.code}: $errMsg"))
                 } else {
                     Result.success(json)
                 }
@@ -99,6 +101,64 @@ object ApiClient {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun requestJsonWithBearer(
+        method: String,
+        url: String,
+        bearerToken: String,
+        body: JSONObject? = null
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            val builder = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .header("Accept", "application/json")
+            when (method.uppercase(Locale.US)) {
+                "GET" -> builder.get()
+                "POST" -> builder.post((body ?: JSONObject()).toString().toRequestBody(jsonMediaType))
+                "PATCH" -> builder.patch((body ?: JSONObject()).toString().toRequestBody(jsonMediaType))
+                "DELETE" -> builder.delete()
+                else -> builder.get()
+            }
+            client.newCall(builder.build()).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                val json = try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw)
+                    else JSONObject().put("raw", raw)
+                } catch (_: Exception) {
+                    JSONObject().put("raw", raw)
+                }
+                if (!res.isSuccessful) {
+                    val errMsg = json.optJSONObject("error")?.optString("message")
+                        ?: json.optString("error").takeIf { it.isNotBlank() }
+                        ?: json.optString("message").takeIf { it.isNotBlank() }
+                        ?: raw.take(180).ifBlank { "HTTP ${res.code}" }
+                    Result.failure(Exception("${res.code}: $errMsg"))
+                } else {
+                    Result.success(json)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshContactsToken(): Result<JSONObject> {
+        return postJson("/api/orders/refresh-contacts-token", JSONObject())
+    }
+
+    suspend fun updateGoogleContactPhoto(
+        resourceName: String,
+        photoUrl: String,
+        accessToken: String
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("resourceName", resourceName)
+            put("photoUrl", photoUrl)
+            put("accessToken", accessToken)
+        }
+        return postJson("/api/contacts/update-photo", payload)
     }
 
     // ==================== AUTH & PASSWORD ENDPOINTS ====================
@@ -337,6 +397,31 @@ object ApiClient {
         return postJson("/api/orders/sync-gmail-token", payload)
     }
 
+    suspend fun disconnectGmail(): Result<JSONObject> {
+        return postJson("/api/orders/disconnect-gmail", JSONObject())
+    }
+
+    suspend fun testSmtp(
+        emailSettings: EmailSettingsConfig,
+        fallbackRecipient: String? = null
+    ): Result<JSONObject> {
+        val recipient = emailSettings.senderEmail.trim()
+            .ifBlank { emailSettings.smtpUser.trim() }
+            .ifBlank { fallbackRecipient?.trim().orEmpty() }
+        val payload = JSONObject().apply {
+            put("resendApiKey", emailSettings.resendApiKey.trim())
+            put("host", emailSettings.smtpHost.trim())
+            put("port", emailSettings.smtpPort)
+            put("secure", emailSettings.smtpSecure)
+            put("user", emailSettings.smtpUser.trim())
+            put("pass", emailSettings.smtpPass)
+            put("senderName", emailSettings.senderName.trim())
+            put("senderEmail", emailSettings.senderEmail.trim())
+            put("recipientEmail", recipient)
+        }
+        return postJson("/api/email/test-smtp", payload)
+    }
+
     // ==================== LINK HEALTH & EXTRACTION ====================
 
     suspend fun checkLinkHealth(url: String, force: Boolean = true): Result<JSONObject> {
@@ -406,11 +491,340 @@ object ApiClient {
         return postJson("/api/hubcloud/extract", payload)
     }
 
-    suspend fun shortenTinyUrl(url: String): Result<String> {
+    suspend fun shortenTinyUrl(url: String, aliasPrefix: String? = null): Result<String> {
         val encoded = URLEncoder.encode(url.trim(), "UTF-8")
+        if (!aliasPrefix.isNullOrBlank()) {
+            val randomSuffix = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+            val alias = URLEncoder.encode("${aliasPrefix}_$randomSuffix", "UTF-8")
+            val aliased = getJson("/api/tinyurl?url=$encoded&alias=$alias")
+            val aliasedRaw = aliased.getOrNull()?.optString("raw")?.trim().orEmpty()
+            if (aliasedRaw.startsWith("http") && !aliasedRaw.lowercase().contains("<html")) {
+                return Result.success(aliasedRaw)
+            }
+        }
         return getJson("/api/tinyurl?url=$encoded").map { json ->
             val raw = json.optString("raw").trim()
-            if (raw.startsWith("http")) raw else throw Exception(json.optString("error").ifBlank { "Invalid TinyURL response" })
+            if (raw.startsWith("http") && !raw.lowercase().contains("<html")) raw
+            else throw Exception(json.optString("error").ifBlank { "Invalid TinyURL response" })
+        }
+    }
+
+    suspend fun resolveTelegramUrl(url: String): Result<String> {
+        val encoded = URLEncoder.encode(url.trim(), "UTF-8")
+        return getJson("/api/resolve-tg?url=$encoded").map { json ->
+            val resolved = json.optString("url").trim()
+            if (resolved.isNotBlank()) resolved else throw Exception(json.optString("error").ifBlank { "No Telegram link found" })
+        }
+    }
+
+    suspend fun extractDirectLinkFast(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val lower = trimmed.lowercase(Locale.US)
+        val isExtractable = lower.contains("hubcloud") || lower.contains("vcloud") ||
+            lower.contains("gdflix") || lower.contains("hubdrive") || lower.contains("gamerxyt") ||
+            lower.contains("filepress") || lower.contains("hubcdn")
+        if (trimmed.isBlank() || !isExtractable) return trimmed
+
+        val payload = JSONObject().apply {
+            put("url", trimmed)
+            put("force", true)
+        }
+        val res = postJson("/api/hubcloud/direct-link", payload).getOrNull() ?: return trimmed
+        var direct = res.optString("url").trim()
+        if (direct.isBlank() || direct == trimmed || direct.lowercase(Locale.US).contains("hubcloud")) {
+            val candidates = res.optJSONArray("candidates")
+            if (candidates != null && candidates.length() > 0) {
+                var pixelCandidate: String? = null
+                var otherCandidate: String? = null
+                for (i in 0 until candidates.length()) {
+                    val c = candidates.optJSONObject(i) ?: continue
+                    val href = c.optString("href").trim()
+                    val text = c.optString("text").lowercase(Locale.US)
+                    if (href.isBlank()) continue
+                    if (href.contains("pixeldrain", ignoreCase = true) || text.contains("pixel")) {
+                        pixelCandidate = href
+                        break
+                    }
+                    if (!href.contains("hubcloud", ignoreCase = true) && otherCandidate == null) {
+                        otherCandidate = href
+                    }
+                }
+                direct = pixelCandidate ?: otherCandidate ?: direct
+            }
+        }
+        return if (direct.isNotBlank() && !direct.lowercase(Locale.US).contains("<html")) direct else trimmed
+    }
+
+    suspend fun fetchKinocheckTrailer(tmdbId: Int, type: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val endpoint = if (type == "series" || type == "tv") "shows" else "movies"
+            val res = getJson("https://api.kinocheck.de/$endpoint?tmdb_id=$tmdbId&language=en").getOrNull()
+                ?: return@withContext null
+            val trailerObj = res.optJSONObject("trailer") ?: return@withContext null
+            val ytId = trailerObj.optString("youtube_video_id").trim()
+            if (ytId.isNotBlank()) "https://www.youtube.com/watch?v=$ytId" else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchTmdbDetailsFull(
+        tmdbId: Int,
+        type: String,
+        includeSeasons: Boolean = true
+    ): Result<com.moviznow.admin.data.model.TmdbDetailedMetadata> = withContext(Dispatchers.IO) {
+        try {
+            val mediaPath = if (type == "series" || type == "tv") "tv" else "movie"
+            val detailsJson = getJson(
+                "/api/tmdb/$mediaPath/$tmdbId?append_to_response=credits,videos,external_ids,alternative_titles,translations,watch/providers,release_dates,content_ratings"
+            ).getOrThrow()
+
+            val title = detailsJson.optString("title").ifBlank { detailsJson.optString("name") }
+            val releaseDate = detailsJson.optString("release_date").ifBlank { detailsJson.optString("first_air_date") }
+            val year = releaseDate.take(4).toIntOrNull() ?: 2026
+            val overview = detailsJson.optString("overview")
+            val posterPath = detailsJson.optString("poster_path")
+            val posterUrl = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+            val backdropPath = detailsJson.optString("backdrop_path")
+            val backdropUrl = if (backdropPath.isNotBlank()) "https://image.tmdb.org/t/p/original$backdropPath" else ""
+
+            val originalTitle = detailsJson.optString("original_title").ifBlank { detailsJson.optString("original_name") }
+            val secondTitle = originalTitle.takeIf {
+                it.isNotBlank() && !it.equals(title, ignoreCase = true) && it.all { ch -> ch.code < 256 }
+            }
+
+            val castList = mutableListOf<String>()
+            val castArr = detailsJson.optJSONObject("credits")?.optJSONArray("cast")
+            if (castArr != null) {
+                for (i in 0 until minOf(10, castArr.length())) {
+                    val actorName = castArr.optJSONObject(i)?.optString("name")?.trim()
+                    if (!actorName.isNullOrBlank()) castList.add(actorName)
+                }
+            }
+
+            val genreNames = mutableListOf<String>()
+            val gArr = detailsJson.optJSONArray("genres")
+            if (gArr != null) {
+                for (i in 0 until gArr.length()) {
+                    val gn = gArr.optJSONObject(i)?.optString("name")?.trim()
+                    if (!gn.isNullOrBlank()) genreNames.add(gn)
+                }
+            }
+
+            val country = detailsJson.optJSONArray("production_countries")?.optJSONObject(0)?.optString("name")
+                ?.takeIf { it.isNotBlank() }
+                ?: detailsJson.optJSONArray("origin_country")?.optString(0)?.takeIf { it.isNotBlank() }
+
+            val runtimeMinutes = detailsJson.optInt("runtime", 0).let { rt ->
+                if (rt > 0) rt else detailsJson.optJSONArray("episode_run_time")?.optInt(0, 0) ?: 0
+            }
+            val runtime = if (runtimeMinutes > 0) "$runtimeMinutes min" else null
+
+            val imdbId = detailsJson.optJSONObject("external_ids")?.optString("imdb_id")?.takeIf { it.isNotBlank() && it != "null" }
+            val imdbLink = imdbId?.let { "https://www.imdb.com/title/$it/" }
+
+            var ottPlatform: String? = null
+            val wpResults = detailsJson.optJSONObject("watch/providers")?.optJSONObject("results")
+            for (region in listOf("IN", "PK", "US", "GB")) {
+                val flatrate = wpResults?.optJSONObject(region)?.optJSONArray("flatrate")
+                if (flatrate != null && flatrate.length() > 0) {
+                    val pName = flatrate.optJSONObject(0)?.optString("provider_name")?.trim()
+                    if (!pName.isNullOrBlank()) {
+                        ottPlatform = pName
+                        break
+                    }
+                }
+            }
+            if (ottPlatform == null && mediaPath == "tv") {
+                ottPlatform = detailsJson.optJSONArray("networks")?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
+            }
+
+            var trailerUrl = ""
+            val vArr = detailsJson.optJSONObject("videos")?.optJSONArray("results")
+            if (vArr != null) {
+                var fallbackKey: String? = null
+                for (i in 0 until vArr.length()) {
+                    val v = vArr.optJSONObject(i) ?: continue
+                    if (!v.optString("site").equals("YouTube", ignoreCase = true)) continue
+                    val key = v.optString("key")
+                    if (key.isBlank()) continue
+                    val vType = v.optString("type")
+                    val official = v.optBoolean("official", false)
+                    if (vType.equals("Trailer", ignoreCase = true) && official) {
+                        trailerUrl = "https://www.youtube.com/watch?v=$key"
+                        break
+                    }
+                    if (vType.equals("Trailer", ignoreCase = true) && fallbackKey == null) {
+                        fallbackKey = key
+                    } else if (fallbackKey == null) {
+                        fallbackKey = key
+                    }
+                }
+                if (trailerUrl.isBlank() && fallbackKey != null) {
+                    trailerUrl = "https://www.youtube.com/watch?v=$fallbackKey"
+                }
+            }
+            if (trailerUrl.isBlank()) {
+                trailerUrl = fetchKinocheckTrailer(tmdbId, mediaPath).orEmpty()
+            }
+            if (trailerUrl.isBlank() && title.isNotBlank()) {
+                val yt = searchYoutube("$title $year official trailer").getOrNull()
+                trailerUrl = yt?.optString("url").orEmpty()
+            }
+
+            var imdbRating: String? = null
+            if (imdbId != null) {
+                val imdbRes = fetchImdb(imdbId).getOrNull()
+                val ratingNum = imdbRes?.optJSONObject("rating")?.optDouble("aggregateRating", 0.0)
+                    ?: imdbRes?.optDouble("rating", 0.0)
+                    ?: 0.0
+                if (ratingNum > 0.0) {
+                    imdbRating = String.format(Locale.US, "%.1f/10", ratingNum)
+                }
+            }
+            if (imdbRating == null) {
+                val voteAvg = detailsJson.optDouble("vote_average", 0.0)
+                if (voteAvg > 0.0) imdbRating = String.format(Locale.US, "%.1f/10", voteAvg)
+            }
+
+            val parsedSeasons = mutableListOf<com.moviznow.admin.data.model.Season>()
+            if (includeSeasons && mediaPath == "tv") {
+                val sArr = detailsJson.optJSONArray("seasons")
+                if (sArr != null) {
+                    for (i in 0 until minOf(15, sArr.length())) {
+                        val sObj = sArr.optJSONObject(i) ?: continue
+                        val sNum = sObj.optInt("season_number", 0)
+                        if (sNum <= 0) continue
+                        val sDetail = getJson("/api/tmdb/tv/$tmdbId/season/$sNum").getOrNull()
+                        val sAirDate = (sDetail?.optString("air_date") ?: sObj.optString("air_date")).takeIf { it.isNotBlank() && it != "null" }
+                        val sYear = sAirDate?.take(4)?.toIntOrNull()
+                        val epsList = mutableListOf<com.moviznow.admin.data.model.Episode>()
+                        val epArr = sDetail?.optJSONArray("episodes")
+                        if (epArr != null) {
+                            for (eIdx in 0 until epArr.length()) {
+                                val eObj = epArr.optJSONObject(eIdx) ?: continue
+                                val eNum = eObj.optInt("episode_number", eIdx + 1)
+                                val eAirDate = eObj.optString("air_date").takeIf { it.isNotBlank() && it != "null" }
+                                val eRuntime = eObj.optInt("runtime", 0)
+                                val isFuture = isFutureDateString(eAirDate)
+                                epsList.add(
+                                    com.moviznow.admin.data.model.Episode(
+                                        id = "e$eNum",
+                                        episodeNumber = eNum,
+                                        title = eObj.optString("name").ifBlank { "Episode $eNum" },
+                                        description = eObj.optString("overview"),
+                                        duration = if (eRuntime > 0) "${eRuntime}m" else "",
+                                        airDate = eAirDate,
+                                        isUpcoming = isFuture,
+                                        links = emptyList()
+                                    )
+                                )
+                            }
+                        }
+                        parsedSeasons.add(
+                            com.moviznow.admin.data.model.Season(
+                                id = "s$sNum",
+                                seasonNumber = sNum,
+                                title = sObj.optString("name").ifBlank { "Season $sNum" },
+                                year = sYear,
+                                airDate = sAirDate,
+                                isUpcoming = isFutureDateString(sAirDate),
+                                episodes = epsList
+                            )
+                        )
+                    }
+                }
+            }
+
+            Result.success(
+                com.moviznow.admin.data.model.TmdbDetailedMetadata(
+                    tmdbId = tmdbId,
+                    title = title,
+                    secondTitle = secondTitle,
+                    type = if (mediaPath == "tv") "series" else "movie",
+                    year = year,
+                    releaseDate = releaseDate,
+                    overview = overview,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    trailerUrl = trailerUrl,
+                    imdbId = imdbId,
+                    imdbLink = imdbLink,
+                    imdbRating = imdbRating,
+                    runtime = runtime,
+                    country = country,
+                    ottPlatform = ottPlatform,
+                    cast = castList,
+                    genreNames = genreNames,
+                    seasons = parsedSeasons
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun isFutureDateString(dateStr: String?): Boolean {
+        if (dateStr.isNullOrBlank()) return false
+        return try {
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val parsed = fmt.parse(dateStr.take(10)) ?: return false
+            parsed.time > System.currentTimeMillis()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun sendMovieEmailNotification(
+        contentId: String,
+        title: String,
+        secondTitle: String?,
+        posterUrl: String,
+        description: String,
+        year: Int,
+        type: String,
+        customMessage: String,
+        targetEmails: List<String>
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("contentId", contentId)
+            put("title", title)
+            if (!secondTitle.isNullOrBlank()) put("secondTitle", secondTitle)
+            put("posterUrl", posterUrl)
+            put("description", description)
+            put("year", year)
+            put("type", type)
+            put("customMessage", customMessage)
+            put("appUrl", baseUrl)
+            if (targetEmails.isNotEmpty()) put("targetEmails", JSONArray(targetEmails))
+            put("isManual", true)
+        }
+        return postJson("/api/email/send-movie-notification", payload)
+    }
+
+    suspend fun triggerGithubWorkflowDispatch(
+        repo: String,
+        pat: String,
+        ref: String = "main"
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply { put("ref", ref) }
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/${repo.trim()}/actions/workflows/daily-export.yml/dispatches")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .header("Accept", "application/vnd.github.v3+json")
+                .header("Authorization", "Bearer ${pat.trim()}")
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    val raw = res.body?.string().orEmpty()
+                    Result.failure(Exception("GitHub ${res.code}: ${raw.take(180)}"))
+                } else {
+                    Result.success(Unit)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -505,19 +919,48 @@ object ApiClient {
                 var missingTarget = 0
                 var missingSource = 0
                 var different = 0
+                val diffItems = mutableListOf<SyncDiffItem>()
                 for (i in 0 until arr.length()) {
-                    when (arr.optJSONObject(i)?.optString("type")) {
+                    val itemObj = arr.optJSONObject(i) ?: continue
+                    val type = itemObj.optString("type")
+                    when (type) {
                         "missing_in_target" -> missingTarget++
                         "missing_in_source" -> missingSource++
                         "different" -> different++
                     }
+                    val itemId = itemObj.optString("id").ifBlank { "item_$i" }
+                    val itemTitle = itemObj.optString("title")
+                        .ifBlank { itemObj.optString("name") }
+                        .ifBlank { itemId }
+                    val srcJsonStr = when (val src = itemObj.opt("sourceData")) {
+                        is JSONObject -> src.toString(2)
+                        is JSONArray -> src.toString(2)
+                        null, JSONObject.NULL -> ""
+                        else -> src.toString()
+                    }
+                    val tgtJsonStr = when (val tgt = itemObj.opt("targetData")) {
+                        is JSONObject -> tgt.toString(2)
+                        is JSONArray -> tgt.toString(2)
+                        null, JSONObject.NULL -> ""
+                        else -> tgt.toString()
+                    }
+                    diffItems.add(
+                        SyncDiffItem(
+                            id = itemId,
+                            title = itemTitle,
+                            type = type,
+                            sourceJson = srcJsonStr,
+                            targetJson = tgtJsonStr
+                        )
+                    )
                 }
                 out.add(
                     SyncDiffSummary(
                         collection = colName,
                         missingInTarget = missingTarget,
                         missingInSource = missingSource,
-                        different = different
+                        different = different,
+                        items = diffItems
                     )
                 )
             }
@@ -531,7 +974,8 @@ object ApiClient {
         targetDbId: String,
         mode: String,
         onlyPublished: Boolean = false,
-        syncAllData: Boolean = false
+        syncAllData: Boolean = false,
+        specificIds: Map<String, List<String>>? = null
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("sourceKey", sourceKey)
@@ -540,6 +984,13 @@ object ApiClient {
             put("mode", mode)
             put("onlyPublished", onlyPublished)
             put("syncAllData", syncAllData)
+            if (!specificIds.isNullOrEmpty()) {
+                val specObj = JSONObject()
+                specificIds.forEach { (col, ids) ->
+                    if (ids.isNotEmpty()) specObj.put(col, JSONArray(ids))
+                }
+                if (specObj.length() > 0) put("specificIds", specObj)
+            }
         }
         return postJson("/api/sync/push", payload)
     }
@@ -550,7 +1001,8 @@ object ApiClient {
         targetDbId: String,
         mode: String,
         onlyPublished: Boolean = false,
-        syncAllData: Boolean = false
+        syncAllData: Boolean = false,
+        specificIds: Map<String, List<String>>? = null
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("sourceKey", sourceKey)
@@ -559,6 +1011,13 @@ object ApiClient {
             put("mode", mode)
             put("onlyPublished", onlyPublished)
             put("syncAllData", syncAllData)
+            if (!specificIds.isNullOrEmpty()) {
+                val specObj = JSONObject()
+                specificIds.forEach { (col, ids) ->
+                    if (ids.isNotEmpty()) specObj.put(col, JSONArray(ids))
+                }
+                if (specObj.length() > 0) put("specificIds", specObj)
+            }
         }
         return postJson("/api/sync/pull", payload)
     }
