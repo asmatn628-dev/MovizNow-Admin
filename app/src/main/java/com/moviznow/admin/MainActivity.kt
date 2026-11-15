@@ -498,7 +498,12 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onDiscardPendingContent = vm::discardPendingContentChanges,
                             onOpenPendingReview = { showPendingReviewModal = true },
                             onFetchYoutubeTitle = vm::fetchYoutubeTitleForUrl,
-                            onRetryUrls = vm::retryLinkCheckerUrls
+                            onRetryUrls = vm::retryLinkCheckerUrls,
+                            onSaveContentWithCollections = { item, notify, trend, newly, cb -> vm.saveContentWithCollections(item, notify, trend, newly, cb) },
+                            onSearchTmdbRanked = { q, t, y, st -> vm.searchTmdb(q, t, y, st) },
+                            onMasterFetchByImdbTyped = { id, ft, cb -> vm.masterFetchByImdb(id, ft, cb) },
+                            onPrepareShareRich = { c, s, w, enrich, cb -> vm.prepareContentShareMultiSeason(c, s, w, enrich, cb) },
+                            onClearLinkCheckerResults = vm::clearLinkCheckerResults
                         )
                         AdminNavDestination.TAXONOMY -> TaxonomyScreen(
                             state = state,

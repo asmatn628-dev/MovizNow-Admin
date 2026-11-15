@@ -35,6 +35,7 @@ import com.moviznow.admin.data.model.PendingChangeItem
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.data.model.Season
+import com.moviznow.admin.data.model.SharePrepResult
 import com.moviznow.admin.data.model.SyncDiffSummary
 import com.moviznow.admin.data.model.SyncStatusResult
 import com.moviznow.admin.data.model.TelegramDownloadResult
@@ -44,21 +45,27 @@ import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WaterfallSearchResult
 import com.moviznow.admin.data.model.WhatsAppLookupResult
+import com.moviznow.admin.data.model.YoutubeTrailerOption
 import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class AnalyticsClickStat(
     val id: String,
@@ -1901,6 +1908,22 @@ class AdminViewModel(
     }
 
     fun saveContent(item: ContentItem, notifyUsers: Boolean = false, onDone: () -> Unit = {}) {
+        saveContentWithCollections(
+            item = item,
+            notifyUsers = notifyUsers,
+            addToTrending = false,
+            addToNewlyAdded = false,
+            onDone = onDone
+        )
+    }
+
+    fun saveContentWithCollections(
+        item: ContentItem,
+        notifyUsers: Boolean = false,
+        addToTrending: Boolean = false,
+        addToNewlyAdded: Boolean = false,
+        onDone: () -> Unit = {}
+    ) {
         val st = _uiState.value
         val maxOrder = st.contentList.maxOfOrNull { it.order } ?: 0
         val admin = st.currentAdmin
@@ -1930,6 +1953,8 @@ class AdminViewModel(
                 pendingContentBundle = nextBundle
             )
         }
+        if (addToTrending) addContentToCollection(assignedId, "Trending")
+        if (addToNewlyAdded) addContentToCollection(assignedId, "Newly Added")
         if (notifyUsers && computed.status == "published") {
             sendContentPushAlert(computed)
         }
@@ -2101,18 +2126,76 @@ class AdminViewModel(
         showToast("Staged '${collectionTitle}' update")
     }
 
-    fun searchTmdb(query: String, type: String = "multi") {
-        if (query.isBlank()) return
+    private suspend fun searchTmdbRankedInternal(
+        query: String,
+        type: String = "all",
+        year: Int? = null,
+        secondTitle: String? = null
+    ): List<TmdbSearchResult> = coroutineScope {
+        val clean = query.replace(Regex("[^a-zA-Z0-9\\u00C0-\\u024F\\u0600-\\u06FF\\u0900-\\u097F\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { query.trim() }
+        if (clean.isBlank()) return@coroutineScope emptyList()
+
+        val seen = LinkedHashMap<String, TmdbSearchResult>()
+        fun addAll(items: List<TmdbSearchResult>) {
+            items.forEach { it ->
+                val k = "${it.type}_${it.id}"
+                if (!seen.containsKey(k)) seen[k] = it
+            }
+        }
+
+        val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<TmdbSearchResult>>>()
+        if (type == "all" || type == "multi" || type == "movie") {
+            tasks.add(async { ApiClient.searchTmdb(clean, "movie", year).getOrDefault(emptyList()) })
+        }
+        if (type == "all" || type == "multi" || type == "series" || type == "tv") {
+            tasks.add(async { ApiClient.searchTmdb(clean, "tv", year).getOrDefault(emptyList()) })
+        }
+        tasks.awaitAll().forEach { addAll(it) }
+
+        if (seen.isEmpty() && year != null) {
+            val fbTasks = mutableListOf<kotlinx.coroutines.Deferred<List<TmdbSearchResult>>>()
+            if (type == "all" || type == "multi" || type == "movie") {
+                fbTasks.add(async { ApiClient.searchTmdb(clean, "movie", null).getOrDefault(emptyList()) })
+            }
+            if (type == "all" || type == "multi" || type == "series" || type == "tv") {
+                fbTasks.add(async { ApiClient.searchTmdb(clean, "tv", null).getOrDefault(emptyList()) })
+            }
+            fbTasks.awaitAll().forEach { addAll(it) }
+        }
+
+        if (seen.isEmpty()) {
+            addAll(ApiClient.searchTmdb(clean, "multi", null).getOrDefault(emptyList()))
+        }
+
+        val ranked = ChunkCodec.rankTMDBResults(
+            results = seen.values.toList(),
+            searchTitle = query,
+            searchYear = year?.toString(),
+            forceType = if (type == "multi") "all" else type,
+            searchSecondTitle = secondTitle
+        )
+        ranked
+    }
+
+    fun searchTmdb(query: String, type: String = "multi", year: Int? = null, secondTitle: String? = null) {
+        if (query.isBlank() && secondTitle.isNullOrBlank()) return
+        val q = query.ifBlank { secondTitle.orEmpty() }
         viewModelScope.launch {
             _uiState.update { it.copy(isSearchingTmdb = true) }
-            ApiClient.searchTmdb(query, type).onSuccess { list ->
-                _uiState.update { it.copy(isSearchingTmdb = false, tmdbResults = list) }
-            }.onFailure { err ->
+            try {
+                val ranked = searchTmdbRankedInternal(q, type, year, secondTitle)
+                _uiState.update { it.copy(isSearchingTmdb = false, tmdbResults = ranked) }
+            } catch (err: Exception) {
                 _uiState.update { it.copy(isSearchingTmdb = false) }
                 showToast("TMDB search error: ${err.message}")
             }
         }
     }
+
+    fun searchTmdb(query: String, type: String = "multi") = searchTmdb(query, type, null, null)
 
     fun clearTmdbResults() {
         _uiState.update { it.copy(tmdbResults = emptyList()) }
@@ -2124,10 +2207,32 @@ class AdminViewModel(
             val detailRes = ApiClient.getTmdbFullDetails(tmdbId, type)
             detailRes.onSuccess { details ->
                 var finalDetails = details
+                // OMDB IMDb rating enrichment
+                if (!finalDetails.imdbId.isNullOrBlank()) {
+                    val omdbRating = ApiClient.fetchOmdbRating(finalDetails.imdbId!!)
+                    if (!omdbRating.isNullOrBlank()) {
+                        finalDetails = finalDetails.copy(voteAverage = omdbRating)
+                    }
+                }
+                // Trailer fallback waterfall: TMDB -> KinoCheck -> YouTube multi-option
                 if (finalDetails.trailerUrl.isNullOrBlank()) {
                     val kc = ApiClient.fetchKinocheckTrailer(tmdbId, type)
                     if (kc != null) {
-                        finalDetails = finalDetails.copy(trailerUrl = kc.first, trailerTitle = kc.second)
+                        finalDetails = finalDetails.copy(
+                            trailerUrl = kc.first,
+                            trailerTitle = kc.second,
+                            trailerSource = "kinocheck"
+                        )
+                    } else {
+                        val ytOpts = ApiClient.searchYoutubeOptions(finalDetails.title, finalDetails.type)
+                        if (ytOpts.isNotEmpty()) {
+                            finalDetails = finalDetails.copy(
+                                trailerUrl = ytOpts.first().url,
+                                trailerTitle = ytOpts.first().title,
+                                trailerSource = "youtube",
+                                youtubeTrailerOptions = ytOpts
+                            )
+                        }
                     }
                 }
                 val seasons = if (finalDetails.type == "series") {
@@ -2142,11 +2247,11 @@ class AdminViewModel(
         }
     }
 
-    fun masterFetchByImdb(imdbUrlOrId: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
+    fun masterFetchByImdb(imdbUrlOrId: String, forceType: String? = null, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
         if (imdbUrlOrId.isBlank()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSearchingTmdb = true) }
-            ApiClient.findTmdbByImdb(imdbUrlOrId).onSuccess { found ->
+            ApiClient.findTmdbByImdb(imdbUrlOrId, forceType).onSuccess { found ->
                 masterFetchTmdbDetails(found.id, found.type, onDone)
             }.onFailure { err ->
                 _uiState.update { it.copy(isSearchingTmdb = false) }
@@ -2154,6 +2259,9 @@ class AdminViewModel(
             }
         }
     }
+
+    fun masterFetchByImdb(imdbUrlOrId: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) =
+        masterFetchByImdb(imdbUrlOrId, null, onDone)
 
     fun findYoutubeTrailer(title: String, onResult: (String, String?) -> Unit) {
         if (title.isBlank()) return
@@ -2261,79 +2369,118 @@ class AdminViewModel(
         viewModelScope.launch {
             val initStatuses = items.associate { it.id to "Pending" }
             _uiState.update { it.copy(isBatchFetching = true, batchFetchProgress = 0 to items.size, batchFetchStatusMap = initStatuses) }
-            val genresMap = _uiState.value.genres.associateBy { it.name.lowercase(Locale.US) }
-            val langsMap = _uiState.value.languages.associateBy { it.name.lowercase(Locale.US) }
-            val updatedList = mutableListOf<ContentItem>()
-            items.forEachIndexed { idx, item ->
-                _uiState.update { st ->
-                    st.copy(
-                        batchFetchProgress = (idx + 1) to items.size,
-                        batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Processing")
-                    )
-                }
-                val res = ApiClient.searchTmdb(item.title, if (item.type == "series") "tv" else "movie").getOrNull()
-                val match = res?.firstOrNull { it.year == item.year } ?: res?.firstOrNull()
-                if (match != null) {
-                    val details = ApiClient.getTmdbFullDetails(match.id, item.type).getOrNull() ?: match
-                    val matchedGenres = details.genres.mapNotNull { genresMap[it.lowercase(Locale.US)]?.id }
-                    val matchedLangs = details.languages.mapNotNull { langsMap[it.lowercase(Locale.US)]?.id }
-                    val fetchedSeasons = if (prefs.fetchSeasons && item.type == "series") {
-                        ApiClient.getTmdbTvSeasons(match.id).getOrDefault(emptyList())
-                    } else emptyList()
-                    val mergedSeasons = if (fetchedSeasons.isNotEmpty()) {
-                        val existingByNum = item.seasons.associateBy { it.seasonNumber }
-                        val allNums = (existingByNum.keys + fetchedSeasons.map { it.seasonNumber }).distinct().sorted()
-                        allNums.mapNotNull { sn ->
-                            val ex = existingByNum[sn]
-                            val ft = fetchedSeasons.find { it.seasonNumber == sn }
-                            when {
-                                ex != null && ft != null -> {
-                                    val exEps = ex.episodes.associateBy { it.episodeNumber }
-                                    val combinedEps = if (prefs.addUpcomingEpisodes) {
-                                        (ex.episodes + ft.episodes.filter { !exEps.containsKey(it.episodeNumber) }).sortedBy { it.episodeNumber }
-                                    } else ex.episodes
-                                    ex.copy(
-                                        year = ex.year ?: ft.year,
-                                        airDate = if (prefs.airDates && ex.airDate.isBlank()) ft.airDate else ex.airDate,
-                                        episodes = combinedEps
-                                    )
-                                }
-                                ex != null -> ex
-                                prefs.addUpcomingEpisodes && ft != null -> ft
-                                else -> null
-                            }
-                        }
-                    } else item.seasons
+            val genresList = _uiState.value.genres
+            val langsList = _uiState.value.languages
+            val sem = Semaphore(5)
+            val updatedList = java.util.Collections.synchronizedList(mutableListOf<ContentItem>())
+            val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
-                    val nextItem = item.copy(
-                        title = if (prefs.fetchTitle && details.title.isNotBlank()) details.title else item.title,
-                        year = if (prefs.fetchYear && item.year <= 0) details.year else item.year,
-                        posterUrl = if (prefs.fetchPoster && item.posterUrl.isBlank()) details.posterUrl else item.posterUrl,
-                        backdropUrl = if (prefs.fetchBackdrop && item.backdropUrl.isNullOrBlank()) details.backdropUrl else item.backdropUrl,
-                        description = if (prefs.fetchDescription && item.description.isBlank()) details.overview else item.description,
-                        trailerUrl = if (prefs.fetchTrailer && item.trailerUrl.isBlank()) (details.trailerUrl ?: item.trailerUrl) else item.trailerUrl,
-                        trailerTitle = if (prefs.fetchTrailer && item.trailerTitle.isNullOrBlank()) details.trailerTitle else item.trailerTitle,
-                        imdbLink = if (prefs.fetchImdbLink && item.imdbLink.isNullOrBlank() && !details.imdbId.isNullOrBlank()) "https://www.imdb.com/title/${details.imdbId}/" else item.imdbLink,
-                        imdbRating = if (prefs.fetchImdbRating && item.imdbRating.isNullOrBlank()) details.voteAverage else item.imdbRating,
-                        runtime = if (prefs.fetchRuntime && item.runtime.isNullOrBlank()) details.runtime else item.runtime,
-                        country = if (prefs.fetchCountry && item.country.isNullOrBlank()) details.country else item.country,
-                        releaseDate = if (prefs.fetchReleaseDate && item.releaseDate.isNullOrBlank()) details.releaseDate else item.releaseDate,
-                        ottPlatform = if (prefs.fetchOttPlatform && item.ottPlatform.isNullOrBlank()) details.ottPlatform else item.ottPlatform,
-                        cast = if (prefs.fetchCast && item.cast.isEmpty() && details.cast.isNotEmpty()) details.cast else item.cast,
-                        genreIds = if (prefs.fetchGenres && item.genreIds.isEmpty() && matchedGenres.isNotEmpty()) matchedGenres else item.genreIds,
-                        languageIds = if (prefs.fetchLanguages && item.languageIds.isEmpty() && matchedLangs.isNotEmpty()) matchedLangs else item.languageIds,
-                        seasons = mergedSeasons
-                    )
-                    val savedOk = runCatching { repo.saveContentItem(nextItem) }.getOrNull()
-                    if (savedOk != null) {
-                        updatedList.add(savedOk)
-                        _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Updated")) }
-                    } else {
-                        _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Failed")) }
+            coroutineScope {
+                items.map { item ->
+                    async {
+                        sem.withPermit {
+                            _uiState.update { st ->
+                                st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Processing"))
+                            }
+                            val res = searchTmdbRankedInternal(
+                                query = item.title,
+                                type = if (item.type == "series") "tv" else "movie",
+                                year = item.year.takeIf { it > 1900 },
+                                secondTitle = item.secondTitle
+                            )
+                            val match = res.firstOrNull { kotlin.math.abs(it.year - item.year) <= 3 } ?: res.firstOrNull()
+                            if (match != null) {
+                                var details = ApiClient.getTmdbFullDetails(match.id, item.type).getOrNull() ?: match
+                                if (prefs.fetchTrailer && item.trailerUrl.isBlank() && details.trailerUrl.isNullOrBlank()) {
+                                    val kc = ApiClient.fetchKinocheckTrailer(match.id, item.type)
+                                    if (kc != null) {
+                                        details = details.copy(trailerUrl = kc.first, trailerTitle = kc.second)
+                                    } else {
+                                        val yt = ApiClient.searchYoutubeOptions(details.title, details.type).firstOrNull()
+                                        if (yt != null) details = details.copy(trailerUrl = yt.url, trailerTitle = yt.title)
+                                    }
+                                }
+                                if (prefs.fetchImdbRating && item.imdbRating.isNullOrBlank() && !details.imdbId.isNullOrBlank()) {
+                                    ApiClient.fetchOmdbRating(details.imdbId!!)?.let {
+                                        details = details.copy(voteAverage = it)
+                                    }
+                                }
+                                val matchedGenres = details.genres.mapNotNull { ChunkCodec.findMatchingGenreId(it, genresList) }.distinct()
+                                val matchedLangs = details.languages.mapNotNull { ChunkCodec.findMatchingLanguageId(it, langsList) }.distinct()
+                                val fetchedSeasons = if (prefs.fetchSeasons && item.type == "series") {
+                                    ApiClient.getTmdbTvSeasons(match.id).getOrDefault(emptyList())
+                                } else emptyList()
+                                val mergedSeasons = if (fetchedSeasons.isNotEmpty()) {
+                                    val existingByNum = item.seasons.associateBy { it.seasonNumber }
+                                    val allNums = (existingByNum.keys + fetchedSeasons.map { it.seasonNumber }).distinct().sorted()
+                                    allNums.mapNotNull { sn ->
+                                        val ex = existingByNum[sn]
+                                        val ft = fetchedSeasons.find { it.seasonNumber == sn }
+                                        when {
+                                            ex != null && ft != null -> {
+                                                val exEps = ex.episodes.associateBy { it.episodeNumber }
+                                                val mergedExistingEps = ex.episodes.map { ep ->
+                                                    val fEp = ft.episodes.find { it.episodeNumber == ep.episodeNumber }
+                                                    if (fEp != null) {
+                                                        ep.copy(
+                                                            duration = ep.duration.ifBlank { fEp.duration },
+                                                            airDate = if (prefs.airDates) ep.airDate.ifBlank { fEp.airDate } else ep.airDate,
+                                                            description = ep.description.ifBlank { fEp.description }
+                                                        )
+                                                    } else ep
+                                                }
+                                                val combinedEps = if (prefs.addUpcomingEpisodes) {
+                                                    (mergedExistingEps + ft.episodes.filter { !exEps.containsKey(it.episodeNumber) }).sortedBy { it.episodeNumber }
+                                                } else mergedExistingEps
+                                                ex.copy(
+                                                    year = ex.year ?: ft.year,
+                                                    airDate = if (prefs.airDates && ex.airDate.isBlank()) ft.airDate else ex.airDate,
+                                                    trailerUrl = ex.trailerUrl.ifBlank { ft.trailerUrl },
+                                                    episodes = combinedEps
+                                                )
+                                            }
+                                            ex != null -> ex
+                                            prefs.addUpcomingEpisodes && ft != null -> ft
+                                            else -> null
+                                        }
+                                    }
+                                } else item.seasons
+
+                                val nextItem = item.copy(
+                                    title = if (prefs.fetchTitle && details.title.isNotBlank()) details.title else item.title,
+                                    secondTitle = if (prefs.fetchSecondTitle && item.secondTitle.isNullOrBlank()) details.secondTitle else item.secondTitle,
+                                    year = if (prefs.fetchYear && item.year <= 0) details.year else item.year,
+                                    posterUrl = if (prefs.fetchPoster && item.posterUrl.isBlank()) details.posterUrl else item.posterUrl,
+                                    backdropUrl = if (prefs.fetchBackdrop && item.backdropUrl.isNullOrBlank()) details.backdropUrl else item.backdropUrl,
+                                    description = if (prefs.fetchDescription && item.description.isBlank()) details.overview else item.description,
+                                    trailerUrl = if (prefs.fetchTrailer && item.trailerUrl.isBlank()) (details.trailerUrl ?: item.trailerUrl) else item.trailerUrl,
+                                    trailerTitle = if (prefs.fetchTrailer && item.trailerTitle.isNullOrBlank()) details.trailerTitle else item.trailerTitle,
+                                    imdbLink = if (prefs.fetchImdbLink && item.imdbLink.isNullOrBlank() && !details.imdbId.isNullOrBlank()) "https://www.imdb.com/title/${details.imdbId}/" else item.imdbLink,
+                                    imdbRating = if (prefs.fetchImdbRating && item.imdbRating.isNullOrBlank()) details.voteAverage else item.imdbRating,
+                                    runtime = if (prefs.fetchRuntime && item.runtime.isNullOrBlank()) details.runtime else item.runtime,
+                                    country = if (prefs.fetchCountry && item.country.isNullOrBlank()) details.country else item.country,
+                                    releaseDate = if (prefs.fetchReleaseDate && item.releaseDate.isNullOrBlank()) details.releaseDate else item.releaseDate,
+                                    ottPlatform = if (prefs.fetchOttPlatform && item.ottPlatform.isNullOrBlank()) details.ottPlatform else item.ottPlatform,
+                                    cast = if (prefs.fetchCast && item.cast.isEmpty() && details.cast.isNotEmpty()) details.cast else item.cast,
+                                    genreIds = if (prefs.fetchGenres && item.genreIds.isEmpty() && matchedGenres.isNotEmpty()) matchedGenres else item.genreIds,
+                                    languageIds = if (prefs.fetchLanguages && item.languageIds.isEmpty() && matchedLangs.isNotEmpty()) matchedLangs else item.languageIds,
+                                    seasons = mergedSeasons
+                                )
+                                val savedOk = runCatching { repo.saveContentItem(nextItem) }.getOrNull()
+                                if (savedOk != null) {
+                                    updatedList.add(savedOk)
+                                    _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Updated")) }
+                                } else {
+                                    _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Failed")) }
+                                }
+                            } else {
+                                _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Failed")) }
+                            }
+                            val completed = doneCounter.incrementAndGet()
+                            _uiState.update { st -> st.copy(batchFetchProgress = completed to items.size) }
+                        }
                     }
-                } else {
-                    _uiState.update { st -> st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Failed")) }
-                }
+                }.awaitAll()
             }
             val map = updatedList.associateBy { it.id }
             _uiState.update { st ->
@@ -2357,40 +2504,48 @@ class AdminViewModel(
             val isLowPrint = Regex("""\b(cam|camrip|hdcam|predvd|pre-dvd|telesync|hdts|480p)\b""").containsMatchIn(text) &&
                 !Regex("""\b(1080p|2160p|4k|web-dl|bluray)\b""").containsMatchIn(text)
             item.movieLinks.isEmpty() || isLowPrint
-        }.take(if (scanAllContent) 40 else 25)
+        }.take(if (scanAllContent) 80 else 60)
         if (candidates.isEmpty()) {
             showToast("No CAM / low-quality items found in catalog")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isScanningUpgrades = true, upgradeCandidates = emptyList()) }
-            val found = mutableListOf<UpgradeCandidate>()
-            for (c in candidates) {
-                val wf = executeWaterfallSearchInternal(c.title, c.year, "movie", stopAfterFound = true)
-                if (wf.links.isNotEmpty() && wf.hasHdVersion) {
-                    val qSummary = listOfNotNull(
-                        if (wf.has480p) "480p" else null,
-                        if (wf.has720p) "720p" else null,
-                        if (wf.has1080p) "1080p" else null,
-                        if (wf.has2160p) "4K" else null
-                    ).joinToString(" • ")
-                    found.add(
-                        UpgradeCandidate(
-                            content = c,
-                            currentMaxQuality = if (c.movieLinks.isEmpty()) "Missing" else "CAM / SD",
-                            currentLinksCount = c.movieLinks.size,
-                            newLinks = wf.links,
-                            newProvider = wf.providerUsed,
-                            newQualitySummary = qSummary,
-                            detectedLanguages = wf.detectedLanguages,
-                            printQuality = wf.printQuality,
-                            subtitles = wf.subtitles,
-                            sampleUrl = wf.sampleUrl
-                        )
-                    )
-                }
+            val sem = Semaphore(4)
+            val found = java.util.Collections.synchronizedList(mutableListOf<UpgradeCandidate>())
+            coroutineScope {
+                candidates.map { c ->
+                    async {
+                        sem.withPermit {
+                            val wf = executeWaterfallSearchInternal(c.title, c.year, "movie", stopAfterFound = true)
+                            if (wf.links.isNotEmpty() && wf.hasHdVersion) {
+                                val qSummary = listOfNotNull(
+                                    if (wf.has480p) "480p" else null,
+                                    if (wf.has720p) "720p" else null,
+                                    if (wf.has1080p) "1080p" else null,
+                                    if (wf.has2160p) "4K" else null
+                                ).joinToString(" • ")
+                                found.add(
+                                    UpgradeCandidate(
+                                        content = c,
+                                        currentMaxQuality = if (c.movieLinks.isEmpty()) "Missing" else "CAM / SD",
+                                        currentLinksCount = c.movieLinks.size,
+                                        newLinks = wf.links,
+                                        newProvider = wf.providerUsed,
+                                        newQualitySummary = qSummary,
+                                        detectedLanguages = wf.detectedLanguages,
+                                        printQuality = wf.printQuality,
+                                        subtitles = wf.subtitles,
+                                        sampleUrl = wf.sampleUrl
+                                    )
+                                )
+                                _uiState.update { st -> st.copy(upgradeCandidates = found.toList()) }
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
-            _uiState.update { it.copy(isScanningUpgrades = false, upgradeCandidates = found) }
+            _uiState.update { it.copy(isScanningUpgrades = false, upgradeCandidates = found.toList()) }
             showToast("Found ${found.size} HD upgrade(s)")
         }
     }
@@ -2554,6 +2709,78 @@ class AdminViewModel(
 
     // ==================== CONTENT SHARE, EMAIL, PUSH & GITHUB EXPORT ====================
 
+    private val directLinkCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private suspend fun extractAndProcessShareUrl(rawUrl: String): String {
+        if (rawUrl.isBlank() || rawUrl.lowercase(Locale.US).contains("<html")) return ""
+        var direct = rawUrl.trim()
+        if (ChunkCodec.isExtractableLink(direct)) {
+            val now = System.currentTimeMillis()
+            val cached = directLinkCache[direct]
+            if (cached != null && (now - cached.second) < 30 * 60 * 1000L && !ChunkCodec.isExtractableLink(cached.first)) {
+                direct = cached.first
+            } else {
+                val res = ApiClient.extractHubCloudDirectLink(direct).getOrNull()
+                var resolved = res?.optString("url").orEmpty()
+                if (resolved.isBlank() || resolved == direct || ChunkCodec.isExtractableLink(resolved)) {
+                    val candArr = res?.optJSONArray("candidates")
+                    if (candArr != null) {
+                        var pixelHref: String? = null
+                        var nonExtractHref: String? = null
+                        for (i in 0 until candArr.length()) {
+                            val c = candArr.optJSONObject(i) ?: continue
+                            val href = c.optString("href")
+                            val txt = c.optString("text")
+                            if (href.isNotBlank() && (ChunkCodec.isPixeldrainUrl(href) || txt.contains("pixel", true))) {
+                                pixelHref = href
+                                break
+                            }
+                            if (nonExtractHref == null && href.isNotBlank() && !ChunkCodec.isExtractableLink(href) && !href.contains("hubcloud", true)) {
+                                nonExtractHref = href
+                            }
+                        }
+                        resolved = pixelHref ?: nonExtractHref ?: resolved
+                    }
+                }
+                if (resolved.startsWith("http") && resolved != direct && !ChunkCodec.isExtractableLink(resolved)) {
+                    directLinkCache[direct] = resolved to now
+                    direct = resolved
+                } else {
+                    directLinkCache.remove(direct)
+                }
+            }
+        }
+        if (ChunkCodec.isExtractableLink(direct)) return direct
+        if (ChunkCodec.isPixeldrainUrl(direct) || direct.contains("t.me", true)) return direct
+        if (direct.length > 100) {
+            val aliasPrefix = ChunkCodec.getTinyUrlAliasPrefix(_uiState.value.appSettings.supportNumber)
+            val short = ApiClient.shortenTinyUrl(direct, "${aliasPrefix}_${(100..999).random()}").getOrNull()
+                ?: ApiClient.shortenTinyUrl(direct).getOrNull()
+            if (!short.isNullOrBlank() && short.startsWith("http") && !short.lowercase(Locale.US).contains("<html")) {
+                return short
+            }
+        }
+        return direct
+    }
+
+    fun checkShareMissingReason(content: ContentItem, whatsappMode: Boolean): String? {
+        val missing = mutableListOf<String>()
+        if (content.runtime.isNullOrBlank()) missing.add("Runtime")
+        if (content.releaseDate.isNullOrBlank()) missing.add("Release Date")
+        if (content.genreIds.isEmpty()) missing.add("Genres")
+        if (whatsappMode) {
+            if (content.country.isNullOrBlank()) missing.add("Country")
+            if (content.languageIds.isEmpty()) missing.add("Languages")
+        }
+        if (content.type == "series") {
+            val missingEps = content.seasons.any { s ->
+                s.episodes.any { it.duration.isBlank() || it.airDate.isBlank() }
+            }
+            if (missingEps) missing.add("Episode durations / air dates")
+        }
+        return if (missing.isEmpty()) null else "Missing: ${missing.joinToString(", ")}"
+    }
+
     fun prepareContentShare(
         content: ContentItem,
         seasonNumber: Int? = null,
@@ -2565,20 +2792,20 @@ class AdminViewModel(
                 content.type == "movie" -> content.movieLinks
                 seasonNumber != null -> {
                     val s = content.seasons.find { it.seasonNumber == seasonNumber }
-                    (s?.zipLinks.orEmpty() + s?.mkvLinks.orEmpty() + s?.episodes?.flatMap { it.links }.orEmpty()).take(8)
+                    (s?.zipLinks.orEmpty() + s?.mkvLinks.orEmpty() + s?.episodes?.flatMap { it.links }.orEmpty()).take(12)
                 }
-                else -> content.seasons.flatMap { it.zipLinks + it.mkvLinks }.take(6)
+                else -> content.seasons.flatMap { it.zipLinks + it.mkvLinks }.take(10)
             }
-            val out = mutableListOf<Pair<String, String>>()
-            for (lnk in rawLinks) {
-                if (lnk.url.isBlank()) continue
-                val direct = ApiClient.extractHubCloudDirectLink(lnk.url).getOrNull()?.optString("url")
-                    ?.takeIf { it.startsWith("http") } ?: lnk.url
-                val tiny = ApiClient.shortenTinyUrl(direct).getOrNull() ?: direct
-                val label = listOfNotNull(lnk.name.ifBlank { null }, if (lnk.size.isNotBlank()) "${lnk.size} ${lnk.unit}" else null)
-                    .joinToString(" ")
-                    .ifBlank { "Download Link" }
-                out.add(label to tiny)
+            val out = coroutineScope {
+                rawLinks.filter { it.url.isNotBlank() }.map { lnk ->
+                    async {
+                        val resolved = extractAndProcessShareUrl(lnk.url)
+                        val label = listOfNotNull(lnk.name.ifBlank { null }, if (lnk.size.isNotBlank()) "${lnk.size}${lnk.unit}" else null)
+                            .joinToString(" ")
+                            .ifBlank { "Download Link" }
+                        label to resolved
+                    }
+                }.awaitAll()
             }
             onReady(out)
         }
@@ -2588,50 +2815,176 @@ class AdminViewModel(
         content: ContentItem,
         selectedSeasons: Set<Int>,
         whatsappMode: Boolean,
-        onReady: (String, Map<String, String>) -> Unit
+        allowAutoEnrich: Boolean = true,
+        onReady: (SharePrepResult) -> Unit
     ) {
         viewModelScope.launch {
-            showToast("Preparing & shortening share links...")
-            val urlMap = mutableMapOf<String, String>()
-            val rawUrls = when {
-                content.type == "movie" -> content.movieLinks.map { it.url }
-                else -> {
-                    val seasons = content.seasons.filter { selectedSeasons.isEmpty() || selectedSeasons.contains(it.seasonNumber) }
-                    seasons.flatMap { s ->
-                        s.zipLinks.map { it.url } + s.mkvLinks.map { it.url } + s.episodes.flatMap { ep -> ep.links.map { it.url } }
-                    }.take(16)
-                }
-            }.filter { it.isNotBlank() }.distinct()
+            showToast("Preparing share message...")
+            val missingReason = checkShareMissingReason(content, whatsappMode)
+            var workingContent = content
 
-            for (raw in rawUrls) {
-                val direct = ApiClient.extractHubCloudDirectLink(raw).getOrNull()?.optString("url")
-                    ?.takeIf { it.startsWith("http") } ?: raw
-                val tiny = ApiClient.shortenTinyUrl(direct).getOrNull() ?: direct
-                urlMap[raw] = tiny
+            val tmdbTask = if (missingReason != null && allowAutoEnrich) {
+                async {
+                    var tmdbMatch: TmdbSearchResult? = null
+                    val imdbTt = content.imdbLink?.let { Regex("""tt\d+""").find(it)?.value }
+                    if (!imdbTt.isNullOrBlank()) {
+                        tmdbMatch = ApiClient.findTmdbByImdb(imdbTt, content.type).getOrNull()
+                    }
+                    if (tmdbMatch == null) {
+                        tmdbMatch = searchTmdbRankedInternal(
+                            content.title,
+                            if (content.type == "series") "tv" else "movie",
+                            content.year.takeIf { it > 1900 },
+                            content.secondTitle
+                        ).firstOrNull()
+                    }
+                    if (tmdbMatch != null) {
+                        var details = ApiClient.getTmdbFullDetails(tmdbMatch.id, tmdbMatch.type).getOrNull() ?: tmdbMatch
+                        if (!details.imdbId.isNullOrBlank()) {
+                            ApiClient.fetchOmdbRating(details.imdbId!!)?.let { details = details.copy(voteAverage = it) }
+                        }
+                        val fetchedSeasons = if (content.type == "series") {
+                            ApiClient.getTmdbTvSeasons(tmdbMatch.id).getOrDefault(emptyList())
+                        } else emptyList()
+                        details to fetchedSeasons
+                    } else null
+                }
+            } else null
+
+            val urlMap = ConcurrentHashMap<String, String>()
+            coroutineScope {
+                val urlsToResolve = buildList {
+                    if (!content.sampleUrl.isNullOrBlank()) add(content.sampleUrl)
+                    if (content.type == "movie") {
+                        addAll(content.movieLinks.map { it.url })
+                    } else {
+                        val seasons = content.seasons.filter { selectedSeasons.isEmpty() || selectedSeasons.contains(it.seasonNumber) }
+                        seasons.forEach { s ->
+                            addAll(s.zipLinks.map { it.url })
+                            addAll(s.mkvLinks.map { it.url })
+                            s.episodes.forEach { ep -> addAll(ep.links.map { it.url }) }
+                        }
+                    }
+                }.filter { it.isNotBlank() }.distinct()
+
+                urlsToResolve.map { raw ->
+                    async {
+                        urlMap[raw] = extractAndProcessShareUrl(raw)
+                    }
+                }.awaitAll()
             }
 
-            val qName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
-            val langs = _uiState.value.languages.filter { content.languageIds.contains(it.id) }.map { it.name }
-            val genres = _uiState.value.genres.filter { content.genreIds.contains(it.id) }.map { it.name }
-            val pairList = if (content.type == "movie") {
-                content.movieLinks.filter { it.url.isNotBlank() }.map { l ->
-                    val label = listOfNotNull(l.name.ifBlank { null }, if (l.size.isNotBlank()) "${l.size} ${l.unit}" else null)
+            if (tmdbTask != null) {
+                val fetchedPair = tmdbTask.await()
+                if (fetchedPair == null) {
+                    onReady(
+                        SharePrepResult(
+                            updatedContent = workingContent,
+                            missingFieldsPrompt = true,
+                            missingReason = missingReason.orEmpty()
+                        )
+                    )
+                    return@launch
+                }
+                val (details, fetchedSeasons) = fetchedPair
+                val genresList = _uiState.value.genres
+                val langsList = _uiState.value.languages
+                val mergedGenres = if (workingContent.genreIds.isEmpty()) {
+                    details.genres.mapNotNull { ChunkCodec.findMatchingGenreId(it, genresList) }.distinct()
+                } else workingContent.genreIds
+                val mergedLangs = if (workingContent.languageIds.isEmpty()) {
+                    details.languages.mapNotNull { ChunkCodec.findMatchingLanguageId(it, langsList) }.distinct()
+                } else workingContent.languageIds
+                val mergedSeasons = if (workingContent.type == "series" && fetchedSeasons.isNotEmpty()) {
+                    workingContent.seasons.map { s ->
+                        val fs = fetchedSeasons.find { it.seasonNumber == s.seasonNumber }
+                        if (fs != null) {
+                            val existingEps = s.episodes.map { ep ->
+                                val fep = fs.episodes.find { it.episodeNumber == ep.episodeNumber }
+                                if (fep != null) {
+                                    ep.copy(
+                                        duration = ep.duration.ifBlank { fep.duration },
+                                        airDate = ep.airDate.ifBlank { fep.airDate },
+                                        description = ep.description.ifBlank { fep.description }
+                                    )
+                                } else ep
+                            }.toMutableList()
+                            fs.episodes.forEach { fep ->
+                                if (existingEps.none { it.episodeNumber == fep.episodeNumber }) {
+                                    existingEps.add(fep.copy(id = "ep_tmdb_${s.seasonNumber}_${fep.episodeNumber}", isUpcoming = true))
+                                }
+                            }
+                            s.copy(episodes = existingEps.sortedBy { it.episodeNumber })
+                        } else s
+                    }
+                } else workingContent.seasons
+
+                workingContent = workingContent.copy(
+                    description = workingContent.description.ifBlank { details.overview },
+                    runtime = workingContent.runtime?.takeIf { it.isNotBlank() } ?: details.runtime,
+                    releaseDate = workingContent.releaseDate?.takeIf { it.isNotBlank() } ?: details.releaseDate,
+                    imdbRating = workingContent.imdbRating?.takeIf { it.isNotBlank() } ?: details.voteAverage,
+                    country = workingContent.country?.takeIf { it.isNotBlank() } ?: details.country,
+                    posterUrl = workingContent.posterUrl.ifBlank { details.posterUrl },
+                    genreIds = mergedGenres,
+                    languageIds = mergedLangs,
+                    seasons = mergedSeasons
+                )
+            }
+
+            if (whatsappMode && workingContent.country.isNullOrBlank() && workingContent.languageIds.isEmpty()) {
+                onReady(
+                    SharePrepResult(
+                        updatedContent = workingContent,
+                        missingFieldsPrompt = true,
+                        missingReason = "Country or Language is required for WhatsApp sharing."
+                    )
+                )
+                return@launch
+            }
+
+            val qName = _uiState.value.qualities.find { it.id == workingContent.qualityId }?.name
+            val langs = _uiState.value.languages.filter { workingContent.languageIds.contains(it.id) }.map { it.name }
+            val genres = _uiState.value.genres.filter { workingContent.genreIds.contains(it.id) }.map { it.name }
+            val pairList = if (workingContent.type == "movie") {
+                workingContent.movieLinks.filter { it.url.isNotBlank() }.map { l ->
+                    val label = listOfNotNull(l.name.ifBlank { null }, if (l.size.isNotBlank()) "${l.size}${l.unit}" else null)
                         .joinToString(" ").ifBlank { "Download Link" }
                     label to (urlMap[l.url] ?: l.url)
                 }
             } else emptyList()
 
             val msg = ChunkCodec.formatShareMessage(
-                item = content,
+                item = workingContent,
                 shortenedLinks = pairList,
                 qualityName = qName,
                 languageNames = langs,
                 genreNames = genres,
                 whatsappMode = whatsappMode,
                 selectedSeasonNumbers = selectedSeasons,
-                shortenedUrlMap = urlMap
+                shortenedUrlMap = urlMap,
+                headerText = _uiState.value.appSettings.headerText,
+                supportNumber = _uiState.value.appSettings.supportNumber
             )
-            onReady(msg, urlMap)
+            onReady(
+                SharePrepResult(
+                    formattedText = msg,
+                    urlMap = urlMap,
+                    updatedContent = workingContent,
+                    missingFieldsPrompt = false
+                )
+            )
+        }
+    }
+
+    fun prepareContentShareMultiSeason(
+        content: ContentItem,
+        selectedSeasons: Set<Int>,
+        whatsappMode: Boolean,
+        onReady: (String, Map<String, String>) -> Unit
+    ) {
+        prepareContentShareMultiSeason(content, selectedSeasons, whatsappMode, allowAutoEnrich = true) { res ->
+            onReady(res.formattedText, res.urlMap)
         }
     }
 
@@ -2841,6 +3194,18 @@ class AdminViewModel(
         linkCheckerJob?.cancel()
         linkCheckerJob = null
         _uiState.update { it.copy(isRunningLinkChecker = false) }
+    }
+
+    fun clearLinkCheckerResults() {
+        linkCheckerJob?.cancel()
+        linkCheckerJob = null
+        _uiState.update {
+            it.copy(
+                isRunningLinkChecker = false,
+                linkCheckerResults = emptyList(),
+                linkCheckerLogs = emptyList()
+            )
+        }
     }
 
     fun retryLinkCheckerUrls(urls: List<String>, targetContent: ContentItem? = null) {

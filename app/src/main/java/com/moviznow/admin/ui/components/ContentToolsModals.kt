@@ -66,6 +66,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -86,6 +88,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BatchMediaPreferences
 import com.moviznow.admin.data.model.ContentItem
@@ -93,6 +96,7 @@ import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.PendingChangeItem
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.SharePrepResult
 import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.UpgradeCandidate
 import com.moviznow.admin.ui.theme.MovizColors
@@ -115,14 +119,18 @@ fun BatchFetchDialog(
     isBatchFetching: Boolean,
     progress: Pair<Int, Int>?,
     statusMap: Map<String, String> = emptyMap(),
+    preselectedIds: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onUpdatePrefs: (BatchMediaPreferences) -> Unit,
     onStartBatchFetch: (List<ContentItem>) -> Unit
 ) {
-    var scopeFilter by remember { mutableStateOf("missing_media") } // missing_media | all | movies | series
+    var scopeFilter by remember(preselectedIds) {
+        mutableStateOf(if (preselectedIds.isNotEmpty()) "selected" else "missing_media")
+    }
 
-    val targets = remember(contentList, scopeFilter) {
+    val targets = remember(contentList, scopeFilter, preselectedIds) {
         when (scopeFilter) {
+            "selected" -> contentList.filter { preselectedIds.contains(it.id) }
             "missing_media" -> contentList.filter {
                 it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank()
             }
@@ -159,12 +167,14 @@ fun BatchFetchDialog(
                 }
 
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "missing_media" to "Missing Media Only",
-                        "movies" to "All Movies",
-                        "series" to "All Series",
-                        "all" to "Entire Catalog"
-                    ).forEach { (k, lbl) ->
+                    val chips = buildList {
+                        if (preselectedIds.isNotEmpty()) add("selected" to "Selected (${preselectedIds.size})")
+                        add("missing_media" to "Missing Media Only")
+                        add("movies" to "All Movies")
+                        add("series" to "All Series")
+                        add("all" to "Entire Catalog")
+                    }
+                    chips.forEach { (k, lbl) ->
                         FilterChip(selected = scopeFilter == k, onClick = { scopeFilter = k }, label = { Text(lbl, fontSize = 11.sp) })
                     }
                 }
@@ -321,12 +331,20 @@ fun AdjustContentsDialog(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) { Text("Reset Sequential", fontSize = 11.sp, color = MovizColors.Amber) }
 
+                    OutlinedButton(
+                        onClick = {
+                            ordered = ordered.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Sort by Order #", fontSize = 11.sp, color = MovizColors.Sky) }
+
                     if (selectedIds.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
                                 val picked = ordered.filter { selectedIds.contains(it.id) }
                                 val rest = ordered.filterNot { selectedIds.contains(it.id) }
-                                ordered = picked + rest
+                                val combined = picked + rest
+                                ordered = combined.mapIndexed { idx, c -> c.copy(order = combined.size - idx) }
                                 selectedIds = emptySet()
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
@@ -347,12 +365,12 @@ fun AdjustContentsDialog(
                                 val picked = ordered.filter { selectedIds.contains(it.id) }
                                 val rest = ordered.filterNot { selectedIds.contains(it.id) }.toMutableList()
                                 rest.addAll(pos.coerceIn(0, rest.size), picked)
-                                ordered = rest
+                                ordered = rest.mapIndexed { idx, c -> c.copy(order = rest.size - idx) }
                                 selectedIds = emptySet()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) { Text("Move", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Move & Cascade", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
 
                         TextButton(onClick = { selectedIds = emptySet() }) { Text("Clear", fontSize = 10.sp) }
                     }
@@ -383,9 +401,17 @@ fun AdjustContentsDialog(
                                     modifier = Modifier.size(28.dp)
                                 )
                                 Text("#${idx + 1}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(32.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(item.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${item.type.uppercase()} • ${item.year}", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${item.type.uppercase()} • ${item.year}", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                        if (item.status != "published") {
+                                            StatusBadge(text = item.status.replace("_", " ").uppercase(), color = MovizColors.Amber)
+                                        }
+                                        if (item.isUpcoming) {
+                                            StatusBadge(text = "UPCOMING", color = MovizColors.Purple)
+                                        }
+                                    }
                                 }
                                 OutlinedTextField(
                                     value = item.order.toString(),
@@ -736,10 +762,15 @@ fun ContentShareDialog(
     initialWhatsappMode: Boolean = true,
     onDismiss: () -> Unit,
     onPrepareShare: (ContentItem, Int?, (List<Pair<String, String>>) -> Unit) -> Unit,
-    onPrepareShareMultiSeason: ((ContentItem, Set<Int>, Boolean, (String, Map<String, String>) -> Unit) -> Unit)? = null
+    onPrepareShareMultiSeason: ((ContentItem, Set<Int>, Boolean, (String, Map<String, String>) -> Unit) -> Unit)? = null,
+    onPrepareShareRich: ((ContentItem, Set<Int>, Boolean, Boolean, (SharePrepResult) -> Unit) -> Unit)? = null,
+    onSaveEnrichedContent: ((ContentItem) -> Unit)? = null,
+    headerText: String = "MovizNow",
+    supportNumber: String = "+923359753034"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var activeContent by remember(content.id) { mutableStateOf(content) }
     var selectedSeasons by remember(content.id) {
         mutableStateOf(
             if (content.type == "series") content.seasons.map { it.seasonNumber }.toSet() else emptySet()
@@ -748,44 +779,80 @@ fun ContentShareDialog(
     var whatsappMode by remember(content.id, initialWhatsappMode) { mutableStateOf(initialWhatsappMode) }
     var resolvedLinks by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var resolvedUrlMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var customResolvedText by remember { mutableStateOf<String?>(null) }
+    var customResolvedText by remember(content.id) { mutableStateOf<String?>(null) }
+    var editableText by remember(content.id) { mutableStateOf("") }
     var isResolving by remember { mutableStateOf(false) }
     var isSharingImage by remember { mutableStateOf(false) }
+    var missingPromptReason by remember(content.id) { mutableStateOf<String?>(null) }
+    var enrichedToSave by remember(content.id) { mutableStateOf<ContentItem?>(null) }
 
-    val qualName = qualities.find { it.id == content.qualityId }?.name
-    val langNames = content.languageIds.mapNotNull { id -> languages.find { it.id == id }?.name }
-    val genreNames = content.genreIds.mapNotNull { id -> genres.find { it.id == id }?.name }
+    val qualName = qualities.find { it.id == activeContent.qualityId }?.name
+    val langNames = activeContent.languageIds.mapNotNull { id -> languages.find { it.id == id }?.name }
+    val genreNames = activeContent.genreIds.mapNotNull { id -> genres.find { it.id == id }?.name }
 
-    val previewMessage = remember(content, resolvedLinks, resolvedUrlMap, customResolvedText, selectedSeasons, whatsappMode) {
-        if (customResolvedText != null) {
-            ChunkCodec.formatShareMessage(
-                item = content,
-                shortenedLinks = resolvedLinks,
-                qualityName = qualName,
-                languageNames = langNames,
-                genreNames = genreNames,
-                whatsappMode = whatsappMode,
-                selectedSeasonNumbers = selectedSeasons,
-                shortenedUrlMap = resolvedUrlMap
-            )
-        } else {
+    val previewMessage = remember(activeContent, resolvedLinks, resolvedUrlMap, customResolvedText, selectedSeasons, whatsappMode, headerText, supportNumber) {
+        customResolvedText ?: run {
             val fallbackLinks = if (resolvedLinks.isNotEmpty()) resolvedLinks else {
-                content.movieLinks.filter { it.url.isNotBlank() }.map {
+                activeContent.movieLinks.filter { it.url.isNotBlank() }.map {
                     val label = listOfNotNull(it.name.ifBlank { null }, if (it.size.isNotBlank()) "${it.size} ${it.unit}" else null)
                         .joinToString(" ").ifBlank { "Download" }
                     label to (it.tinyUrl ?: it.url)
                 }
             }
             ChunkCodec.formatShareMessage(
-                item = content,
+                item = activeContent,
                 shortenedLinks = fallbackLinks,
                 qualityName = qualName,
                 languageNames = langNames,
                 genreNames = genreNames,
                 whatsappMode = whatsappMode,
                 selectedSeasonNumbers = selectedSeasons,
-                shortenedUrlMap = resolvedUrlMap
+                shortenedUrlMap = resolvedUrlMap,
+                headerText = headerText,
+                supportNumber = supportNumber
             )
+        }
+    }
+
+    LaunchedEffect(previewMessage) {
+        editableText = previewMessage
+    }
+
+    fun runResolve(allowAutoEnrich: Boolean) {
+        isResolving = true
+        missingPromptReason = null
+        if (onPrepareShareRich != null) {
+            onPrepareShareRich(activeContent, selectedSeasons, whatsappMode, allowAutoEnrich) { res ->
+                isResolving = false
+                if (res.missingFieldsPrompt) {
+                    missingPromptReason = res.missingReason
+                    if (res.updatedContent != activeContent) {
+                        activeContent = res.updatedContent
+                        enrichedToSave = res.updatedContent
+                    }
+                } else {
+                    if (res.updatedContent != activeContent) {
+                        activeContent = res.updatedContent
+                        enrichedToSave = res.updatedContent
+                    }
+                    resolvedUrlMap = res.urlMap
+                    customResolvedText = res.formattedText
+                    editableText = res.formattedText
+                }
+            }
+        } else if (onPrepareShareMultiSeason != null) {
+            onPrepareShareMultiSeason(activeContent, selectedSeasons, whatsappMode) { msg, urlMap ->
+                customResolvedText = msg
+                editableText = msg
+                resolvedUrlMap = urlMap
+                isResolving = false
+            }
+        } else {
+            onPrepareShare(activeContent, selectedSeasons.firstOrNull()) { list ->
+                resolvedLinks = list
+                customResolvedText = null
+                isResolving = false
+            }
         }
     }
 
@@ -798,16 +865,21 @@ fun ContentShareDialog(
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Share Content (${content.title})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Share Content (${activeContent.title})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
-                if (content.type == "series" && content.seasons.isNotEmpty()) {
+                if (activeContent.type == "series" && activeContent.seasons.isNotEmpty()) {
                     Text("Select Seasons to Include:", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        content.seasons.sortedBy { it.seasonNumber }.forEach { s ->
+                        activeContent.seasons.sortedBy { it.seasonNumber }.forEach { s ->
                             val isChecked = selectedSeasons.contains(s.seasonNumber)
                             FilterChip(
                                 selected = isChecked,
@@ -824,49 +896,76 @@ fun ContentShareDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("WhatsApp (*bold*)", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                        Switch(checked = whatsappMode, onCheckedChange = { whatsappMode = it })
+                        Switch(checked = whatsappMode, onCheckedChange = {
+                            whatsappMode = it
+                            customResolvedText = null
+                        })
                     }
                     OutlinedButton(
-                        onClick = {
-                            isResolving = true
-                            if (onPrepareShareMultiSeason != null) {
-                                onPrepareShareMultiSeason(content, selectedSeasons, whatsappMode) { msg, urlMap ->
-                                    customResolvedText = msg
-                                    resolvedUrlMap = urlMap
-                                    isResolving = false
-                                }
-                            } else {
-                                onPrepareShare(content, selectedSeasons.firstOrNull()) { list ->
-                                    resolvedLinks = list
-                                    isResolving = false
-                                }
-                            }
-                        },
+                        onClick = { runResolve(allowAutoEnrich = true) },
                         enabled = !isResolving
                     ) {
                         if (isResolving) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Text(if (isResolving) " Extracting..." else "Resolve + TinyURL", fontSize = 11.sp, color = MovizColors.Emerald)
+                        Text(if (isResolving) " Resolving..." else "Resolve + TinyURL", fontSize = 11.sp, color = MovizColors.Emerald)
                     }
                 }
 
-                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgPrimary, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = previewMessage,
-                        color = MovizColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .padding(10.dp)
-                            .height(200.dp)
-                            .verticalScroll(rememberScrollState())
-                    )
+                if (missingPromptReason != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.Amber.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Missing Fields Detected", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(missingPromptReason.orEmpty(), color = MovizColors.TextPrimary, fontSize = 11.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { runResolve(allowAutoEnrich = false) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Share Anyway", fontSize = 11.sp, color = MovizColors.Amber) }
+                            }
+                        }
+                    }
                 }
+
+                if (enrichedToSave != null && onSaveEnrichedContent != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.Emerald.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("TMDB enriched missing metadata", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                enrichedToSave?.let { onSaveEnrichedContent(it) }
+                                enrichedToSave = null
+                            }) { Text("Save to Catalog", fontSize = 11.sp, color = MovizColors.Emerald, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = editableText,
+                    onValueChange = { editableText = it },
+                    label = { Text("Share Message (Editable)") },
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MovizColors.TextPrimary),
+                    minLines = 7,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("MovizNow Share", previewMessage))
+                            cb.setPrimaryClip(ClipData.newPlainText("MovizNow Share", editableText))
                             Toast.makeText(context, "Copied share message!", Toast.LENGTH_SHORT).show()
                         }
                     ) {
@@ -877,9 +976,9 @@ fun ContentShareDialog(
                         onClick = {
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                putExtra(Intent.EXTRA_TEXT, editableText)
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share ${content.title}"))
+                            context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
                     ) {
@@ -888,12 +987,12 @@ fun ContentShareDialog(
                     }
                     Button(
                         onClick = {
-                            if (content.posterUrl.isBlank()) {
+                            if (activeContent.posterUrl.isBlank()) {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                    putExtra(Intent.EXTRA_TEXT, editableText)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share ${content.title}"))
+                                context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
                                 return@Button
                             }
                             isSharingImage = true
@@ -902,7 +1001,7 @@ fun ContentShareDialog(
                                     runCatching {
                                         val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
                                         val outFile = File(dir, "poster_${System.currentTimeMillis()}.jpg")
-                                        val conn = (URL(content.posterUrl).openConnection() as HttpURLConnection).apply {
+                                        val conn = (URL(activeContent.posterUrl).openConnection() as HttpURLConnection).apply {
                                             connectTimeout = 10000
                                             readTimeout = 10000
                                             doInput = true
@@ -919,7 +1018,7 @@ fun ContentShareDialog(
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "image/*"
                                         putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                        putExtra(Intent.EXTRA_TEXT, editableText)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Share Poster + Details"))
@@ -927,9 +1026,9 @@ fun ContentShareDialog(
                                     Toast.makeText(context, "Poster download failed, sharing text", Toast.LENGTH_SHORT).show()
                                     val fallback = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                        putExtra(Intent.EXTRA_TEXT, editableText)
                                     }
-                                    context.startActivity(Intent.createChooser(fallback, "Share ${content.title}"))
+                                    context.startActivity(Intent.createChooser(fallback, "Share ${activeContent.title}"))
                                 }
                             }
                         },
@@ -942,8 +1041,16 @@ fun ContentShareDialog(
                     }
                     Button(
                         onClick = {
-                            val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(previewMessage)}"))
-                            context.startActivity(waIntent)
+                            runCatching {
+                                val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(editableText)}"))
+                                context.startActivity(waIntent)
+                            }.onFailure {
+                                val fallback = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, editableText)
+                                }
+                                context.startActivity(Intent.createChooser(fallback, "Share via WhatsApp"))
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) {
@@ -1187,6 +1294,10 @@ fun TelegramDownloadModal(
 fun GitHubExportDialog(
     contentList: List<ContentItem>,
     appSettings: AppSettings,
+    genres: List<Genre> = emptyList(),
+    languages: List<Language> = emptyList(),
+    qualities: List<Quality> = emptyList(),
+    collections: List<AppCollection> = emptyList(),
     onDismiss: () -> Unit,
     onTriggerWorkflow: () -> Unit
 ) {
@@ -1208,26 +1319,78 @@ fun GitHubExportDialog(
                 }
 
                 Text("Catalog Size: ${contentList.size} items (${contentList.count { it.type == "movie" }} movies, ${contentList.count { it.type == "series" }} series)", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                Text("Taxonomy: ${genres.size} genres • ${languages.size} langs • ${qualities.size} qualities • ${collections.size} collections", color = MovizColors.TextMuted, fontSize = 11.sp)
                 Text("Configured GitHub Repo: ${appSettings.githubRepo.ifBlank { "Not configured in Settings" }}", color = MovizColors.Sky, fontSize = 12.sp)
 
                 Button(
                     onClick = {
-                        val arr = JSONArray()
-                        contentList.forEach { c ->
-                            arr.put(JSONObject().apply {
-                                put("id", c.id)
-                                put("type", c.type)
-                                put("title", c.title)
-                                put("year", c.year)
-                                put("status", c.status)
-                                put("imdbLink", c.imdbLink ?: "")
-                                put("linksCount", if (c.type == "movie") c.movieLinks.size else c.seasons.sumOf { it.zipLinks.size + it.mkvLinks.size + it.episodes.sumOf { ep -> ep.links.size } })
+                        val rootJson = JSONObject().apply {
+                            put("exportedAt", System.currentTimeMillis())
+                            put("totalItems", contentList.size)
+                            put("genres", JSONArray().apply {
+                                genres.forEach { g -> put(JSONObject().apply { put("id", g.id); put("name", g.name) }) }
+                            })
+                            put("languages", JSONArray().apply {
+                                languages.forEach { l -> put(JSONObject().apply { put("id", l.id); put("name", l.name) }) }
+                            })
+                            put("qualities", JSONArray().apply {
+                                qualities.forEach { q -> put(JSONObject().apply { put("id", q.id); put("name", q.name); put("color", q.color ?: "") }) }
+                            })
+                            put("collections", JSONArray().apply {
+                                collections.forEach { col ->
+                                    put(JSONObject().apply {
+                                        put("id", col.id)
+                                        put("title", col.title)
+                                        put("order", col.order)
+                                        put("contentIds", JSONArray(col.contentIds))
+                                    })
+                                }
+                            })
+                            put("contents", JSONArray().apply {
+                                contentList.forEach { c ->
+                                    put(JSONObject().apply {
+                                        put("id", c.id)
+                                        put("type", c.type)
+                                        put("title", c.title)
+                                        put("secondTitle", c.secondTitle ?: "")
+                                        put("year", c.year)
+                                        put("status", c.status)
+                                        put("isUpcoming", c.isUpcoming)
+                                        put("imdbLink", c.imdbLink ?: "")
+                                        put("imdbRating", c.imdbRating ?: "")
+                                        put("posterUrl", c.posterUrl)
+                                        put("trailerUrl", c.trailerUrl)
+                                        put("qualityId", c.qualityId ?: "")
+                                        put("genreIds", JSONArray(c.genreIds))
+                                        put("languageIds", JSONArray(c.languageIds))
+                                        put("order", c.order)
+                                        put("movieLinksCount", c.movieLinks.size)
+                                        put("seasonsCount", c.seasons.size)
+                                    })
+                                }
                             })
                         }
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/json"
-                            putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
-                            putExtra(Intent.EXTRA_TEXT, arr.toString(2))
+                        val jsonStr = rootJson.toString(2)
+                        val fileUri = runCatching {
+                            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                            val file = File(dir, "moviznow_catalog_${System.currentTimeMillis()}.json")
+                            file.writeText(jsonStr)
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        }.getOrNull()
+
+                        val sendIntent = if (fileUri != null) {
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
+                                putExtra(Intent.EXTRA_STREAM, fileUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        } else {
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
+                                putExtra(Intent.EXTRA_TEXT, jsonStr)
+                            }
                         }
                         context.startActivity(Intent.createChooser(sendIntent, "Export Catalog JSON"))
                     },
@@ -1235,7 +1398,7 @@ fun GitHubExportDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Share / Save Catalog JSON", fontWeight = FontWeight.Bold)
+                    Text(" Share / Save Full Catalog JSON", fontWeight = FontWeight.Bold)
                 }
 
                 Button(

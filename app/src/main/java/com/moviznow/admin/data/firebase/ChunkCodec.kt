@@ -2,10 +2,14 @@ package com.moviznow.admin.data.firebase
 
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.Episode
+import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.GoogleContactPerson
+import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.LinkDef
+import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.Season
+import com.moviznow.admin.data.model.TmdbSearchResult
 import com.moviznow.admin.data.model.TrailerItem
 import com.moviznow.admin.data.model.UserProfile
 import org.json.JSONArray
@@ -466,6 +470,17 @@ object ChunkCodec {
         return if (bytes > 0L) bytes / (1024.0 * 1024.0 * 1024.0) else 0.0
     }
 
+    fun getSizeInMB(sizeStr: String?, unitHint: String? = null): Double {
+        if (sizeStr.isNullOrBlank()) return 0.0
+        val num = sizeStr.replace(",", "").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: return 0.0
+        val u = "${sizeStr} ${unitHint.orEmpty()}".uppercase(Locale.US)
+        return when {
+            u.contains("TB") -> num * 1_000_000.0
+            u.contains("GB") -> num * 1000.0
+            else -> num
+        }
+    }
+
     fun getItemQualityCategory(r: LinkCheckResult): String {
         val text = "${r.qualityLabel.orEmpty()} ${r.fileName.orEmpty()} ${r.url} ${r.finalUrl.orEmpty()}".lowercase(Locale.US)
         return when {
@@ -477,13 +492,45 @@ object ChunkCodec {
         }
     }
 
+    fun isPixeldrainUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val l = url.lowercase(Locale.US)
+        return l.contains("pixeldrain.com") ||
+            l.contains("pixeldrain.dev") ||
+            l.contains("pixeldrain.net") ||
+            l.contains("pixel.drain") ||
+            l.contains("pixeldra.in") ||
+            l.contains("pixeldrain")
+    }
+
+    fun isExtractableLink(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val l = url.lowercase(Locale.US)
+        return l.contains("hubcloud") ||
+            l.contains("hubcould") ||
+            l.contains("vcloud") ||
+            l.contains("hubdrive") ||
+            l.contains("moviesdrive") ||
+            l.contains("skymovies") ||
+            l.contains("mdrive") ||
+            l.contains("filmygo") ||
+            l.contains("gadgetsyn") ||
+            l.contains("techy") ||
+            l.contains("drivehub") ||
+            l.contains("gdflix") ||
+            l.contains("filepress") ||
+            l.contains("fastdl") ||
+            l.contains("filesdl") ||
+            l.contains("linkmake")
+    }
+
     fun hasPixeldrainDownload(r: LinkCheckResult): Boolean {
         if (r.hasPixeldrain) return true
         val u = (r.finalUrl ?: r.url).lowercase(Locale.US)
-        if (u.contains("pixeldrain") || u.contains("pixel.drain") || u.contains("pixeldra.in")) return true
+        if (isPixeldrainUrl(u)) return true
         return r.candidates.any { c ->
             val t = "${c.text} ${c.href}".lowercase(Locale.US)
-            t.contains("pixeldrain") || t.contains("pixel.drain") || t.contains("pixeldra.in")
+            isPixeldrainUrl(t)
         }
     }
 
@@ -492,6 +539,138 @@ object ChunkCodec {
             it.contains("hubcloud") || it.contains("vcloud") || it.contains("hubdrive")
         }
         return isHub && !hasPixeldrainDownload(r)
+    }
+
+    fun isRomanized(str: String?): Boolean {
+        if (str.isNullOrBlank()) return false
+        return !Regex("""[^\x00-\u024F\u1E00-\u1EFF\u2000-\u206F]""").containsMatchIn(str)
+    }
+
+    fun scoreTMDBItem(
+        item: TmdbSearchResult,
+        searchTitle: String,
+        searchYear: String? = null,
+        forceType: String? = null,
+        searchSecondTitle: String? = null
+    ): Double {
+        fun norm(s: String) = s.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        val rawTitle = item.title
+        val rawOrig = item.originalTitle.orEmpty()
+        val titleNorm = norm(rawTitle)
+        val origNorm = norm(rawOrig)
+
+        fun calcTitleScore(sTitle: String): Double {
+            if (sTitle.isBlank()) return 0.0
+            val sNorm = norm(sTitle)
+            if (sNorm.isBlank()) return 0.0
+            if ((titleNorm.isNotBlank() && titleNorm == sNorm) || (origNorm.isNotBlank() && origNorm == sNorm)) return 1000.0
+            if ((titleNorm.isNotBlank() && titleNorm.startsWith(sNorm)) || (origNorm.isNotBlank() && origNorm.startsWith(sNorm))) return 300.0
+            if (titleNorm.isNotBlank() && (titleNorm.contains(sNorm) || sNorm.contains(titleNorm))) return 100.0
+            if (origNorm.isNotBlank() && (origNorm.contains(sNorm) || sNorm.contains(origNorm))) return 100.0
+            return 0.0
+        }
+
+        var score = maxOf(calcTitleScore(searchTitle), calcTitleScore(searchSecondTitle.orEmpty()))
+
+        val auxKeywords = listOf(
+            "podcast", "aftershow", "behind the scenes", "making of", "recap",
+            "unfiltered", "talk show", "audiobook", "fan series", "discussion",
+            "soundtrack", "interview", "extras", "companion"
+        )
+        val searchLower = "${searchTitle} ${searchSecondTitle.orEmpty()}".lowercase(Locale.US)
+        if (auxKeywords.none { searchLower.contains(it) }) {
+            val titleLow = "${rawTitle} ${rawOrig}".lowercase(Locale.US)
+            val overviewLow = item.overview.lowercase(Locale.US)
+            if (auxKeywords.any { titleLow.contains(it) }) score -= 2000.0
+            else if (auxKeywords.any { overviewLow.contains(it) }) score -= 300.0
+        }
+
+        if (!forceType.isNullOrBlank() && forceType != "all") {
+            val nf = if (forceType == "tv") "series" else forceType
+            val nt = if (item.type == "tv") "series" else item.type
+            score += if (nf == nt) 200.0 else -100.0
+        }
+
+        val isSeries = item.type == "series" || item.type == "tv" || forceType == "series" || forceType == "tv"
+        val skipYearScore = isSeries && searchYear == "2026"
+        val targetYear = searchYear?.toIntOrNull()
+        val itemYear = item.releaseDate.take(4).toIntOrNull() ?: item.year
+        if (targetYear != null && !skipYearScore && itemYear > 1900) {
+            val diff = kotlin.math.abs(itemYear - targetYear)
+            score += when {
+                diff == 0 -> 500.0
+                diff == 1 -> 300.0
+                diff <= 3 -> 100.0
+                else -> -(diff * 20.0)
+            }
+        }
+
+        score += minOf(item.popularity, 500.0)
+        score += minOf(item.voteCount / 10.0, 300.0)
+        return score
+    }
+
+    fun rankTMDBResults(
+        results: List<TmdbSearchResult>,
+        searchTitle: String,
+        searchYear: String? = null,
+        forceType: String? = null,
+        searchSecondTitle: String? = null
+    ): List<TmdbSearchResult> {
+        return results.sortedWith(
+            compareByDescending<TmdbSearchResult> { scoreTMDBItem(it, searchTitle, searchYear, forceType, searchSecondTitle) }
+                .thenByDescending { it.popularity }
+                .thenByDescending { it.voteCount }
+        )
+    }
+
+    fun findMatchingGenreId(name: String, genres: List<Genre>): String? {
+        val fetched = name.lowercase(Locale.US).trim()
+        if (fetched.isBlank()) return null
+        return genres.firstOrNull { g ->
+            val gName = g.name.lowercase(Locale.US)
+            fetched == gName ||
+                fetched.contains(gName) ||
+                gName.contains(fetched) ||
+                (fetched == "history" && gName == "historical") ||
+                (fetched == "historical" && gName == "history") ||
+                ((fetched == "sci-fi" || fetched == "science fiction") && gName.contains("sci"))
+        }?.id
+    }
+
+    fun findMatchingLanguageId(name: String, languages: List<Language>): String? {
+        val lower = name.lowercase(Locale.US).trim()
+        if (lower.isBlank()) return null
+        val norm = lower.replace(Regex("[.\\-\\s_()\\[\\]]+"), "")
+        languages.firstOrNull { it.name.lowercase(Locale.US) == lower }?.let { return it.id }
+        if (lower.contains("line")) {
+            languages.firstOrNull { l ->
+                val lNorm = l.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_()\\[\\]]+"), "")
+                lNorm.contains("line") && (!lower.contains("hindi") || lNorm.contains("hindi"))
+            }?.let { return it.id }
+        }
+        return languages.firstOrNull {
+            it.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_()\\[\\]]+"), "") == norm
+        }?.id
+    }
+
+    fun findMatchingQualityId(name: String, qualities: List<Quality>): String? {
+        val lower = name.lowercase(Locale.US).trim()
+        if (lower.isBlank()) return null
+        val norm = lower.replace(Regex("[.\\-\\s_/()\\[\\]]+"), "")
+        qualities.firstOrNull { it.name.lowercase(Locale.US) == lower }?.let { return it.id }
+        if (norm.contains("v2") || norm.contains("hq")) {
+            qualities.firstOrNull { q ->
+                val qNorm = q.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_/()\\[\\]]+"), "")
+                (qNorm.contains("v2") && qNorm.contains("hdtc")) ||
+                    (qNorm.contains("hq") && qNorm.contains("hdtc")) ||
+                    qNorm.contains("v2hdtc") ||
+                    qNorm.contains("hqhdtc")
+            }?.let { return it.id }
+        }
+        return qualities.firstOrNull {
+            it.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_/()\\[\\]]+"), "") == norm
+        }?.id
     }
 
     fun isUserOnline(lastActive: String?): Boolean {
@@ -781,12 +960,72 @@ object ChunkCodec {
     }
 
     private fun linkPriorityScore(link: LinkDef): Int {
-        val lower = "${link.name} ${link.url}".lowercase(Locale.US)
+        val lowerName = link.name.lowercase(Locale.US)
+        val lowerUrl = link.url.lowercase(Locale.US)
         return when {
-            lower.contains("pixeldrain") || lower.contains("pixel.drain") || lower.contains("pixeldra.in") -> 0
-            lower.contains("fsl") -> 1
-            lower.contains("fast") || lower.contains("instant") -> 2
+            lowerName.contains("pixeldrain") || isPixeldrainUrl(lowerUrl) -> 1
+            lowerName.contains("fsl") || lowerUrl.contains("fsl") || lowerName.contains("server 2") || lowerName.contains("server2") -> 2
             else -> 3
+        }
+    }
+
+    fun getCountryDemonym(countryStr: String?): String {
+        val c = countryStr.orEmpty().lowercase(Locale.US).trim()
+        if (c.isBlank()) return ""
+        return when {
+            c.contains("united states") || c == "us" || c == "usa" -> "American"
+            c.contains("korea") || c == "kr" || c == "south korea" -> "Korean"
+            c.contains("united kingdom") || c == "uk" || c == "great britain" -> "British"
+            c.contains("japan") || c == "jp" -> "Japanese"
+            c.contains("china") || c == "cn" -> "Chinese"
+            c.contains("france") || c == "fr" -> "French"
+            c.contains("germany") || c == "de" -> "German"
+            c.contains("spain") || c == "es" -> "Spanish"
+            c.contains("italy") || c == "it" -> "Italian"
+            c.contains("canada") || c == "ca" -> "Canadian"
+            c.contains("australia") || c == "au" -> "Australian"
+            c.contains("turkey") || c == "tr" -> "Turkish"
+            c.contains("thailand") || c == "th" -> "Thai"
+            c.contains("mexico") || c == "mx" -> "Mexican"
+            c.contains("brazil") || c == "br" -> "Brazilian"
+            c.contains("pakistan") || c == "pk" -> "Pakistani"
+            else -> c.split(" ").filter { it.isNotBlank() }.joinToString(" ") { w ->
+                w.replaceFirstChar { ch -> ch.uppercaseChar() }
+            }
+        }
+    }
+
+    fun formatDateToMonDDYYYY(dateStr: String?): String {
+        if (dateStr.isNullOrBlank()) return ""
+        val ms = parseIsoMillis(dateStr) ?: return dateStr.trim()
+        return SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(ms))
+    }
+
+    fun formatDateToMonthDDYYYY(dateStr: String?): String {
+        if (dateStr.isNullOrBlank()) return ""
+        val ms = parseIsoMillis(dateStr) ?: return dateStr.trim()
+        return SimpleDateFormat("MMMM dd, yyyy", Locale.US).format(Date(ms))
+    }
+
+    fun formatFormattedWhatsAppNumber(rawPhone: String?): String {
+        val raw = rawPhone?.trim().orEmpty()
+        if (raw.isBlank()) return "03416286423"
+        return when {
+            raw.startsWith("+92") -> "0" + raw.substring(3)
+            raw.startsWith("+") -> raw.substring(1)
+            raw.startsWith("92") -> "0" + raw.substring(2)
+            !raw.startsWith("0") -> "0$raw"
+            else -> raw
+        }
+    }
+
+    fun getTinyUrlAliasPrefix(rawPhone: String?): String {
+        val digits = rawPhone.orEmpty().filter { it.isDigit() }
+        return when {
+            digits.length >= 10 && digits.startsWith("923") -> digits.substring(2)
+            digits.length >= 11 && digits.startsWith("03") -> digits.substring(1)
+            digits.isNotBlank() -> digits
+            else -> "3416286423"
         }
     }
 
@@ -796,276 +1035,617 @@ object ChunkCodec {
             .replace("/api/list/", "/l/")
     }
 
+    private fun sortShareLinks(links: List<LinkDef>): List<LinkDef> {
+        return links.filter { it.url.isNotBlank() && !it.url.lowercase(Locale.US).contains("<html") }
+            .sortedWith(
+                compareBy<LinkDef> { linkPriorityScore(it) }
+                    .thenBy { getSizeInMB(it.size, it.unit) }
+            )
+    }
+
     fun formatShareMessage(
         item: ContentItem,
-        shortenedLinks: List<Pair<String, String>>,
+        shortenedLinks: List<Pair<String, String>> = emptyList(),
         qualityName: String? = null,
         languageNames: List<String> = emptyList(),
         genreNames: List<String> = emptyList(),
         seasonNumber: Int? = null,
         whatsappMode: Boolean = false,
         selectedSeasonNumbers: Set<Int> = emptySet(),
-        shortenedUrlMap: Map<String, String> = emptyMap()
+        shortenedUrlMap: Map<String, String> = emptyMap(),
+        headerText: String = "MovizNow",
+        supportNumber: String = "3416286423"
     ): String {
         val sb = StringBuilder()
-        val b = if (whatsappMode) "*" else ""
-        val effectiveSeasons = if (selectedSeasonNumbers.isNotEmpty()) {
-            selectedSeasonNumbers
-        } else if (seasonNumber != null) {
-            setOf(seasonNumber)
-        } else {
-            item.seasons.map { it.seasonNumber }.toSet()
+        val effectiveSeasons = when {
+            selectedSeasonNumbers.isNotEmpty() -> selectedSeasonNumbers
+            seasonNumber != null -> setOf(seasonNumber)
+            else -> item.seasons.map { it.seasonNumber }.toSet()
         }
-        val heading = if (effectiveSeasons.size == 1 && item.type == "series") {
-            "${item.title} (Season ${effectiveSeasons.first()})"
-        } else {
-            item.title
+        val resolveUrl: (String, String?) -> String = { raw, tiny ->
+            val picked = tiny?.takeIf { it.isNotBlank() && !it.lowercase(Locale.US).contains("<html") }
+                ?: shortenedUrlMap[raw]
+                ?: raw
+            normalizeShareUrl(picked)
         }
+        val displaySecondTitle = if (!item.secondTitle.isNullOrBlank() &&
+            !item.secondTitle.equals(item.title, ignoreCase = true) &&
+            isRomanized(item.secondTitle)
+        ) " – ${item.secondTitle}" else ""
 
-        sb.appendLine("${b}🎬 $heading (${item.year})$b")
-        if (!item.secondTitle.isNullOrBlank()) {
-            sb.appendLine("(${item.secondTitle})")
-        }
-        sb.appendLine()
-        if (!qualityName.isNullOrBlank()) sb.appendLine("📺 ${b}Quality:${b} $qualityName")
-        if (languageNames.isNotEmpty()) sb.appendLine("🗣️ ${b}Languages:${b} ${languageNames.joinToString(", ")}")
-        if (genreNames.isNotEmpty()) sb.appendLine("🎭 ${b}Genres:${b} ${genreNames.joinToString(", ")}")
-        if (!item.imdbRating.isNullOrBlank()) sb.appendLine("⭐ ${b}IMDb:${b} ${item.imdbRating}/10")
-        if (!item.imdbLink.isNullOrBlank()) sb.appendLine("🔗 ${b}IMDb:${b} ${item.imdbLink}")
-        if (!item.runtime.isNullOrBlank()) sb.appendLine("⏱ ${b}Runtime:${b} ${item.runtime}")
-        if (!item.releaseDate.isNullOrBlank()) sb.appendLine("📅 ${b}Release:${b} ${item.releaseDate}")
-        if (item.cast.isNotEmpty()) sb.appendLine("👥 ${b}Cast:${b} ${item.cast.take(6).joinToString(", ")}")
-        if (item.trailerUrl.isNotBlank()) sb.appendLine("🎞 ${b}Trailer:${b} ${item.trailerUrl}")
-        if (!item.sampleUrl.isNullOrBlank()) sb.appendLine("🎥 ${b}Sample:${b} ${item.sampleUrl}")
-        if (item.description.isNotBlank()) {
-            sb.appendLine()
-            sb.appendLine("📝 ${b}Description:${b} ${item.description.take(320)}${if (item.description.length > 320) "..." else ""}")
-        }
+        if (whatsappMode) {
+            val countryRaw = item.country.orEmpty().uppercase(Locale.US)
+            val origin = when {
+                countryRaw.contains("INDIA") || countryRaw == "IN" -> when {
+                    languageNames.size >= 2 -> languageNames[1]
+                    languageNames.size == 1 -> languageNames[0]
+                    else -> "Indian"
+                }
+                countryRaw.isNotBlank() -> getCountryDemonym(item.country)
+                else -> ""
+            }
+            val typeStr = if (item.type == "movie") {
+                "Movie"
+            } else if (effectiveSeasons.isNotEmpty()) {
+                val sorted = effectiveSeasons.sorted()
+                when (sorted.size) {
+                    1 -> "Season ${sorted[0]}"
+                    2 -> "Season ${sorted[0]},${sorted[1]}"
+                    else -> "Season ${sorted.first()}-${sorted.last()}"
+                }
+            } else {
+                "Series"
+            }
+            val partsStr = listOf(origin, genreNames.joinToString(", "), typeStr)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            sb.append("*${item.title}$displaySecondTitle ${if (item.year > 0) item.year else ""}".trim())
+            sb.append("*\n$partsStr")
 
-        val resolveUrl: (String) -> String = { raw ->
-            normalizeShareUrl(shortenedUrlMap[raw] ?: raw)
+            if (item.type == "movie") {
+                val sortedLinks = sortShareLinks(item.movieLinks)
+                if (sortedLinks.isNotEmpty()) {
+                    sb.append("\n\n📥 *Download Links:*\n")
+                    sortedLinks.forEach { l ->
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        if (finalUrl.isNotBlank()) {
+                            sb.append("▪️ ${l.name} (${l.size}${l.unit})\n$finalUrl\n")
+                        }
+                    }
+                } else if (shortenedLinks.isNotEmpty()) {
+                    sb.append("\n\n📥 *Download Links:*\n")
+                    shortenedLinks.forEach { (label, url) ->
+                        sb.append("▪️ $label\n${resolveUrl(url, null)}\n")
+                    }
+                }
+            }
+        } else {
+            val yearSuffix = if (item.year > 0) " (${item.year})" else ""
+            sb.append("🎬 *${item.title}$displaySecondTitle$yearSuffix*\n\n")
+            if (genreNames.isNotEmpty()) sb.append("🎭 Genres: ${genreNames.joinToString(", ")}\n")
+            if (languageNames.isNotEmpty()) sb.append("🗣️ Languages: ${languageNames.joinToString(", ")}\n")
+            if (!qualityName.isNullOrBlank()) sb.append("🖨️ Print Quality: $qualityName\n")
+            if (!item.runtime.isNullOrBlank()) sb.append("⏱️ Runtime: ${item.runtime}\n")
+            if (!item.releaseDate.isNullOrBlank()) sb.append("📅 Release: ${formatDateToMonthDDYYYY(item.releaseDate)}\n")
+            if (item.subtitles) sb.append("📝 Subtitles: Available\n")
+            if (!item.sampleUrl.isNullOrBlank()) {
+                val sUrl = resolveUrl(item.sampleUrl, null)
+                sb.append("📽️ Sample: $sUrl\n")
+            }
+            sb.append("\n")
+
+            if (item.type == "movie") {
+                val sortedLinks = sortShareLinks(item.movieLinks)
+                val zipLinks = sortedLinks.filter { it.name.contains("zip", ignoreCase = true) }
+                val mkvLinks = sortedLinks.filter { it.name.contains("mkv", ignoreCase = true) }
+                val otherLinks = sortedLinks.filter {
+                    !it.name.contains("zip", ignoreCase = true) && !it.name.contains("mkv", ignoreCase = true)
+                }
+                if (zipLinks.isNotEmpty() || mkvLinks.isNotEmpty() || otherLinks.isNotEmpty()) {
+                    sb.append("📥 *Download Links:*\n")
+                } else if (shortenedLinks.isNotEmpty()) {
+                    sb.append("📥 *Download Links:*\n")
+                    shortenedLinks.forEach { (label, url) ->
+                        sb.append("▪️ $label\n${resolveUrl(url, null)}\n")
+                    }
+                }
+                if (zipLinks.isNotEmpty()) {
+                    sb.append("\n📦 *ZIP Files:*\n")
+                    zipLinks.forEach { l ->
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        sb.append("▪️ ${l.name} (${l.size}${l.unit})\n$finalUrl\n")
+                    }
+                }
+                if (mkvLinks.isNotEmpty()) {
+                    sb.append("\n🎞️ *MKV Files:*\n")
+                    mkvLinks.forEach { l ->
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        sb.append("▪️ ${l.name} (${l.size}${l.unit})\n$finalUrl\n")
+                    }
+                }
+                if (otherLinks.isNotEmpty()) {
+                    if (zipLinks.isNotEmpty() || mkvLinks.isNotEmpty()) sb.append("\n📄 *Other Files:*\n")
+                    otherLinks.forEach { l ->
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        sb.append("▪️ ${l.name} (${l.size}${l.unit})\n$finalUrl\n")
+                    }
+                }
+            }
         }
 
         if (item.type == "series" && item.seasons.isNotEmpty()) {
-            val seasonsToInclude = item.seasons.filter { effectiveSeasons.contains(it.seasonNumber) }
+            val seasonsToShare = item.seasons
+                .filter { effectiveSeasons.isEmpty() || effectiveSeasons.contains(it.seasonNumber) }
                 .sortedBy { it.seasonNumber }
 
-            seasonsToInclude.forEach { season ->
-                sb.appendLine()
-                sb.appendLine("📺 ${b}Season ${season.seasonNumber}${if (season.year != null) " (${season.year})" else ""}$b")
-                val sortedZips = season.zipLinks.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
+            seasonsToShare.forEachIndexed { seasonIdx, season ->
+                val prefixNl = if (whatsappMode) "\n\n" else if (seasonIdx > 0) "\n" else ""
+                val seasonYearStr = season.year?.let { " ($it)" } ?: if (item.year > 0) " (${item.year})" else ""
+                sb.append("${prefixNl}📺 *Season ${season.seasonNumber}$seasonYearStr*\n")
+
+                val sortedZips = sortShareLinks(season.zipLinks)
+                val sortedMkvs = sortShareLinks(season.mkvLinks)
                 if (sortedZips.isNotEmpty()) {
-                    sb.appendLine("${b}📦 Full Season ZIP:${b}")
+                    sb.append("📦 *Full Season ZIP:*\n")
                     sortedZips.forEach { l ->
-                        val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
-                        sb.appendLine("▶ ${l.name.ifBlank { "ZIP Pack" }}$sizePart: ${resolveUrl(l.url)}")
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        sb.append("  ▪️ ${l.name} (${l.size}${l.unit})\n  $finalUrl\n")
                     }
                 }
-                val sortedMkvs = season.mkvLinks.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
                 if (sortedMkvs.isNotEmpty()) {
-                    sb.appendLine("${b}🎞 Full Season MKV:${b}")
+                    sb.append("\n🎞️ *Full Season MKV:*\n")
                     sortedMkvs.forEach { l ->
-                        val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
-                        sb.appendLine("▶ ${l.name.ifBlank { "Full Season MKV" }}$sizePart: ${resolveUrl(l.url)}")
+                        val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                        sb.append("  ▪️ ${l.name} (${l.size}${l.unit})\n  $finalUrl\n")
                     }
                 }
-                val liveEps = season.episodes.filter { !it.isUpcoming && it.links.any { l -> l.url.isNotBlank() } }
-                if (liveEps.isNotEmpty()) {
-                    sb.appendLine("${b}🎬 Episodes:${b}")
-                    liveEps.sortedBy { it.episodeNumber }.forEach { ep ->
-                        val epTitle = ep.title.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
-                        val sortedEpLinks = ep.links.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
-                        if (sortedEpLinks.size == 1) {
-                            val l = sortedEpLinks.first()
-                            val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
-                            sb.appendLine("E${ep.episodeNumber}$epTitle (${l.name.ifBlank { "Link" }}$sizePart): ${resolveUrl(l.url)}")
+
+                if (season.episodes.isNotEmpty()) {
+                    val epsSorted = season.episodes.sortedBy { it.episodeNumber }
+                    val validAirDates = epsSorted.map { it.airDate.trim() }.filter { it.isNotEmpty() }.distinct()
+                    val areAirDatesDifferent = validAirDates.size > 1
+
+                    val availableEpisodes = epsSorted.filter { ep ->
+                        !ep.isUpcoming && ep.links.any { l -> l.url.isNotBlank() }
+                    }
+                    val allEpLinks = availableEpisodes.flatMap { ep -> ep.links.filter { it.url.isNotBlank() } }
+                    val uniqueQualities = allEpLinks.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct()
+                    val hasUniformQuality = uniqueQualities.size == 1 &&
+                        availableEpisodes.isNotEmpty() &&
+                        availableEpisodes.all { ep -> ep.links.count { it.url.isNotBlank() } == 1 }
+
+                    if (availableEpisodes.isNotEmpty()) {
+                        if (hasUniformQuality) {
+                            sb.append("\n🎬 *Episodes (${uniqueQualities[0]}):*\n")
+                            availableEpisodes.forEach { ep ->
+                                val l = ep.links.first { it.url.isNotBlank() }
+                                val airDateStr = formatDateToMonDDYYYY(ep.airDate)
+                                val datePart = if (areAirDatesDifferent && airDateStr.isNotBlank()) " [$airDateStr]" else ""
+                                val durPart = if (ep.duration.isNotBlank()) " (${ep.duration})" else ""
+                                val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                                sb.append("E${ep.episodeNumber}: ${ep.title}$durPart$datePart (${l.size}${l.unit})\n$finalUrl\n")
+                            }
                         } else {
-                            sb.appendLine("E${ep.episodeNumber}$epTitle:")
-                            sortedEpLinks.forEach { l ->
-                                val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
-                                sb.appendLine("  ▶ ${l.name.ifBlank { "Link" }}$sizePart: ${resolveUrl(l.url)}")
+                            sb.append("\n🎬 *Episodes:*\n")
+                            availableEpisodes.forEach { ep ->
+                                val airDateStr = formatDateToMonDDYYYY(ep.airDate)
+                                val datePart = if (areAirDatesDifferent && airDateStr.isNotBlank()) " [$airDateStr]" else ""
+                                val durPart = if (ep.duration.isNotBlank()) " (${ep.duration})" else ""
+                                sb.append("E${ep.episodeNumber}: ${ep.title}$durPart$datePart\n")
+                                sortShareLinks(ep.links).forEach { l ->
+                                    val finalUrl = resolveUrl(l.url, l.tinyUrl)
+                                    sb.append("- ${l.name} (${l.size}${l.unit})\n$finalUrl\n")
+                                }
+                            }
+                        }
+                    }
+
+                    val upcomingEpisodes = epsSorted.filter { ep ->
+                        ep.isUpcoming || ep.links.none { it.url.isNotBlank() }
+                    }
+                    if (upcomingEpisodes.isNotEmpty()) {
+                        sb.append("\n🗓️ *Upcoming Schedule:*\n")
+                        upcomingEpisodes.forEach { ep ->
+                            val airDateStr = formatDateToMonDDYYYY(ep.airDate)
+                            val durStr = if (ep.duration.isNotBlank()) " (${ep.duration})" else ""
+                            if (airDateStr.isNotBlank()) {
+                                sb.append("▫️ ⏳ E${ep.episodeNumber}: ${ep.title}$durStr — $airDateStr\n")
+                            } else {
+                                sb.append("▫️ ⏳ E${ep.episodeNumber}: ${ep.title}$durStr — Coming Soon\n")
                             }
                         }
                     }
                 }
-                val upcomingEps = season.episodes.filter { it.isUpcoming || it.links.none { l -> l.url.isNotBlank() } }
-                if (upcomingEps.isNotEmpty() || season.isUpcoming) {
-                    sb.appendLine("${b}⏳ Upcoming Schedule:${b}")
-                    if (upcomingEps.isNotEmpty()) {
-                        upcomingEps.sortedBy { it.episodeNumber }.forEach { ep ->
-                            val dateStr = ep.airDate.ifBlank { "TBA" }
-                            sb.appendLine("  • S${season.seasonNumber}E${ep.episodeNumber}${if (ep.title.isNotBlank()) " (${ep.title})" else ""} — $dateStr")
-                        }
-                    } else {
-                        sb.appendLine("  • Season ${season.seasonNumber} — ${season.airDate.ifBlank { "Coming Soon" }}")
-                    }
-                }
-            }
-        } else if (shortenedLinks.isNotEmpty()) {
-            sb.appendLine()
-            sb.appendLine("${b}📥 Download Links:${b}")
-            shortenedLinks.forEach { (label, url) ->
-                sb.appendLine("▶ $label: ${resolveUrl(url)}")
             }
         }
 
-        sb.appendLine()
-        sb.appendLine("📱 Download MovizNow App: https://moviznow.com")
-        return sb.toString().trim()
+        val brand = headerText.ifBlank { "MovizNow" }
+        val sn = formatFormattedWhatsAppNumber(supportNumber)
+        sb.append(if (whatsappMode) "\n\n" else "\n")
+        sb.append("🍿 Enjoy watching on $brand!\n")
+        if (item.id.isNotBlank()) {
+            sb.append("🔗 Watch here: MovizNow.com/${item.id}\n")
+        } else {
+            sb.append("🔗 Watch here: MovizNow.com\n")
+        }
+        sb.append("📞 WhatsApp: $sn")
+
+        return sb.toString()
+            .replace(Regex("https?://(?:www\\.)?moviznow\\.com/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE), "MovizNow.com/$1")
+            .trim()
     }
 
-    fun autoFillContentFromText(rawText: String, current: ContentItem): ContentItem {
+    fun autoFillContentFromText(
+        rawText: String,
+        current: ContentItem,
+        genres: List<Genre> = emptyList(),
+        languages: List<Language> = emptyList(),
+        qualities: List<Quality> = emptyList()
+    ): ContentItem {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return current
-        val full = rawText.trim()
 
-        val yearMatch = Regex("""\b(19\d\d|20[0-2]\d)\b""").find(full)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val ratingMatch = Regex("""(?:IMDb(?:\s*Rating)?|⭐\s*IMDb|Rating)\s*[:\-]?\s*(\d(?:\.\d)?)""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)
-        val runtimeMatch = Regex("""(?:Runtime\s*[:\-]?\s*)?(\d+\s*(?:h|hr|hrs)\s*\d*\s*(?:m|min|mins)|\d+\s*(?:m|min|mins))""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)?.trim()
-        val imdbUrlMatch = Regex("""https?://(?:www\.)?imdb\.com/title/(tt\d+)[^\s]*""", RegexOption.IGNORE_CASE).find(full)?.value
-        val trailerMatch = Regex("""https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[^\s]+""", RegexOption.IGNORE_CASE).find(full)?.value
-        val sampleMatch = Regex("""(?:Sample\s*[:\-]?\s*)(https?://[^\s]+)""", RegexOption.IGNORE_CASE).find(full)?.groupValues?.getOrNull(1)
-        val posterMatch = Regex("""(?:Poster\s*[:\-]?\s*)?(https?://[^\s]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s]*)?)""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)
-        val releaseMatch = Regex("""(?:📅\s*)?Release(?:\s*Date)?\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)?.trim()
-        val castMatch = Regex("""(?:👥\s*)?Cast\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)?.trim()
-        val descExplicit = Regex("""(?:📝\s*)?Description\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
-            .find(full)?.groupValues?.getOrNull(1)?.trim()
+        var newTitle = ""
+        var newYear: Int? = null
+        var newType = current.type
+        var newDescription = ""
+        var newCast: List<String> = emptyList()
+        var newImdb = ""
+        var newTrailer = ""
+        var newSample = ""
+        var newPoster = ""
+        var newReleaseDate = ""
+        var newGenreIds = current.genreIds
+        var newLanguageIds = current.languageIds
+        var newQualityId = current.qualityId
+        val newMovieLinks = mutableListOf<LinkDef>()
+        val seasonsList = mutableListOf<Season>()
+        var currentSeasonIdx = -1
+        var currentEpisodeIdx = -1
+        var linkSection: String? = null // movie | zip | mkv | episode
 
-        val firstLine = lines.first().replace(Regex("""^[🎬📺*\s]+|[*\s]+$"""), "")
-        val (parsedTitle, parsedYear) = extractTitleAndYear(firstLine)
-        val descLines = lines.drop(1).filterNot { l ->
-            val low = l.lowercase(Locale.US)
-            low.startsWith("http") || low.startsWith("imdb") || low.startsWith("quality") ||
-                low.startsWith("📺") || low.startsWith("🗣️") || low.startsWith("🎭") ||
-                low.startsWith("language") || low.startsWith("genre") || low.startsWith("cast") ||
-                low.startsWith("trailer") || low.startsWith("poster") || low.startsWith("sample") ||
-                low.startsWith("▶") || Regex("""^s\d+|season\s*\d+|e\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(low)
+        val noiseMarkers = listOf(
+            "\\d{3,4}p", "[0-9]k", "web[-.\\s_]?(dl|rip)", "hd[-.\\s_]?rip",
+            "blu[-.\\s_]?ray", "bd[-.\\s_]?rip", "br[-.\\s_]?rip", "v\\d+[-.\\s_]?hdtc",
+            "v\\d+", "hq[-.\\s_]?hdtc", "hdtc", "hdcam", "dvdrip", "webrip",
+            "lines?", "line", "hevc", "x264", "x265", "dual[-.\\s_]?audio", "hindi", "english"
+        )
+        val markerRegex = Regex("\\b(${noiseMarkers.joinToString("|")})\\b", RegexOption.IGNORE_CASE)
+
+        fun ensureSeason(num: Int = 1): Int {
+            if (currentSeasonIdx >= 0) return currentSeasonIdx
+            val existing = seasonsList.indexOfFirst { it.seasonNumber == num }
+            if (existing >= 0) {
+                currentSeasonIdx = existing
+                return existing
+            }
+            seasonsList.add(Season(id = "s$num", seasonNumber = num, title = "Season $num"))
+            currentSeasonIdx = seasonsList.lastIndex
+            return currentSeasonIdx
         }
-        val detectedType = if (Regex("""\b(season\s*\d+|s\d+\s*e\d+|episodes?|web\s*series|full season zip|full season mkv)\b""", RegexOption.IGNORE_CASE).containsMatchIn(full)) {
-            "series"
-        } else current.type
 
-        val urlRegex = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
-        val seasonsMap = linkedMapOf<Int, Season>()
-        current.seasons.forEach { seasonsMap[it.seasonNumber] = it }
-
-        var activeSeasonNum: Int? = null
-        var activeSection = "movie" // movie | zip | mkv | episodes
-        var activeEpNum: Int? = null
-        val movieLinks = mutableListOf<LinkDef>()
-
-        lines.forEachIndexed { idx, line ->
-            val cleanLine = line.replace("*", "").trim()
-            val seasonHeaderMatch = Regex("""(?:📺\s*)?Season\s*(\d+)""", RegexOption.IGNORE_CASE).find(cleanLine)
-            if (seasonHeaderMatch != null && !cleanLine.contains("zip", true) && !cleanLine.contains("mkv", true)) {
-                val sn = seasonHeaderMatch.groupValues[1].toIntOrNull() ?: 1
-                activeSeasonNum = sn
-                activeEpNum = null
-                if (!seasonsMap.containsKey(sn)) {
-                    seasonsMap[sn] = Season(id = "s$sn", seasonNumber = sn, title = "Season $sn")
+        lines.forEach { trimmed ->
+            val lower = trimmed.lowercase(Locale.US)
+            if (newTitle.isBlank()) {
+                val tyMatch = Regex("""🎬?\s*\*?([^(]+)\s*\((\d{4})\)\*?""").find(trimmed)
+                    ?: Regex("""🎬?\s*\*?([^\d\n]+?)\s+(\d{4})\*?""").find(trimmed)
+                if (tyMatch != null && !lower.startsWith("http")) {
+                    var candidate = tyMatch.groupValues[1].replace(Regex("[🎬*]"), "").trim()
+                    newYear = tyMatch.groupValues[2].toIntOrNull()
+                    val mMatch = markerRegex.find(candidate)
+                    if (mMatch != null && mMatch.range.first > 0) {
+                        candidate = candidate.substring(0, mMatch.range.first).trim()
+                    }
+                    newTitle = candidate.split(Regex("\\s+"))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ") { w -> w.lowercase(Locale.US).replaceFirstChar { it.uppercaseChar() } }
                 }
-                return@forEachIndexed
-            }
-            if (cleanLine.contains("Full Season ZIP", true)) {
-                activeSection = "zip"
-                activeEpNum = null
-                return@forEachIndexed
-            }
-            if (cleanLine.contains("Full Season MKV", true)) {
-                activeSection = "mkv"
-                activeEpNum = null
-                return@forEachIndexed
-            }
-            if (cleanLine.contains("Episodes", true) && !cleanLine.contains("http", true)) {
-                activeSection = "episodes"
-                return@forEachIndexed
-            }
-            val epHeaderMatch = Regex("""^(?:E|Episode\s*)(\d+)\b""", RegexOption.IGNORE_CASE).find(cleanLine)
-            if (epHeaderMatch != null && activeSeasonNum != null) {
-                activeSection = "episodes"
-                activeEpNum = epHeaderMatch.groupValues[1].toIntOrNull()
             }
 
-            val urls = urlRegex.findAll(line).toList()
-            urls.forEach { m ->
-                val rawUrl = m.value.trimEnd('.', ',', ';', ')')
+            if (lower.contains("type: movie")) newType = "movie"
+            if (lower.contains("type: series")) newType = "series"
+
+            if (trimmed.contains("🎭 Genres:") || lower.startsWith("genres:")) {
+                val raw = trimmed.substringAfter(":").split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val matched = raw.mapNotNull { findMatchingGenreId(it, genres) }.distinct()
+                if (matched.isNotEmpty()) newGenreIds = matched
+            }
+            if (trimmed.contains("🗣️ Languages:") || lower.startsWith("languages:")) {
+                val raw = trimmed.substringAfter(":").split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val matched = raw.mapNotNull { findMatchingLanguageId(it, languages) }.distinct()
+                if (matched.isNotEmpty()) newLanguageIds = matched
+            }
+            if (trimmed.contains("📺 Quality:") || lower.startsWith("quality:") || lower.startsWith("print quality:")) {
+                val qName = trimmed.substringAfter(":").trim()
+                val matched = findMatchingQualityId(qName, qualities)
+                if (!matched.isNullOrBlank()) newQualityId = matched
+            }
+            if (trimmed.contains("IMDb:", ignoreCase = true)) {
+                Regex("""https?://[^\s]+""").find(trimmed)?.value?.let { newImdb = it }
+            }
+            if (trimmed.contains("Trailer:", ignoreCase = true)) {
+                Regex("""https?://[^\s]+""").find(trimmed)?.value?.let { newTrailer = it }
+            }
+            if (trimmed.contains("Sample:", ignoreCase = true)) {
+                Regex("""https?://[^\s]+""").find(trimmed)?.value?.let { newSample = it }
+            }
+            if (trimmed.contains("Poster:", ignoreCase = true)) {
+                Regex("""https?://[^\s]+""").find(trimmed)?.value?.let { newPoster = it }
+            }
+            if (trimmed.contains("📅 Release:") || trimmed.contains("Release Date:", ignoreCase = true)) {
+                newReleaseDate = trimmed.substringAfter(":").trim()
+            }
+            if (trimmed.contains("👥 Cast:") || lower.startsWith("cast:")) {
+                val rawCast = trimmed.substringAfter(":").split(",").map { it.trim() }.filter { it.isNotBlank() }
+                if (rawCast.isNotEmpty()) newCast = rawCast
+            }
+            if (trimmed.contains("📝 Description:") || lower.startsWith("description:")) {
+                newDescription = trimmed.substringAfter(":").trim()
+            }
+
+            if (Regex("download links", RegexOption.IGNORE_CASE).containsMatchIn(trimmed) && trimmed.length < 30) {
+                if (newType != "series") {
+                    linkSection = "movie"
+                    newType = "movie"
+                } else {
+                    linkSection = "mkv"
+                }
+            }
+            if (Regex("full season zip", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+                linkSection = "zip"
+                newType = "series"
+                ensureSeason(1)
+            }
+            if (Regex("full season mkv", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+                linkSection = "mkv"
+                newType = "series"
+                ensureSeason(1)
+            }
+            if (Regex("episodes?:?", RegexOption.IGNORE_CASE).containsMatchIn(trimmed) && trimmed.length < 24) {
+                linkSection = "episode"
+                newType = "series"
+                ensureSeason(1)
+            }
+
+            val seasonMatch = Regex("""📺?\s*\*?Season\s*(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
+            if (seasonMatch != null) {
+                newType = "series"
+                val sn = seasonMatch.groupValues[1].toIntOrNull() ?: 1
+                val existing = seasonsList.indexOfFirst { it.seasonNumber == sn }
+                if (existing >= 0) {
+                    currentSeasonIdx = existing
+                } else {
+                    seasonsList.add(Season(id = "s$sn", seasonNumber = sn, title = "Season $sn"))
+                    currentSeasonIdx = seasonsList.lastIndex
+                }
+                currentEpisodeIdx = -1
+            }
+
+            val epMatch = Regex("""E(\d+):\s*(.*)""", RegexOption.IGNORE_CASE).find(trimmed)
+            if (epMatch != null) {
+                newType = "series"
+                val sIdx = ensureSeason(1)
+                val epNum = epMatch.groupValues[1].toIntOrNull() ?: 1
+                val epTitle = epMatch.groupValues[2].trim().ifBlank { "Episode $epNum" }
+                val s = seasonsList[sIdx]
+                val existingEp = s.episodes.indexOfFirst { it.episodeNumber == epNum }
+                if (existingEp >= 0) {
+                    currentEpisodeIdx = existingEp
+                } else {
+                    val updatedEps = s.episodes + Episode(id = "e$epNum", episodeNumber = epNum, title = epTitle)
+                    seasonsList[sIdx] = s.copy(episodes = updatedEps)
+                    currentEpisodeIdx = updatedEps.lastIndex
+                }
+                linkSection = "episode"
+            }
+
+            if (lower.startsWith("imdb:") || lower.startsWith("trailer:") || lower.startsWith("sample:") || lower.startsWith("poster:")) {
+                return@forEach
+            }
+
+            val urlMatch = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).find(trimmed)
+            if (urlMatch != null) {
+                if (linkSection == null) {
+                    linkSection = if (newType == "series") "mkv" else "movie"
+                }
+                var url = urlMatch.value.trimEnd('.', ',', ';', ')')
                     .replace("/api/file/", "/u/")
                     .replace("/api/list/", "/l/")
-                if (rawUrl == imdbUrlMatch || rawUrl == trailerMatch || rawUrl == posterMatch || rawUrl == sampleMatch) {
-                    return@forEach
+                if (url.lowercase(Locale.US).contains("<html")) return@forEach
+                url = normalizeHubcloudDomain(url)
+
+                val sizeMatch = Regex("""([\d.]+)\s*(MB|GB)""", RegexOption.IGNORE_CASE).find(trimmed)
+                val sizeVal = sizeMatch?.groupValues?.getOrNull(1).orEmpty()
+                val unitVal = sizeMatch?.groupValues?.getOrNull(2)?.uppercase(Locale.US) ?: "MB"
+
+                val cutoff = sizeMatch?.range?.first ?: urlMatch.range.first
+                var lName = trimmed.substring(0, cutoff)
+                    .replace(Regex("^[▪️\\-*•\\s▶]+"), "")
+                    .replace(Regex("[\\[\\]():]"), "")
+                    .replace(Regex("[\\-*\\s]+$"), "")
+                    .trim()
+                if (lName.isBlank() || lName.equals("download", true) || lName.equals("link", true)) {
+                    val cnt = when (linkSection) {
+                        "movie" -> newMovieLinks.size + 1
+                        "zip" -> (seasonsList.getOrNull(currentSeasonIdx)?.zipLinks?.size ?: 0) + 1
+                        "mkv" -> (seasonsList.getOrNull(currentSeasonIdx)?.mkvLinks?.size ?: 0) + 1
+                        else -> (seasonsList.getOrNull(currentSeasonIdx)?.episodes?.getOrNull(currentEpisodeIdx)?.links?.size ?: 0) + 1
+                    }
+                    lName = "Link $cnt"
                 }
-                val finalUrl = normalizeHubcloudDomain(rawUrl)
-                val sizeMatch = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(line)
-                val quality = when {
-                    line.contains("2160p", true) || line.contains("4K", true) -> "2160p 4K"
-                    line.contains("1080p", true) -> "1080p"
-                    line.contains("720p", true) -> "720p"
-                    line.contains("480p", true) -> "480p"
-                    else -> "Link ${idx + 1}"
-                }
-                val newLink = LinkDef(
-                    id = "af_${System.currentTimeMillis()}_${idx}_${movieLinks.size}",
-                    name = quality,
-                    url = finalUrl,
-                    size = sizeMatch?.groupValues?.getOrNull(1).orEmpty(),
-                    unit = sizeMatch?.groupValues?.getOrNull(2)?.uppercase(Locale.US) ?: "MB"
+
+                val linkObj = LinkDef(
+                    id = "af_${System.currentTimeMillis()}_${newMovieLinks.size}_${seasonsList.size}",
+                    name = lName,
+                    url = url,
+                    size = sizeVal,
+                    unit = unitVal,
+                    isFullSeasonZip = linkSection == "zip",
+                    isFullSeasonMkv = linkSection == "mkv"
                 )
-                if (detectedType == "series" && activeSeasonNum != null) {
-                    val s = seasonsMap[activeSeasonNum!!] ?: Season(id = "s$activeSeasonNum", seasonNumber = activeSeasonNum!!, title = "Season $activeSeasonNum")
-                    val updatedS = when (activeSection) {
-                        "zip" -> s.copy(zipLinks = s.zipLinks + newLink.copy(isFullSeasonZip = true))
-                        "mkv" -> s.copy(mkvLinks = s.mkvLinks + newLink.copy(isFullSeasonMkv = true), isFullSeasonMkv = true)
-                        else -> {
-                            val epNum = activeEpNum ?: epHeaderMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                            if (epNum != null) {
-                                val eps = s.episodes.toMutableList()
-                                val existingIdx = eps.indexOfFirst { it.episodeNumber == epNum }
-                                if (existingIdx >= 0) {
-                                    val existingEp = eps[existingIdx]
-                                    eps[existingIdx] = existingEp.copy(links = existingEp.links + newLink)
-                                } else {
-                                    eps.add(Episode(id = "e$epNum", episodeNumber = epNum, title = "Episode $epNum", links = listOf(newLink)))
-                                }
-                                s.copy(episodes = eps.sortedBy { it.episodeNumber })
-                            } else {
-                                s.copy(zipLinks = s.zipLinks + newLink)
-                            }
+
+                when (linkSection) {
+                    "movie" -> if (newMovieLinks.none { it.url == url }) newMovieLinks.add(linkObj)
+                    "zip" -> if (currentSeasonIdx >= 0) {
+                        val s = seasonsList[currentSeasonIdx]
+                        if (s.zipLinks.none { it.url == url }) {
+                            seasonsList[currentSeasonIdx] = s.copy(zipLinks = s.zipLinks + linkObj)
                         }
                     }
-                    seasonsMap[activeSeasonNum!!] = updatedS
-                } else {
-                    movieLinks.add(newLink)
+                    "mkv" -> if (currentSeasonIdx >= 0) {
+                        val s = seasonsList[currentSeasonIdx]
+                        if (s.mkvLinks.none { it.url == url }) {
+                            seasonsList[currentSeasonIdx] = s.copy(mkvLinks = s.mkvLinks + linkObj, isFullSeasonMkv = true)
+                        }
+                    }
+                    "episode" -> if (currentSeasonIdx >= 0 && currentEpisodeIdx >= 0) {
+                        val s = seasonsList[currentSeasonIdx]
+                        val eps = s.episodes.toMutableList()
+                        val ep = eps[currentEpisodeIdx]
+                        if (ep.links.none { it.url == url }) {
+                            eps[currentEpisodeIdx] = ep.copy(links = ep.links + linkObj, isUpcoming = false)
+                            seasonsList[currentSeasonIdx] = s.copy(episodes = eps)
+                        }
+                    }
                 }
             }
         }
 
-        val parsedCast = castMatch?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
+        val combinedMovieLinks = if (newMovieLinks.isNotEmpty() && newType == "movie") {
+            (current.movieLinks + newMovieLinks).distinctBy { normalizeUrl(it.url) }
+        } else current.movieLinks
+
+        val combinedSeasons = if (seasonsList.isNotEmpty() && newType == "series") {
+            seasonsList.sortedBy { it.seasonNumber }
+        } else current.seasons
 
         return current.copy(
-            type = detectedType,
-            title = if (current.title.isBlank() && parsedTitle.isNotBlank()) parsedTitle else current.title,
-            year = yearMatch ?: parsedYear ?: current.year,
-            imdbRating = ratingMatch ?: current.imdbRating,
-            runtime = runtimeMatch ?: current.runtime,
-            releaseDate = releaseMatch ?: current.releaseDate,
-            cast = if (current.cast.isEmpty() && parsedCast.isNotEmpty()) parsedCast else current.cast,
-            imdbLink = imdbUrlMatch ?: current.imdbLink,
-            trailerUrl = trailerMatch ?: current.trailerUrl,
-            sampleUrl = sampleMatch ?: current.sampleUrl,
-            posterUrl = posterMatch ?: current.posterUrl,
-            description = when {
-                !descExplicit.isNullOrBlank() && current.description.isBlank() -> descExplicit
-                current.description.isBlank() && descLines.isNotEmpty() -> descLines.joinToString(" ")
-                else -> current.description
-            },
-            movieLinks = if (detectedType == "movie" && movieLinks.isNotEmpty()) (current.movieLinks + movieLinks) else current.movieLinks,
-            seasons = if (detectedType == "series" && seasonsMap.isNotEmpty()) seasonsMap.values.sortedBy { it.seasonNumber } else current.seasons
+            type = newType,
+            title = if (newTitle.isNotBlank()) newTitle else current.title,
+            year = newYear ?: current.year,
+            description = if (newDescription.isNotBlank()) newDescription else current.description,
+            cast = if (newCast.isNotEmpty()) newCast else current.cast,
+            imdbLink = if (newImdb.isNotBlank()) newImdb else current.imdbLink,
+            trailerUrl = if (newTrailer.isNotBlank()) newTrailer else current.trailerUrl,
+            sampleUrl = if (newSample.isNotBlank()) newSample else current.sampleUrl,
+            posterUrl = if (newPoster.isNotBlank()) newPoster else current.posterUrl,
+            releaseDate = if (newReleaseDate.isNotBlank()) newReleaseDate else current.releaseDate,
+            genreIds = newGenreIds,
+            languageIds = newLanguageIds,
+            qualityId = newQualityId,
+            movieLinks = combinedMovieLinks,
+            seasons = combinedSeasons
         )
+    }
+
+    fun isEpisodeRangeText(text: String): Boolean {
+        return Regex("""\bE(?:p(?:isode)?)?\.?\s*0?\d{1,3}\s*(?:-|to|–)\s*(?:E(?:p(?:isode)?)?\.?\s*)?0?\d{1,3}\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+            Regex("""\b\d{1,3}\s*(?:-|to|–)\s*\d{1,3}\s*(?:Episodes|Eps)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    }
+
+    fun mergeLinksIntoContent(
+        current: ContentItem,
+        newLinks: List<LinkDef>,
+        seasonOverride: Int? = null,
+        forcedType: String? = null
+    ): ContentItem {
+        val activeType = forcedType ?: current.type
+        var nextSampleUrl = current.sampleUrl
+
+        if (activeType == "movie") {
+            val cur = current.movieLinks.toMutableList()
+            newLinks.forEach { nl ->
+                if (nl.isSample && nl.url.isNotBlank()) {
+                    nextSampleUrl = nl.url
+                    return@forEach
+                }
+                if (nl.url.isNotBlank() && cur.any { normalizeUrl(it.url) == normalizeUrl(nl.url) }) {
+                    return@forEach
+                }
+                val sameNameIdx = cur.indexOfFirst { it.name.equals(nl.name, ignoreCase = true) }
+                if (sameNameIdx >= 0) cur[sameNameIdx] = nl else cur.add(nl)
+            }
+            cur.sortBy { getSizeInMB(it.size, it.unit) }
+            return current.copy(type = "movie", sampleUrl = nextSampleUrl, movieLinks = cur)
+        } else {
+            val updatedSeasons = current.seasons.toMutableList()
+            newLinks.forEach { rawLink ->
+                var link = rawLink
+                if (link.isSample && link.url.isNotBlank()) {
+                    nextSampleUrl = link.url
+                    return@forEach
+                }
+                val isZip = link.isFullSeasonZip || (!link.isFullSeasonMkv && link.url.lowercase(Locale.US).contains(".zip"))
+                val scanText = "${link.name} ${link.url}"
+                val isMkvFull = link.isFullSeasonMkv || isEpisodeRangeText(scanText) ||
+                    Regex("full season|all episodes|complete", RegexOption.IGNORE_CASE).containsMatchIn(scanText)
+                val targetSeason = link.season ?: seasonOverride ?: 1
+                var targetEpisode: Int? = null
+                if (!isZip && !isMkvFull) {
+                    targetEpisode = link.episode ?: Regex("""(?:E|Ep|Episode\s*)0?(\d+)""", RegexOption.IGNORE_CASE)
+                        .find(scanText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                }
+                link = if (targetEpisode != null) {
+                    link.copy(season = targetSeason, episode = targetEpisode, isFullSeasonMkv = false, isFullSeasonZip = false)
+                } else {
+                    link.copy(season = targetSeason, isFullSeasonZip = isZip, isFullSeasonMkv = !isZip && isMkvFull)
+                }
+
+                var sIdx = updatedSeasons.indexOfFirst { it.seasonNumber == targetSeason }
+                if (sIdx == -1) {
+                    updatedSeasons.add(Season(id = "s$targetSeason", seasonNumber = targetSeason, title = "Season $targetSeason"))
+                    updatedSeasons.sortBy { it.seasonNumber }
+                    sIdx = updatedSeasons.indexOfFirst { it.seasonNumber == targetSeason }
+                }
+                val seasonObj = updatedSeasons[sIdx]
+
+                if (targetEpisode == null || link.isFullSeasonMkv || link.isFullSeasonZip) {
+                    val targetList = (if (isZip) seasonObj.zipLinks else seasonObj.mkvLinks).toMutableList()
+                    if (link.url.isNotBlank() && targetList.any { normalizeUrl(it.url) == normalizeUrl(link.url) }) {
+                        return@forEach
+                    }
+                    val existingIdx = targetList.indexOfFirst { l ->
+                        l.name.equals(link.name, ignoreCase = true) ||
+                            (!isZip && link.name.endsWith(" HEVC", ignoreCase = true) &&
+                                l.name.equals(link.name.removeSuffix(" HEVC").removeSuffix(" hevc").trim(), ignoreCase = true))
+                    }
+                    if (existingIdx >= 0) targetList[existingIdx] = link else targetList.add(link)
+                    updatedSeasons[sIdx] = if (isZip) {
+                        seasonObj.copy(zipLinks = targetList, isUpcoming = false)
+                    } else {
+                        seasonObj.copy(mkvLinks = targetList, isFullSeasonMkv = true, isUpcoming = false)
+                    }
+                } else {
+                    val epsList = seasonObj.episodes.toMutableList()
+                    var epIdx = epsList.indexOfFirst { it.episodeNumber == targetEpisode }
+                    if (epIdx == -1) {
+                        epsList.add(Episode(id = "e$targetEpisode", episodeNumber = targetEpisode, title = "Episode $targetEpisode"))
+                        epsList.sortBy { it.episodeNumber }
+                        epIdx = epsList.indexOfFirst { it.episodeNumber == targetEpisode }
+                    }
+                    val epObj = epsList[epIdx]
+                    val targetList = epObj.links.toMutableList()
+                    if (link.url.isNotBlank() && targetList.any { normalizeUrl(it.url) == normalizeUrl(link.url) }) {
+                        return@forEach
+                    }
+                    val existingIdx = targetList.indexOfFirst { it.name.equals(link.name, ignoreCase = true) }
+                    if (existingIdx >= 0) targetList[existingIdx] = link else targetList.add(link)
+                    epsList[epIdx] = epObj.copy(links = targetList, isUpcoming = false)
+                    updatedSeasons[sIdx] = seasonObj.copy(episodes = epsList, isUpcoming = false)
+                }
+            }
+
+            val sortedSeasons = updatedSeasons.sortedBy { it.seasonNumber }.map { s ->
+                s.copy(
+                    zipLinks = s.zipLinks.sortedBy { getSizeInMB(it.size, it.unit) },
+                    mkvLinks = s.mkvLinks.sortedBy { getSizeInMB(it.size, it.unit) },
+                    episodes = s.episodes.sortedBy { it.episodeNumber }.map { ep ->
+                        ep.copy(links = ep.links.sortedBy { getSizeInMB(it.size, it.unit) })
+                    }
+                )
+            }
+            return current.copy(type = "series", sampleUrl = nextSampleUrl, seasons = sortedSeasons)
+        }
     }
 
     // ==================== CHUNK SERIALIZATION & EXPANSION ====================

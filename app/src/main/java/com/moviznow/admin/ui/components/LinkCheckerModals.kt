@@ -3,6 +3,7 @@ package com.moviznow.admin.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -53,6 +54,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -94,6 +96,7 @@ import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -114,13 +117,18 @@ fun LinkCheckerModalDialog(
     onOpenBatchReview: () -> Unit,
     onSaveDomainSettings: (DomainSettings) -> Unit,
     onFetchMDriveSubEpisodes: (String) -> Unit = {},
-    onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> }
+    onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> },
+    onClearResults: () -> Unit = {},
+    initialInputMode: String = "urls",
+    initialAutoStartWaterfall: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var inputMode by remember { mutableStateOf("urls") } // urls | waterfall
-    var autoWaterfall by remember { mutableStateOf(false) }
+    var inputMode by remember(initialInputMode) { mutableStateOf(initialInputMode) } // urls | waterfall
+    var autoWaterfall by remember(initialAutoStartWaterfall) { mutableStateOf(initialAutoStartWaterfall) }
+    var autoClipboard by remember { mutableStateOf(false) }
+    var lastObservedClip by remember { mutableStateOf("") }
     var inputText by remember(initialQuery) { mutableStateOf(initialQuery) }
     var activeSection by remember(initialSection) { mutableIntStateOf(initialSection) } // 0 = Checker/Waterfall, 1 = Provider Explorer
     var selectedResultFilter by remember { mutableStateOf("all") } // all | working | broken | recovery | non_hubcloud | sample | hevc | dual | no_pd | 480p | 720p | 1080p | 4k | warnings
@@ -146,6 +154,34 @@ fun LinkCheckerModalDialog(
     var selectedHitUrls by remember { mutableStateOf(setOf<String>()) }
     var expandedMDriveUrls by remember { mutableStateOf(setOf<String>()) }
     var collapsedSeasons by remember { mutableStateOf(setOf<Int?>()) }
+
+    LaunchedEffect(initialAutoStartWaterfall, initialQuery, initialInputMode) {
+        if (initialAutoStartWaterfall && initialQuery.isNotBlank() && !state.isRunningLinkChecker) {
+            inputMode = "waterfall"
+            onRunWaterfall(initialQuery)
+        }
+    }
+
+    LaunchedEffect(autoClipboard) {
+        while (autoClipboard) {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+            if (clipText.isNotBlank() && clipText != lastObservedClip && clipText.contains("http", true)) {
+                lastObservedClip = clipText
+                val incomingUrls = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+                    .findAll(clipText).map { it.value.trim() }.toList()
+                val existing = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+                    .findAll(inputText).map { it.value.trim() }.toSet()
+                val fresh = incomingUrls.filterNot { existing.contains(it) }
+                if (fresh.isNotEmpty()) {
+                    inputText = if (inputText.isBlank()) fresh.joinToString("\n") else "$inputText\n${fresh.joinToString("\n")}"
+                    inputMode = "urls"
+                    Toast.makeText(context, "Clipboard detected +${fresh.size} URL(s)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            delay(3000L)
+        }
+    }
 
     LaunchedEffect(activeSection) {
         if (activeSection == 1 && state.catalogPosts.isEmpty() && !state.isLoadingCatalog) {
@@ -221,9 +257,14 @@ fun LinkCheckerModalDialog(
                             fontSize = 11.sp
                         )
                     }
-                    Row {
-                        IconButton(onClick = { showDomainDialog = true }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Domain Settings", tint = MovizColors.Amber)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { showDomainDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Site Domains", tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
+                            Text(" Site Domains", fontSize = 10.sp, color = MovizColors.Amber)
                         }
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = null)
@@ -299,6 +340,24 @@ fun LinkCheckerModalDialog(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Auto-Clipboard (3s)", color = if (autoClipboard) MovizColors.Emerald else MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = autoClipboard,
+                                    onCheckedChange = { autoClipboard = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald)
+                                )
+                            }
+                            if (autoClipboard) {
+                                StatusBadge(text = "LISTENING", color = MovizColors.Emerald)
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
                             OutlinedTextField(
                                 value = inputText,
@@ -336,6 +395,58 @@ fun LinkCheckerModalDialog(
                             }
                         }
 
+                        val detectedUrlCount = remember(inputText) {
+                            Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).findAll(inputText).map { it.value }.distinct().count()
+                        }
+                        val detectedLineCount = remember(inputText) {
+                            inputText.lines().count { it.isNotBlank() }
+                        }
+                        val inferredInputType = remember(targetContent, inputText, inputMode) {
+                            when {
+                                targetContent != null -> targetContent.type.replaceFirstChar { it.uppercaseChar() }
+                                inputMode == "waterfall" -> "Title Batch"
+                                Regex("""s\d{1,2}e\d{1,2}|season\s*\d+|episode""", RegexOption.IGNORE_CASE).containsMatchIn(inputText) -> "Series"
+                                detectedUrlCount > 0 -> "Movie / Direct"
+                                else -> "Auto"
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Detected type: $inferredInputType • $detectedUrlCount URL(s) • $detectedLineCount line(s)",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+
+                        // Quick Provider Explorer Jump Pills
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Explore:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            listOf("FilmyGo", "MoviesDrive", "HDHub4U", "SkyMoviesHD", "FilmyFly").forEach { prov ->
+                                OutlinedButton(
+                                    onClick = {
+                                        val q = initialQuery.ifBlank { inputText.lines().firstOrNull()?.trim().orEmpty() }
+                                        explorerProvider = prov
+                                        explorerQuery = q
+                                        explorerPage = 1
+                                        activeSection = 1
+                                        onLoadCatalogPosts(prov, q, 1)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text(prov, fontSize = 10.sp, color = MovizColors.Sky)
+                                }
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (state.isRunningLinkChecker) {
                                 Button(
@@ -362,6 +473,29 @@ fun LinkCheckerModalDialog(
                             }
                             OutlinedButton(onClick = { showLogs = !showLogs }) {
                                 Text("Logs (${state.linkCheckerLogs.size})", fontSize = 11.sp)
+                            }
+                        }
+
+                        if (state.isRunningLinkChecker) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MovizColors.Emerald.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LinearProgressIndicator(
+                                        color = MovizColors.Emerald,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = state.linkCheckerLogs.lastOrNull() ?: "Running LinkChecker / 5-Stage Waterfall...",
+                                        color = MovizColors.Emerald,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -496,32 +630,61 @@ fun LinkCheckerModalDialog(
                                 }
                             }
 
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = {
+                                    selectedUrls = filteredResults.filter { it.ok }.map { it.url }.toSet()
+                                }) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                TextButton(onClick = {
+                                    selectedUrls = filteredResults.filter { it.ok && it.episode != null }.map { it.url }.toSet()
+                                }) { Text("Episodes", fontSize = 10.sp, color = MovizColors.Sky) }
+                                TextButton(onClick = {
+                                    selectedUrls = filteredResults.filter { it.ok && (it.isFullSeasonZip || it.isFullSeasonMkv) }.map { it.url }.toSet()
+                                }) { Text("Packs", fontSize = 10.sp, color = MovizColors.Purple) }
+                                listOf("480p", "720p", "1080p", "4K").forEach { qLbl ->
                                     TextButton(onClick = {
-                                        selectedUrls = filteredResults.filter { it.ok }.map { it.url }.toSet()
-                                    }) { Text("Select Working", fontSize = 11.sp, color = MovizColors.Emerald) }
-                                    if (selectedUrls.isNotEmpty()) {
-                                        TextButton(onClick = { selectedUrls = emptySet() }) {
-                                            Text("Clear", fontSize = 11.sp, color = MovizColors.TextMuted)
-                                        }
+                                        selectedUrls = filteredResults.filter { r ->
+                                            val cat = ChunkCodec.getItemQualityCategory(r)
+                                            r.ok && (cat.equals(qLbl, true) || (qLbl == "4K" && cat == "2160p"))
+                                        }.map { it.url }.toSet()
+                                    }) { Text(qLbl, fontSize = 10.sp, color = MovizColors.Amber) }
+                                }
+                                TextButton(onClick = {
+                                    val working = filteredResults.filter { it.ok }.joinToString("\n") { it.url }
+                                    if (working.isNotBlank()) {
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("Working Links", working))
+                                        Toast.makeText(context, "Copied ${filteredResults.count { it.ok }} working URLs", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) { Text("Copy Working", fontSize = 10.sp, color = MovizColors.Cyan) }
+                                TextButton(onClick = {
+                                    selectedUrls = emptySet()
+                                    onClearResults()
+                                }) { Text("Reset", fontSize = 10.sp, color = MovizColors.Red) }
+                                if (selectedUrls.isNotEmpty()) {
+                                    TextButton(onClick = { selectedUrls = emptySet() }) {
+                                        Text("Clear (${selectedUrls.size})", fontSize = 10.sp, color = MovizColors.TextMuted)
                                     }
                                 }
+                            }
 
-                                if (selectedUrls.isNotEmpty()) {
-                                    Button(
-                                        onClick = {
-                                            val chosen = state.linkCheckerResults.filter { selectedUrls.contains(it.url) }.mapIndexed { idx, r ->
-                                                buildLinkDefFromCheck(r, state.domainSettings.hubcloud, idx, seasonNumberFilter)
-                                            }
-                                            onAddLinksToContent(chosen)
-                                            selectedUrls = emptySet()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text(" Add Selected (${selectedUrls.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
+                            if (selectedUrls.isNotEmpty()) {
+                                Button(
+                                    onClick = {
+                                        val chosen = state.linkCheckerResults.filter { selectedUrls.contains(it.url) }.mapIndexed { idx, r ->
+                                            buildLinkDefFromCheck(r, state.domainSettings.hubcloud, idx, seasonNumberFilter)
+                                        }
+                                        onAddLinksToContent(chosen)
+                                        selectedUrls = emptySet()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Add Selected (${selectedUrls.size}) to Content", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -541,7 +704,8 @@ fun LinkCheckerModalDialog(
                                                 },
                                                 onAddSingle = {
                                                     onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
-                                                }
+                                                },
+                                                onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
                                             )
                                         }
                                     }
@@ -568,7 +732,8 @@ fun LinkCheckerModalDialog(
                                                 },
                                                 onAddSingle = {
                                                     onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
-                                                }
+                                                },
+                                                onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
                                             )
                                         }
                                     }
@@ -585,7 +750,8 @@ fun LinkCheckerModalDialog(
                                             },
                                             onAddSingle = {
                                                 onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
-                                            }
+                                            },
+                                            onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
                                         )
                                     }
                                 }
@@ -1163,8 +1329,13 @@ private fun LinkCheckResultRow(
     isChecked: Boolean,
     onToggle: () -> Unit,
     onCopy: () -> Unit,
-    onAddSingle: () -> Unit
+    onAddSingle: () -> Unit,
+    onRetrySingle: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showDetails by remember { mutableStateOf(false) }
+    val missingPd = remember(res) { ChunkCodec.isMissingPixeldrain(res) }
+
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MovizColors.BgElevated,
@@ -1180,14 +1351,14 @@ private fun LinkCheckResultRow(
             .fillMaxWidth()
             .clickable(onClick = onToggle)
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Checkbox(
                     checked = isChecked,
                     onCheckedChange = { onToggle() },
                     colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         StatusBadge(text = res.statusLabel, color = if (res.ok) MovizColors.Emerald else MovizColors.Red)
                         res.qualityLabel?.let { StatusBadge(text = it, color = MovizColors.Sky) }
@@ -1215,13 +1386,74 @@ private fun LinkCheckResultRow(
                         Text("⚠ $w", color = MovizColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Column {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp))
                     }
                     if (res.ok) {
                         IconButton(onClick = onAddSingle, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Add, contentDescription = "Add Single", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (missingPd || !res.ok) {
+                        IconButton(onClick = onRetrySingle, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Retry", tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    IconButton(onClick = { showDetails = !showDetails }, modifier = Modifier.size(28.dp)) {
+                        Icon(if (showDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = "Details", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (res.candidates.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Downloads:", color = MovizColors.TextMuted, fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                    res.candidates.forEach { cand ->
+                        val isPd = ChunkCodec.isPixeldrainUrl(cand.href) || cand.text.contains("pixel", true)
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = (if (isPd) MovizColors.Cyan else MovizColors.Sky).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, (if (isPd) MovizColors.Cyan else MovizColors.Sky).copy(alpha = 0.45f)),
+                            modifier = Modifier.clickable {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText(cand.text, cand.href))
+                                Toast.makeText(context, "Copied ${cand.text}", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text(
+                                text = cand.text.ifBlank { if (isPd) "Pixeldrain" else "Server" },
+                                color = if (isPd) MovizColors.Cyan else MovizColors.Sky,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showDetails) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MovizColors.BgPrimary,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("URL: ${res.url}", color = MovizColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        if (!res.finalUrl.isNullOrBlank() && res.finalUrl != res.url) {
+                            Text("Final: ${res.finalUrl}", color = MovizColors.Sky, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        Text(
+                            "Size: ${res.fileSizeText ?: "-"} (${res.fileSize} B) • Audio: ${res.audioLabel ?: "-"} • Print: ${res.printQualityLabel ?: "-"} • Subs: ${res.subtitleLabel ?: "-"}",
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                        if (!res.source.isNullOrBlank()) {
+                            Text("Source: ${res.source}", color = MovizColors.TextMuted, fontSize = 10.sp)
                         }
                     }
                 }

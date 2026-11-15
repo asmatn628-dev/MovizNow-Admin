@@ -429,6 +429,20 @@ data class DomainSettings(
     val filmyfly: String = "https://filmyfly.army"
 )
 
+data class YoutubeTrailerOption(
+    val id: String = "",
+    val title: String = "",
+    val url: String = ""
+)
+
+data class SharePrepResult(
+    val formattedText: String = "",
+    val urlMap: Map<String, String> = emptyMap(),
+    val updatedContent: ContentItem = ContentItem(),
+    val missingFieldsPrompt: Boolean = false,
+    val missingReason: String = ""
+)
+
 data class TmdbSearchResult(
     val id: Int,
     val title: String,
@@ -447,7 +461,13 @@ data class TmdbSearchResult(
     val languages: List<String> = emptyList(),
     val ottPlatform: String? = null,
     val trailerUrl: String? = null,
-    val trailerTitle: String? = null
+    val trailerTitle: String? = null,
+    val secondTitle: String? = null,
+    val originalTitle: String? = null,
+    val popularity: Double = 0.0,
+    val voteCount: Int = 0,
+    val trailerSource: String? = null,
+    val youtubeTrailerOptions: List<YoutubeTrailerOption> = emptyList()
 )
 
 data class LinkCheckCandidate(

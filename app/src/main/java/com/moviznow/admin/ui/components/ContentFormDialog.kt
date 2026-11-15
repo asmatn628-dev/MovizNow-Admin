@@ -9,11 +9,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -119,6 +123,10 @@ fun ContentFormDialog(
     onOpenExistingContent: (ContentItem) -> Unit = {},
     onFetchYoutubeTitle: (String, (String) -> Unit) -> Unit = { _, _ -> },
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> },
+    onSearchTmdbRanked: (String, String, Int?, String?) -> Unit = { q, t, _, _ -> onSearchTmdb(q, t) },
+    onMasterFetchByImdbTyped: (String, String?, (TmdbSearchResult, List<Season>) -> Unit) -> Unit = { id, _, cb -> onMasterFetchByImdb(id, cb) },
+    onClearLinkCheckerResults: () -> Unit = {},
+    onSaveWithCollections: ((ContentItem, Boolean, Boolean, Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (ContentItem, Boolean) -> Unit
 ) {
@@ -148,6 +156,10 @@ fun ContentFormDialog(
     var isUpcoming by remember { mutableStateOf(initial.isUpcoming) }
     var upcomingDate by remember { mutableStateOf(initial.upcomingDate.orEmpty()) }
     var notifyUsersOnPublish by remember { mutableStateOf(false) }
+    var addToTrending by remember(initial.id) { mutableStateOf(false) }
+    var addToNewlyAdded by remember(initial.id) { mutableStateOf(false) }
+    var dismissSimilarSuggestions by remember(initial.id) { mutableStateOf(false) }
+    var hideSimilarSuggestions by remember(initial.id) { mutableStateOf(false) }
 
     var selectedGenres by remember { mutableStateOf(initial.genreIds.toSet()) }
     var selectedLangs by remember { mutableStateOf(initial.languageIds.toSet()) }
@@ -292,9 +304,16 @@ fun ContentFormDialog(
                                 TextButton(onClick = { showAutoFill = false }) { Text("Cancel", fontSize = 11.sp) }
                                 Button(
                                     onClick = {
-                                        val parsed = ChunkCodec.autoFillContentFromText(autoFillRawText, buildDraftContent())
+                                        val parsed = ChunkCodec.autoFillContentFromText(
+                                            rawText = autoFillRawText,
+                                            current = buildDraftContent(),
+                                            genres = state.genres,
+                                            languages = state.languages,
+                                            qualities = state.qualities
+                                        )
                                         type = parsed.type
                                         title = parsed.title
+                                        parsed.secondTitle?.let { secondTitle = it }
                                         year = parsed.year.toString()
                                         parsed.imdbRating?.let { imdbRating = it }
                                         parsed.runtime?.let { runtime = it }
@@ -305,6 +324,9 @@ fun ContentFormDialog(
                                         if (parsed.trailerUrl.isNotBlank()) trailerUrl = parsed.trailerUrl
                                         if (parsed.posterUrl.isNotBlank()) posterUrl = parsed.posterUrl
                                         if (parsed.description.isNotBlank()) description = parsed.description
+                                        selectedGenres = parsed.genreIds.toSet()
+                                        selectedLangs = parsed.languageIds.toSet()
+                                        qualityId = parsed.qualityId.orEmpty()
                                         movieLinks = parsed.movieLinks
                                         if (parsed.seasons.isNotEmpty()) seasons = parsed.seasons
                                         showAutoFill = false
@@ -341,8 +363,8 @@ fun ContentFormDialog(
                     OutlinedTextField(value = secondTitle, onValueChange = { secondTitle = it }, label = { Text("2nd Title") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
 
-                // Similar Title Suggestions (Clickable Duplicate Guard)
-                if (similarSuggestions.isNotEmpty()) {
+                // Similar Title Suggestions (Clickable Duplicate Guard with Hide / Dismiss)
+                if (similarSuggestions.isNotEmpty() && !dismissSimilarSuggestions) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MovizColors.Amber.copy(alpha = 0.08f),
@@ -350,27 +372,57 @@ fun ContentFormDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Similar Catalog Titles Detected (Tap to Open Existing):", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            similarSuggestions.forEach { sim ->
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MovizColors.BgElevated,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onDismiss()
-                                            onOpenExistingContent(sim)
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Similar Catalog Titles (${similarSuggestions.size}):",
+                                    color = MovizColors.Amber,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = { hideSimilarSuggestions = !hideSimilarSuggestions },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(24.dp)
                                     ) {
-                                        Text("${sim.title} (${sim.year} • ${sim.type})", color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            StatusBadge(text = sim.status.uppercase(), color = MovizColors.Sky)
-                                            StatusBadge(text = "Open →", color = MovizColors.Emerald)
+                                        Text(if (hideSimilarSuggestions) "Show" else "Hide", fontSize = 10.sp, color = MovizColors.Sky)
+                                    }
+                                    TextButton(
+                                        onClick = { dismissSimilarSuggestions = true },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(24.dp)
+                                    ) {
+                                        Text("Dismiss", fontSize = 10.sp, color = MovizColors.Red)
+                                    }
+                                }
+                            }
+                            if (!hideSimilarSuggestions) {
+                                similarSuggestions.forEach { sim ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MovizColors.BgElevated,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                onDismiss()
+                                                onOpenExistingContent(sim)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${sim.title} (${sim.year} • ${sim.type})", color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                StatusBadge(text = sim.status.uppercase(), color = MovizColors.Sky)
+                                                StatusBadge(text = "Open →", color = MovizColors.Emerald)
+                                            }
                                         }
                                     }
                                 }
@@ -623,6 +675,37 @@ fun ContentFormDialog(
                     }
                 }
 
+                if (initial.id.isBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { addToTrending = !addToTrending }
+                        ) {
+                            Checkbox(
+                                checked = addToTrending,
+                                onCheckedChange = { addToTrending = it },
+                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+                            )
+                            Text("Add to Trending", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { addToNewlyAdded = !addToNewlyAdded }
+                        ) {
+                            Checkbox(
+                                checked = addToNewlyAdded,
+                                onCheckedChange = { addToNewlyAdded = it },
+                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Sky)
+                            )
+                            Text("Add to Newly Added", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = MovizColors.Border)
 
                 // Link Checker Modal & MDrive/HubCloud Extractor
@@ -769,7 +852,12 @@ fun ContentFormDialog(
                     Button(
                         onClick = {
                             if (title.isBlank()) return@Button
-                            onSave(buildDraftContent(), notifyUsersOnPublish)
+                            val draft = buildDraftContent()
+                            if (initial.id.isBlank() && onSaveWithCollections != null) {
+                                onSaveWithCollections(draft, notifyUsersOnPublish, addToTrending, addToNewlyAdded)
+                            } else {
+                                onSave(draft, notifyUsersOnPublish)
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) { Text("Save Content", fontWeight = FontWeight.Bold) }
@@ -793,6 +881,7 @@ fun ContentFormDialog(
                 onInspectLinks = onInspectLinks,
                 onRunWaterfall = onRunWaterfall,
                 onStopLinkChecker = onStopLinkChecker,
+                onClearLinkCheckerResults = onClearLinkCheckerResults,
                 onLoadCatalogPosts = onLoadCatalogPosts,
                 onOpenBatchReview = onOpenBatchReview,
                 onSaveDomainSettings = onSaveDomainSettings,
@@ -810,53 +899,105 @@ fun ContentFormDialog(
     if (showMasterFetchModal) {
         MediaMasterFetchDialog(
             initialQuery = title.ifBlank { initial.title },
+            initialSecondTitle = secondTitle.ifBlank { initial.secondTitle.orEmpty() },
+            initialYear = year.toIntOrNull() ?: initial.year.takeIf { it > 1900 },
             initialImdb = imdbLink,
             initialType = type,
+            initialPosterUrl = posterUrl,
             state = state,
-            onSearchTmdb = onSearchTmdb,
+            onSearchTmdb = onSearchTmdbRanked,
             onClearTmdb = onClearTmdb,
             onMasterFetch = onMasterFetchTmdb,
-            onMasterFetchByImdb = onMasterFetchByImdb,
+            onMasterFetchByImdb = onMasterFetchByImdbTyped,
             onDismiss = { showMasterFetchModal = false },
-            onApply = { details, fetchedSeasons, applySeasons ->
-                if (details.title.isNotBlank()) title = details.title
-                type = details.type
-                if (details.year > 0) year = details.year.toString()
-                if (details.releaseDate.isNotBlank()) releaseDate = details.releaseDate
-                if (details.posterUrl.isNotBlank()) posterUrl = details.posterUrl
-                details.backdropUrl?.let { backdropUrl = it }
-                if (details.overview.isNotBlank()) description = details.overview
-                if (details.voteAverage.isNotBlank()) imdbRating = details.voteAverage
-                details.runtime?.let { runtime = it }
-                details.country?.let { country = it }
-                details.ottPlatform?.let { ottPlatform = it }
-                details.imdbId?.let { imdbLink = "https://www.imdb.com/title/$it/" }
-                if (details.cast.isNotEmpty()) castText = details.cast.joinToString(", ")
-                details.trailerUrl?.let { trailerUrl = it }
-                details.trailerTitle?.let { trailerTitle = it }
-                if (details.genres.isNotEmpty()) {
-                    val matchedG = state.genres.filter { g -> details.genres.any { dg -> dg.equals(g.name, true) } }.map { it.id }
+            onApply = { details, selectedFetchedSeasons, checkedFields, includeReleaseDates, includeDescriptions, addUpcomingEpisodes ->
+                if ("title" in checkedFields && details.title.isNotBlank()) title = details.title
+                if ("secondTitle" in checkedFields) secondTitle = details.secondTitle.orEmpty()
+                if ("type" in checkedFields) type = details.type
+                if ("year" in checkedFields && details.year > 0) year = details.year.toString()
+                if ("releaseDate" in checkedFields && details.releaseDate.isNotBlank()) releaseDate = details.releaseDate
+                if ("posterUrl" in checkedFields && details.posterUrl.isNotBlank()) posterUrl = details.posterUrl
+                if ("backdropUrl" in checkedFields) details.backdropUrl?.let { backdropUrl = it }
+                if ("description" in checkedFields && details.overview.isNotBlank()) description = details.overview
+                if ("imdbRating" in checkedFields && details.voteAverage.isNotBlank()) imdbRating = details.voteAverage
+                if ("runtime" in checkedFields) details.runtime?.let { runtime = it }
+                if ("country" in checkedFields) details.country?.let { country = it }
+                if ("ottPlatform" in checkedFields) details.ottPlatform?.let { ottPlatform = it }
+                if ("imdbLink" in checkedFields) details.imdbId?.let { imdbLink = "https://www.imdb.com/title/$it/" }
+                if ("cast" in checkedFields && details.cast.isNotEmpty()) castText = details.cast.joinToString(", ")
+                if ("trailerUrl" in checkedFields) {
+                    details.trailerUrl?.let { trailerUrl = it }
+                    details.trailerTitle?.let {
+                        trailerTitle = it
+                        if (trailerYoutubeTitle.isBlank()) trailerYoutubeTitle = it
+                    }
+                }
+                if ("genres" in checkedFields && details.genres.isNotEmpty()) {
+                    val matchedG = details.genres.mapNotNull { gName -> ChunkCodec.findMatchingGenreId(gName, state.genres) }
                     if (matchedG.isNotEmpty()) selectedGenres = (selectedGenres + matchedG)
                 }
-                if (details.languages.isNotEmpty()) {
-                    val matchedL = state.languages.filter { l -> details.languages.any { dl -> dl.equals(l.name, true) } }.map { it.id }
+                if ("languages" in checkedFields && details.languages.isNotEmpty()) {
+                    val matchedL = details.languages.mapNotNull { lName -> ChunkCodec.findMatchingLanguageId(lName, state.languages) }
                     if (matchedL.isNotEmpty()) selectedLangs = (selectedLangs + matchedL)
                 }
-                if (applySeasons && fetchedSeasons.isNotEmpty()) {
-                    seasons = fetchedSeasons.map { fs ->
-                        val existingS = seasons.find { it.seasonNumber == fs.seasonNumber }
-                        if (existingS == null) fs else {
+                if (selectedFetchedSeasons.isNotEmpty()) {
+                    val todayIso = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                    val mergedMap = seasons.associateBy { it.seasonNumber }.toMutableMap()
+                    val extraTrailers = trailers.toMutableList()
+                    selectedFetchedSeasons.forEach { rawFs ->
+                        val fs = rawFs.copy(
+                            airDate = if (includeReleaseDates) rawFs.airDate else "",
+                            episodes = rawFs.episodes
+                                .filter { ep ->
+                                    if (addUpcomingEpisodes) true
+                                    else ep.airDate.isBlank() || ep.airDate <= todayIso
+                                }
+                                .map { ep ->
+                                    ep.copy(
+                                        airDate = if (includeReleaseDates) ep.airDate else "",
+                                        description = if (includeDescriptions) ep.description else ""
+                                    )
+                                }
+                        )
+                        if (fs.trailerUrl.isNotBlank() && extraTrailers.none { it.url == fs.trailerUrl }) {
+                            extraTrailers.add(
+                                TrailerItem(
+                                    id = "tr_s${fs.seasonNumber}_${System.currentTimeMillis()}",
+                                    title = fs.title.ifBlank { "Season ${fs.seasonNumber} Trailer" },
+                                    url = fs.trailerUrl,
+                                    seasonNumber = fs.seasonNumber
+                                )
+                            )
+                        }
+                        val existingS = mergedMap[fs.seasonNumber]
+                        mergedMap[fs.seasonNumber] = if (existingS == null) {
+                            fs
+                        } else {
                             val mergedEps = fs.episodes.map { fep ->
                                 val exEp = existingS.episodes.find { it.episodeNumber == fep.episodeNumber }
-                                if (exEp != null) fep.copy(links = exEp.links) else fep
+                                if (exEp != null) {
+                                    fep.copy(
+                                        links = exEp.links,
+                                        isUpcoming = if (exEp.links.isNotEmpty()) false else fep.isUpcoming
+                                    )
+                                } else fep
+                            }.toMutableList()
+                            existingS.episodes.forEach { exEp ->
+                                if (mergedEps.none { it.episodeNumber == exEp.episodeNumber }) {
+                                    mergedEps.add(exEp)
+                                }
                             }
                             existingS.copy(
                                 title = fs.title.ifBlank { existingS.title },
                                 year = fs.year ?: existingS.year,
-                                episodes = mergedEps
+                                trailerUrl = fs.trailerUrl.ifBlank { existingS.trailerUrl },
+                                airDate = if (includeReleaseDates && fs.airDate.isNotBlank()) fs.airDate else existingS.airDate,
+                                episodes = mergedEps.sortedBy { it.episodeNumber }
                             )
                         }
                     }
+                    seasons = mergedMap.values.sortedBy { it.seasonNumber }
+                    trailers = extraTrailers
                 }
                 showMasterFetchModal = false
             }
@@ -887,34 +1028,21 @@ fun ContentFormDialog(
             onInspectLinks = onInspectLinks,
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
+            onClearResults = onClearLinkCheckerResults,
             onLoadCatalogPosts = onLoadCatalogPosts,
             onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { added ->
-                if (type == "movie") {
-                    movieLinks = (movieLinks + added).distinctBy { ChunkCodec.normalizeUrl(it.url) }
-                } else if (added.isNotEmpty()) {
-                    val mutSeasons = seasons.toMutableList()
-                    added.forEach { lnk ->
-                        val sNum = lnk.season ?: mutSeasons.firstOrNull()?.seasonNumber ?: 1
-                        val sIdx = mutSeasons.indexOfFirst { it.seasonNumber == sNum }
-                        if (sIdx < 0) {
-                            mutSeasons.add(Season(id = "s$sNum", seasonNumber = sNum, title = "Season $sNum", year = year.toIntOrNull(), zipLinks = if (lnk.isFullSeasonZip) listOf(lnk) else emptyList(), mkvLinks = if (!lnk.isFullSeasonZip) listOf(lnk) else emptyList()))
-                        } else {
-                            val curS = mutSeasons[sIdx]
-                            if (lnk.episode != null) {
-                                val eps = curS.episodes.toMutableList()
-                                val eIdx = eps.indexOfFirst { it.episodeNumber == lnk.episode }
-                                if (eIdx >= 0) eps[eIdx] = eps[eIdx].copy(links = eps[eIdx].links + lnk, isUpcoming = false)
-                                else eps.add(Episode(id = "e${lnk.episode}", episodeNumber = lnk.episode, title = "Episode ${lnk.episode}", links = listOf(lnk), isUpcoming = false))
-                                mutSeasons[sIdx] = curS.copy(episodes = eps.sortedBy { it.episodeNumber })
-                            } else if (lnk.isFullSeasonZip) {
-                                mutSeasons[sIdx] = curS.copy(zipLinks = curS.zipLinks + lnk)
-                            } else {
-                                mutSeasons[sIdx] = curS.copy(mkvLinks = curS.mkvLinks + lnk)
-                            }
-                        }
-                    }
-                    seasons = mutSeasons.sortedBy { it.seasonNumber }
+                if (added.isNotEmpty()) {
+                    val merged = ChunkCodec.mergeLinksIntoContent(
+                        current = buildDraftContent(),
+                        newLinks = added,
+                        seasonOverride = null,
+                        forcedType = type
+                    )
+                    movieLinks = merged.movieLinks
+                    seasons = merged.seasons
+                    merged.sampleUrl?.let { sampleUrl = it }
+                    isUpcoming = false
                 }
                 showLinkCheckerModal = false
             },
@@ -1033,37 +1161,79 @@ private fun EditableLinkListSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaMasterFetchDialog(
     initialQuery: String,
+    initialSecondTitle: String,
+    initialYear: Int?,
     initialImdb: String,
     initialType: String,
+    initialPosterUrl: String,
     state: AdminUiState,
-    onSearchTmdb: (String, String) -> Unit,
+    onSearchTmdb: (String, String, Int?, String?) -> Unit,
     onClearTmdb: () -> Unit,
     onMasterFetch: (Int, String, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
-    onMasterFetchByImdb: (String, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
+    onMasterFetchByImdb: (String, String?, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onApply: (TmdbSearchResult, List<Season>, applySeasons: Boolean) -> Unit
+    onApply: (
+        details: TmdbSearchResult,
+        selectedSeasons: List<Season>,
+        checkedFields: Set<String>,
+        includeReleaseDates: Boolean,
+        includeDescriptions: Boolean,
+        addUpcomingEpisodes: Boolean
+    ) -> Unit
 ) {
     var query by remember { mutableStateOf(initialQuery) }
+    var secondTitleQuery by remember { mutableStateOf(initialSecondTitle) }
+    var yearQuery by remember { mutableStateOf(initialYear?.toString().orEmpty()) }
     var imdbInput by remember { mutableStateOf(initialImdb) }
     var searchType by remember { mutableStateOf(if (initialType == "series") "tv" else "multi") }
     var loadedPreview by remember { mutableStateOf<Pair<TmdbSearchResult, List<Season>>?>(null) }
-    var includeSeasons by remember { mutableStateOf(true) }
+
+    var checkedFields by remember {
+        mutableStateOf(
+            setOf(
+                "posterUrl", "backdropUrl", "title", "secondTitle", "type", "year",
+                "releaseDate", "country", "runtime", "ottPlatform", "imdbRating",
+                "imdbLink", "trailerUrl", "description", "cast", "genres", "languages"
+            )
+        )
+    }
+    var selectedSeasonNumbers by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var expandedSeasonNumbers by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var includeReleaseDates by remember { mutableStateOf(true) }
+    var includeDescriptions by remember { mutableStateOf(true) }
+    var addUpcomingEpisodes by remember { mutableStateOf(true) }
+
+    fun initializePreview(details: TmdbSearchResult, fetchedSeasons: List<Season>) {
+        loadedPreview = details to fetchedSeasons
+        val defaultFields = mutableSetOf(
+            "backdropUrl", "title", "secondTitle", "type", "year",
+            "releaseDate", "country", "runtime", "ottPlatform", "imdbRating",
+            "imdbLink", "trailerUrl", "description", "cast", "genres", "languages"
+        )
+        if (details.posterUrl.isNotBlank() && details.posterUrl != initialPosterUrl) {
+            defaultFields.add("posterUrl")
+        }
+        checkedFields = defaultFields
+        selectedSeasonNumbers = fetchedSeasons.map { it.seasonNumber }.toSet()
+        expandedSeasonNumbers = emptySet()
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .padding(14.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1079,17 +1249,38 @@ private fun MediaMasterFetchDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search TMDB by Title") }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(onClick = { onSearchTmdb(query, searchType) }, enabled = !state.isSearchingTmdb && query.isNotBlank()) {
+                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Title *") }, singleLine = true, modifier = Modifier.weight(1.4f))
+                    OutlinedTextField(value = yearQuery, onValueChange = { yearQuery = it.filter { ch -> ch.isDigit() }.take(4) }, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.65f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = secondTitleQuery, onValueChange = { secondTitleQuery = it }, label = { Text("2nd / Romanized Title (Optional)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = { onSearchTmdb(query, searchType, yearQuery.toIntOrNull(), secondTitleQuery.ifBlank { null }) },
+                        enabled = !state.isSearchingTmdb && (query.isNotBlank() || secondTitleQuery.isNotBlank())
+                    ) {
                         Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = imdbInput, onValueChange = { imdbInput = it }, label = { Text("Or Paste IMDb URL / tt123456") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        onMasterFetchByImdb(imdbInput) { details, sea -> loadedPreview = details to sea }
-                    }, enabled = !state.isSearchingTmdb && imdbInput.isNotBlank()) { Text("Lookup", fontSize = 11.sp) }
+                    OutlinedTextField(value = imdbInput, onValueChange = { imdbInput = it }, label = { Text("Or Paste IMDb URL / ttID / TMDB ID") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            val trimmed = imdbInput.trim()
+                            val numericOnly = trimmed.toIntOrNull()
+                            val forcedType = when (searchType) {
+                                "tv" -> "series"
+                                "movie" -> "movie"
+                                else -> null
+                            }
+                            if (numericOnly != null) {
+                                onMasterFetch(numericOnly, forcedType ?: initialType) { details, sea -> initializePreview(details, sea) }
+                            } else {
+                                onMasterFetchByImdb(trimmed, forcedType) { details, sea -> initializePreview(details, sea) }
+                            }
+                        },
+                        enabled = !state.isSearchingTmdb && imdbInput.isNotBlank()
+                    ) { Text("Lookup", fontSize = 11.sp) }
                 }
 
                 if (state.isSearchingTmdb) {
@@ -1101,33 +1292,194 @@ private fun MediaMasterFetchDialog(
                 if (loadedPreview != null) {
                     val (d, sea) = loadedPreview!!
                     Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Emerald), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                                 if (d.posterUrl.isNotBlank()) {
                                     AsyncImage(model = d.posterUrl, contentDescription = d.title, contentScale = ContentScale.Crop, modifier = Modifier.width(64.dp).height(92.dp).clip(RoundedCornerShape(8.dp)))
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("${d.title} (${d.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                    Text("${d.type.uppercase()} • ★ ${d.voteAverage} • ${d.runtime ?: ""}", color = MovizColors.Emerald, fontSize = 11.sp)
-                                    Text("Genres: ${d.genres.joinToString(", ")}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                    Text("OTT: ${d.ottPlatform ?: "-"} • Country: ${d.country ?: "-"}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                        Text("${d.title} (${d.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                        if (!d.secondTitle.isNullOrBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val swapped = d.copy(title = d.secondTitle, secondTitle = d.title)
+                                                    loadedPreview = swapped to sea
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) {
+                                                Icon(Icons.Default.SwapHoriz, contentDescription = "Swap Titles", modifier = Modifier.size(13.dp), tint = MovizColors.Emerald)
+                                                Text(" Swap", fontSize = 10.sp, color = MovizColors.Emerald)
+                                            }
+                                        }
+                                    }
+                                    if (!d.secondTitle.isNullOrBlank()) {
+                                        Text("Alt Title: ${d.secondTitle}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusBadge(text = d.type.uppercase(), color = MovizColors.Sky)
+                                        if (d.voteAverage.isNotBlank()) StatusBadge(text = "★ ${d.voteAverage}", color = MovizColors.Amber)
+                                        d.trailerSource?.let { src ->
+                                            StatusBadge(
+                                                text = "By ${src.replaceFirstChar { it.uppercaseChar() }}",
+                                                color = when (src.lowercase()) {
+                                                    "tmdb" -> MovizColors.Emerald
+                                                    "kinocheck" -> MovizColors.Purple
+                                                    else -> MovizColors.Red
+                                                }
+                                            )
+                                        }
+                                    }
+                                    Text("Genres: ${d.genres.joinToString(", ").ifBlank { "-" }}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text("OTT: ${d.ottPlatform ?: "-"} • Country: ${d.country ?: "-"} • ${d.runtime ?: "-"}", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                 }
                             }
-                            Text(d.overview, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                            Text(d.overview, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+
+                            if (d.youtubeTrailerOptions.size > 1) {
+                                Text("Choose Trailer Match (${d.youtubeTrailerOptions.size}):", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    d.youtubeTrailerOptions.take(4).forEach { opt ->
+                                        val isCurrent = d.trailerUrl == opt.url
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isCurrent) MovizColors.Emerald.copy(alpha = 0.15f) else MovizColors.BgSurface,
+                                            border = BorderStroke(1.dp, if (isCurrent) MovizColors.Emerald else MovizColors.Border),
+                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                loadedPreview = d.copy(trailerUrl = opt.url, trailerTitle = opt.title) to sea
+                                            }
+                                        ) {
+                                            Text(opt.title.ifBlank { opt.url }, color = MovizColors.TextPrimary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Fields to Apply (${checkedFields.size}):", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                TextButton(onClick = {
+                                    checkedFields = if (checkedFields.size >= 15) emptySet() else setOf(
+                                        "posterUrl", "backdropUrl", "title", "secondTitle", "type", "year",
+                                        "releaseDate", "country", "runtime", "ottPlatform", "imdbRating",
+                                        "imdbLink", "trailerUrl", "description", "cast", "genres", "languages"
+                                    )
+                                }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                    Text(if (checkedFields.size >= 15) "Clear All" else "Select All", fontSize = 10.sp, color = MovizColors.Sky)
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(
+                                    "posterUrl" to "Poster",
+                                    "backdropUrl" to "Backdrop",
+                                    "title" to "Title",
+                                    "secondTitle" to "2nd Title",
+                                    "type" to "Type",
+                                    "year" to "Year",
+                                    "releaseDate" to "Release",
+                                    "country" to "Country",
+                                    "runtime" to "Runtime",
+                                    "ottPlatform" to "OTT",
+                                    "imdbRating" to "Rating",
+                                    "imdbLink" to "IMDb",
+                                    "trailerUrl" to "Trailer",
+                                    "description" to "Plot",
+                                    "cast" to "Cast",
+                                    "genres" to "Genres",
+                                    "languages" to "Langs"
+                                ).forEach { (fKey, fLabel) ->
+                                    val isCh = fKey in checkedFields
+                                    FilterChip(
+                                        selected = isCh,
+                                        onClick = { checkedFields = if (isCh) checkedFields - fKey else checkedFields + fKey },
+                                        label = { Text(fLabel, fontSize = 10.sp) }
+                                    )
+                                }
+                            }
+
                             if (sea.isNotEmpty()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = includeSeasons, onCheckedChange = { includeSeasons = it })
-                                    Text("Import ${sea.size} Season(s) & ${sea.sumOf { it.episodes.size }} Episode(s)", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                                HorizontalDivider(color = MovizColors.Border)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Select Seasons (${selectedSeasonNumbers.size}/${sea.size}):", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    TextButton(onClick = {
+                                        selectedSeasonNumbers = if (selectedSeasonNumbers.size == sea.size) emptySet() else sea.map { it.seasonNumber }.toSet()
+                                    }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                        Text(if (selectedSeasonNumbers.size == sea.size) "None" else "All", fontSize = 10.sp, color = MovizColors.Sky)
+                                    }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { includeReleaseDates = !includeReleaseDates }) {
+                                        Checkbox(checked = includeReleaseDates, onCheckedChange = { includeReleaseDates = it }, modifier = Modifier.size(26.dp))
+                                        Text("Release Dates", fontSize = 11.sp, color = MovizColors.TextPrimary)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { includeDescriptions = !includeDescriptions }) {
+                                        Checkbox(checked = includeDescriptions, onCheckedChange = { includeDescriptions = it }, modifier = Modifier.size(26.dp))
+                                        Text("Ep Descriptions", fontSize = 11.sp, color = MovizColors.TextPrimary)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { addUpcomingEpisodes = !addUpcomingEpisodes }) {
+                                        Checkbox(checked = addUpcomingEpisodes, onCheckedChange = { addUpcomingEpisodes = it }, modifier = Modifier.size(26.dp))
+                                        Text("Upcoming Eps", fontSize = 11.sp, color = MovizColors.TextPrimary)
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    sea.sortedBy { it.seasonNumber }.forEach { s ->
+                                        val isSSelected = selectedSeasonNumbers.contains(s.seasonNumber)
+                                        val isSExpanded = expandedSeasonNumbers.contains(s.seasonNumber)
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgSurface, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.padding(6.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable {
+                                                        selectedSeasonNumbers = if (isSSelected) selectedSeasonNumbers - s.seasonNumber else selectedSeasonNumbers + s.seasonNumber
+                                                    }) {
+                                                        Checkbox(checked = isSSelected, onCheckedChange = {
+                                                            selectedSeasonNumbers = if (isSSelected) selectedSeasonNumbers - s.seasonNumber else selectedSeasonNumbers + s.seasonNumber
+                                                        }, modifier = Modifier.size(26.dp))
+                                                        Text(
+                                                            "${s.title.ifBlank { "Season ${s.seasonNumber}" }} (${s.episodes.size} eps)${if (s.trailerUrl.isNotBlank()) " • Trailer" else ""}",
+                                                            color = MovizColors.TextPrimary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    IconButton(onClick = {
+                                                        expandedSeasonNumbers = if (isSExpanded) expandedSeasonNumbers - s.seasonNumber else expandedSeasonNumbers + s.seasonNumber
+                                                    }, modifier = Modifier.size(26.dp)) {
+                                                        Icon(if (isSExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                                if (isSExpanded && s.episodes.isNotEmpty()) {
+                                                    Column(modifier = Modifier.padding(start = 28.dp, top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        s.episodes.take(12).forEach { ep ->
+                                                            Text(
+                                                                "E${ep.episodeNumber}: ${ep.title}${if (ep.airDate.isNotBlank()) " (${ep.airDate})" else ""}",
+                                                                color = MovizColors.TextSecondary,
+                                                                fontSize = 10.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        if (s.episodes.size > 12) {
+                                                            Text("...and ${s.episodes.size - 12} more", color = MovizColors.TextMuted, fontSize = 10.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
+
                             Button(
                                 onClick = {
                                     onClearTmdb()
-                                    onApply(d, sea, includeSeasons)
+                                    val chosenSeasons = sea.filter { selectedSeasonNumbers.contains(it.seasonNumber) }
+                                    onApply(d, chosenSeasons, checkedFields, includeReleaseDates, includeDescriptions, addUpcomingEpisodes)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("Apply All Fetched Data", fontWeight = FontWeight.Bold) }
+                            ) { Text("Apply Checked Fields & ${selectedSeasonNumbers.size} Season(s)", fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -1137,7 +1489,7 @@ private fun MediaMasterFetchDialog(
                         shape = RoundedCornerShape(10.dp),
                         color = MovizColors.BgElevated,
                         modifier = Modifier.fillMaxWidth().clickable {
-                            onMasterFetch(hit.id, hit.type) { details, sea -> loadedPreview = details to sea }
+                            onMasterFetch(hit.id, hit.type) { details, sea -> initializePreview(details, sea) }
                         }
                     ) {
                         Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1146,6 +1498,9 @@ private fun MediaMasterFetchDialog(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${hit.title} (${hit.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                if (!hit.originalTitle.isNullOrBlank() && hit.originalTitle != hit.title) {
+                                    Text(hit.originalTitle, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                                 Text("${hit.type.uppercase()} • ★ ${hit.voteAverage}", color = MovizColors.TextSecondary, fontSize = 11.sp)
                             }
                             Text("Load →", color = MovizColors.Sky, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -1170,6 +1525,7 @@ private fun FullSeasonEditorDialog(
     onInspectLinks: (String, ContentItem?) -> Unit,
     onRunWaterfall: (String) -> Unit,
     onStopLinkChecker: () -> Unit,
+    onClearLinkCheckerResults: () -> Unit = {},
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onOpenBatchReview: () -> Unit,
     onSaveDomainSettings: (DomainSettings) -> Unit,
@@ -1478,23 +1834,25 @@ private fun FullSeasonEditorDialog(
             onInspectLinks = onInspectLinks,
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
+            onClearResults = onClearLinkCheckerResults,
             onLoadCatalogPosts = onLoadCatalogPosts,
             onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { added ->
-                added.forEach { lnk ->
-                    when {
-                        lnk.episode != null -> {
-                            val mutEps = episodes.toMutableList()
-                            val eIdx = mutEps.indexOfFirst { it.episodeNumber == lnk.episode }
-                            if (eIdx >= 0) {
-                                mutEps[eIdx] = mutEps[eIdx].copy(links = (mutEps[eIdx].links + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }, isUpcoming = false)
-                            } else {
-                                mutEps.add(Episode(id = "e${lnk.episode}", episodeNumber = lnk.episode, title = "Episode ${lnk.episode}", links = listOf(lnk), isUpcoming = false))
-                            }
-                            episodes = mutEps.sortedBy { it.episodeNumber }
-                        }
-                        lnk.isFullSeasonZip -> zipLinks = (zipLinks + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }
-                        else -> mkvLinks = (mkvLinks + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                if (added.isNotEmpty()) {
+                    val tempSeries = ContentItem(type = "series", seasons = listOf(
+                        season.copy(zipLinks = zipLinks, mkvLinks = mkvLinks, episodes = episodes)
+                    ))
+                    val merged = ChunkCodec.mergeLinksIntoContent(
+                        current = tempSeries,
+                        newLinks = added,
+                        seasonOverride = season.seasonNumber,
+                        forcedType = "series"
+                    )
+                    merged.seasons.find { it.seasonNumber == season.seasonNumber }?.let { updatedS ->
+                        zipLinks = updatedS.zipLinks
+                        mkvLinks = updatedS.mkvLinks
+                        episodes = updatedS.episodes
+                        isUpcoming = false
                     }
                 }
                 showSeasonLinkChecker = false
