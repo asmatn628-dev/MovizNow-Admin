@@ -23,8 +23,8 @@ android {
 
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"app-moviznow\"")
         buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"moviznow-app\"")
-        buildConfigField("String", "FIREBASE_API_KEY", "\"AIzaSyBogF7pfzJOkkIKu0190KurpQKIgDJ0CAg\"")
-        buildConfigField("String", "FIREBASE_APP_ID", "\"1:460140141169:web:c906282a0ae274657799d0\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"AIzaSyAZt887DeAPutbFoCYvjn2rYpsErcpjRA8\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"1:460140141169:android:8e58142faec4149c7799d0\"")
         buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"app-moviznow.firebasestorage.app\"")
         buildConfigField("String", "FIREBASE_SENDER_ID", "\"460140141169\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"460140141169-nlm0no0uhcaaaot9037sp4g31r36i808.apps.googleusercontent.com\"")
