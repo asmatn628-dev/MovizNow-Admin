@@ -1,18 +1,12 @@
 package com.moviznow.admin.data.remote
 
 import com.moviznow.admin.BuildConfig
-import com.moviznow.admin.data.model.AndroidApkInfo
 import com.moviznow.admin.data.model.BankEmailPreview
-import com.moviznow.admin.data.model.EmailSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.GmailStatusResult
 import com.moviznow.admin.data.model.SyncDiffSummary
-import com.moviznow.admin.data.model.SyncDocDiff
 import com.moviznow.admin.data.model.SyncStatusResult
-import com.moviznow.admin.data.model.TmdbEpisodeInfo
-import com.moviznow.admin.data.model.TmdbFullDetails
 import com.moviznow.admin.data.model.TmdbSearchResult
-import com.moviznow.admin.data.model.TmdbSeasonDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -181,7 +175,7 @@ object ApiClient {
         return postJson("/api/admin/reset-password", payload)
     }
 
-    // ==================== NOTIFICATIONS, EMAIL & USERS ====================
+    // ==================== NOTIFICATIONS & USERS ====================
 
     suspend fun sendNotification(
         title: String,
@@ -216,52 +210,6 @@ object ApiClient {
         }
         return postJson("/api/notifications/send", payload)
     }
-
-    suspend fun sendMovieNotificationEmail(
-        contentId: String?,
-        title: String,
-        secondTitle: String? = null,
-        posterUrl: String? = null,
-        description: String? = null,
-        year: Int? = null,
-        type: String = "movie",
-        customMessage: String? = null,
-        targetEmails: List<String>? = null,
-        isManual: Boolean = true
-    ): Result<JSONObject> {
-        val payload = JSONObject().apply {
-            if (!contentId.isNullOrBlank()) put("contentId", contentId)
-            put("title", title)
-            if (!secondTitle.isNullOrBlank()) put("secondTitle", secondTitle)
-            if (!posterUrl.isNullOrBlank()) put("posterUrl", posterUrl)
-            if (!description.isNullOrBlank()) put("description", description)
-            if (year != null) put("year", year)
-            put("type", type)
-            if (!customMessage.isNullOrBlank()) put("customMessage", customMessage)
-            if (!targetEmails.isNullOrEmpty()) put("targetEmails", JSONArray(targetEmails))
-            put("appUrl", baseUrl)
-            put("isManual", isManual)
-        }
-        return postJson("/api/email/send-movie-notification", payload)
-    }
-
-    suspend fun testSmtpEmail(emailSettings: EmailSettings, recipientEmail: String): Result<JSONObject> {
-        val payload = JSONObject().apply {
-            if (emailSettings.resendApiKey.isNotBlank()) put("resendApiKey", emailSettings.resendApiKey.trim())
-            put("host", emailSettings.smtpHost.trim())
-            put("port", emailSettings.smtpPort)
-            put("secure", emailSettings.smtpSecure)
-            put("user", emailSettings.smtpUser.trim())
-            put("pass", emailSettings.smtpPass.trim())
-            put("senderName", emailSettings.senderName.trim().ifBlank { "MovizNow" })
-            put("senderEmail", emailSettings.senderEmail.trim())
-            put("recipientEmail", recipientEmail.trim())
-        }
-        return postJson("/api/email/test-smtp", payload)
-    }
-
-    suspend fun deduplicateFcmRegistry(): Result<JSONObject> =
-        postJson("/api/notifications/deduplicate-registry", JSONObject())
 
     suspend fun runExpiryCheck(adminUid: String? = null, force: Boolean = false): Result<JSONObject> {
         val payload = JSONObject().apply {
@@ -389,10 +337,7 @@ object ApiClient {
         return postJson("/api/orders/sync-gmail-token", payload)
     }
 
-    suspend fun disconnectGmail(): Result<JSONObject> =
-        postJson("/api/orders/disconnect-gmail", JSONObject())
-
-    // ==================== LINK HEALTH & MULTI-SOURCE EXTRACTION ====================
+    // ==================== LINK HEALTH & EXTRACTION ====================
 
     suspend fun checkLinkHealth(url: String, force: Boolean = true): Result<JSONObject> {
         val payload = JSONObject().apply {
@@ -425,46 +370,13 @@ object ApiClient {
         }
     }
 
-    suspend fun extractLinksSmart(url: String): Result<List<ExtractedLinkCandidate>> {
-        val trimmed = url.trim()
-        val lower = trimmed.lowercase(Locale.US)
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
-
-        return when {
-            lower.contains("howblogs.xyz") -> getJson("/api/howblogs?url=$encoded").map { json ->
-                val u = json.optString("url")
-                if (u.isNotBlank()) listOf(ExtractedLinkCandidate(title = "HowBlogs HubCloud Link", url = u))
-                else emptyList()
-            }
-            lower.contains("filesdl") || lower.contains("linkmake") -> getJson("/api/filesdl?url=$encoded").map { json ->
-                val u = json.optString("url")
-                if (u.isNotBlank()) listOf(ExtractedLinkCandidate(title = "FilesDL Link", url = u))
-                else emptyList()
-            }
-            lower.contains("mdrive") || lower.contains("mdrvie") -> extractHitsEndpoint("/api/mdrive?url=$encoded")
-            lower.contains("moviesdrive") -> extractHitsEndpoint("/api/moviesdrive?url=$encoded")
-            lower.contains("hdhub4u") -> extractHitsEndpoint("/api/hdhub4u?url=$encoded")
-            lower.contains("filmygo") || lower.contains("filmycab") -> extractHitsEndpoint("/api/filmygo?url=$encoded")
-            lower.contains("filmyfly") -> extractHitsEndpoint("/api/filmyfly?url=$encoded")
-            lower.contains("skymovies") -> extractHitsEndpoint("/api/skymovieshd?url=$encoded")
-            else -> extractHubCloud(trimmed, force = true).map { json ->
-                val directUrl = json.optString("url").ifBlank { trimmed }
-                val title = json.optString("title").ifBlank { json.optString("original_title") }.ifBlank { "Extracted File" }
-                val size = json.optString("size")
-                val unit = json.optString("unit").ifBlank { "MB" }
-                listOf(ExtractedLinkCandidate(title = title, url = directUrl, size = size, unit = unit))
-            }
-        }
-    }
-
-    private suspend fun extractHitsEndpoint(path: String): Result<List<ExtractedLinkCandidate>> {
-        return getJson(path).map { json ->
-            val hits = json.optJSONArray("hits") ?: json.optJSONArray("results") ?: JSONArray()
+    suspend fun extractMDrive(url: String): Result<List<ExtractedLinkCandidate>> {
+        val encoded = URLEncoder.encode(url.trim(), "UTF-8")
+        return getJson("/api/mdrive?url=$encoded").map { json ->
+            val hits = json.optJSONArray("hits") ?: JSONArray()
             val out = mutableListOf<ExtractedLinkCandidate>()
             for (i in 0 until hits.length()) {
                 val h = hits.optJSONObject(i) ?: continue
-                val linkUrl = h.optString("url").ifBlank { h.optString("link") }
-                if (linkUrl.isBlank()) continue
                 val rawSize = h.optString("size").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
                 val unit = when {
                     rawSize.contains("GB", ignoreCase = true) -> "GB"
@@ -472,23 +384,14 @@ object ApiClient {
                     else -> "MB"
                 }
                 val numSize = rawSize.replace(Regex("[^0-9.]"), "")
-                val name = h.optString("file_name").ifBlank { h.optString("title").ifBlank { h.optString("label").ifBlank { "File ${i + 1}" } } }
                 out.add(
                     ExtractedLinkCandidate(
-                        title = name,
-                        url = linkUrl,
+                        title = h.optString("file_name").ifBlank { "File ${i + 1}" },
+                        url = h.optString("url"),
                         size = numSize,
-                        unit = unit,
-                        season = if (h.has("season") && !h.isNull("season")) h.optInt("season") else null,
-                        episode = if (h.has("episode") && !h.isNull("episode")) h.optInt("episode") else null,
-                        isFullSeasonMKV = h.optBoolean("is_full_season_mkv", h.optBoolean("isFullSeasonMKV", false)),
-                        isFullSeasonZIP = h.optBoolean("is_full_season_zip", h.optBoolean("isFullSeasonZIP", false)),
-                        isSample = h.optBoolean("is_sample", h.optBoolean("isSample", false))
+                        unit = unit
                     )
                 )
-            }
-            if (out.isEmpty() && json.optString("url").isNotBlank()) {
-                out.add(ExtractedLinkCandidate(title = json.optString("title").ifBlank { "Extracted Link" }, url = json.optString("url")))
             }
             out
         }
@@ -511,7 +414,7 @@ object ApiClient {
         }
     }
 
-    // ==================== TMDB, OMDB, IMDB & YOUTUBE ====================
+    // ==================== METADATA SEARCH ====================
 
     suspend fun searchTmdb(query: String): Result<List<TmdbSearchResult>> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
@@ -526,7 +429,7 @@ object ApiClient {
                 val date = if (mediaType == "movie") item.optString("release_date") else item.optString("first_air_date")
                 val year = date.take(4).toIntOrNull() ?: 2026
                 val posterPath = item.optString("poster_path")
-                val posterUrl = if (posterPath.isNotBlank() && posterPath != "null") "https://image.tmdb.org/t/p/w500$posterPath" else ""
+                val posterUrl = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
                 val rating = String.format(Locale.US, "%.1f", item.optDouble("vote_average", 0.0))
                 out.add(
                     TmdbSearchResult(
@@ -545,132 +448,6 @@ object ApiClient {
         }
     }
 
-    suspend fun getTmdbFullDetails(tmdbId: Int, type: String): Result<TmdbFullDetails> {
-        val isTv = type == "series" || type == "tv"
-        val endpoint = if (isTv) {
-            "/api/tmdb/tv/$tmdbId?append_to_response=credits,videos,external_ids,watch/providers,content_ratings,alternative_titles"
-        } else {
-            "/api/tmdb/movie/$tmdbId?append_to_response=credits,videos,external_ids,watch/providers,release_dates,alternative_titles"
-        }
-        val res = getJson(endpoint)
-        return res.map { json ->
-            val title = if (isTv) json.optString("name") else json.optString("title")
-            val origTitle = if (isTv) json.optString("original_name") else json.optString("original_title")
-            val secondTitle = origTitle.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) }
-
-            val dateStr = if (isTv) json.optString("first_air_date") else json.optString("release_date")
-            val year = dateStr.take(4).toIntOrNull() ?: 2026
-
-            val posterPath = json.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
-            val backdropPath = json.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
-            val posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }.orEmpty()
-            val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
-
-            val runtimeMins = if (isTv) {
-                json.optJSONArray("episode_run_time")?.optInt(0) ?: 0
-            } else {
-                json.optInt("runtime", 0)
-            }
-            val runtimeStr = if (runtimeMins > 0) "${runtimeMins} min" else ""
-
-            val genresArr = json.optJSONArray("genres") ?: JSONArray()
-            val genreNames = (0 until genresArr.length()).mapNotNull {
-                genresArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
-            }
-
-            val castArr = json.optJSONObject("credits")?.optJSONArray("cast") ?: JSONArray()
-            val castNames = (0 until castArr.length().coerceAtMost(12)).mapNotNull {
-                castArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
-            }
-
-            val countriesArr = json.optJSONArray("production_countries") ?: JSONArray()
-            val country = (0 until countriesArr.length()).mapNotNull {
-                countriesArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() }
-            }.firstOrNull() ?: json.optJSONArray("origin_country")?.optString(0)?.takeIf { it.isNotBlank() }
-
-            val watchResults = json.optJSONObject("watch/providers")?.optJSONObject("results")
-            val regionObj = watchResults?.optJSONObject("IN") ?: watchResults?.optJSONObject("US") ?: watchResults?.optJSONObject("PK")
-            val flatrate = regionObj?.optJSONArray("flatrate")
-            val ottPlatform = flatrate?.optJSONObject(0)?.optString("provider_name")?.takeIf { it.isNotBlank() }
-
-            val imdbId = json.optJSONObject("external_ids")?.optString("imdb_id")?.takeIf { it.isNotBlank() && it != "null" }
-            val imdbLink = imdbId?.let { "https://www.imdb.com/title/$it/" }
-            var rating = String.format(Locale.US, "%.1f", json.optDouble("vote_average", 0.0))
-            if (rating == "0.0") rating = ""
-
-            val videosArr = json.optJSONObject("videos")?.optJSONArray("results") ?: JSONArray()
-            var trailerUrl = ""
-            var trailerTitle: String? = null
-            for (i in 0 until videosArr.length()) {
-                val v = videosArr.optJSONObject(i) ?: continue
-                if (v.optString("site").equals("YouTube", ignoreCase = true) &&
-                    v.optString("type").equals("Trailer", ignoreCase = true)
-                ) {
-                    val key = v.optString("key")
-                    if (key.isNotBlank()) {
-                        trailerUrl = "https://www.youtube.com/watch?v=$key"
-                        trailerTitle = v.optString("name").takeIf { it.isNotBlank() }
-                        break
-                    }
-                }
-            }
-
-            TmdbFullDetails(
-                id = tmdbId,
-                type = if (isTv) "series" else "movie",
-                title = title,
-                secondTitle = secondTitle,
-                overview = json.optString("overview"),
-                posterUrl = posterUrl,
-                backdropUrl = backdropUrl,
-                year = year,
-                releaseDate = dateStr,
-                runtime = runtimeStr,
-                imdbId = imdbId,
-                imdbLink = imdbLink,
-                imdbRating = rating.ifBlank { null },
-                country = country,
-                ottPlatform = ottPlatform,
-                genreNames = genreNames,
-                cast = castNames,
-                trailerUrl = trailerUrl,
-                trailerTitle = trailerTitle,
-                seasonCount = if (isTv) json.optInt("number_of_seasons", 0) else 0
-            )
-        }
-    }
-
-    suspend fun getTmdbSeasonDetails(tvId: Int, seasonNumber: Int): Result<TmdbSeasonDetails> {
-        return getJson("/api/tmdb/tv/$tvId/season/$seasonNumber").map { json ->
-            val epsArr = json.optJSONArray("episodes") ?: JSONArray()
-            val episodes = (0 until epsArr.length()).mapNotNull { i ->
-                val ep = epsArr.optJSONObject(i) ?: return@mapNotNull null
-                val rt = ep.optInt("runtime", 0)
-                TmdbEpisodeInfo(
-                    episodeNumber = ep.optInt("episode_number", i + 1),
-                    title = ep.optString("name").ifBlank { "Episode ${i + 1}" },
-                    description = ep.optString("overview"),
-                    duration = if (rt > 0) "${rt}m" else "",
-                    airDate = ep.optString("air_date").takeIf { it.isNotBlank() && it != "null" }
-                )
-            }
-            val airDate = json.optString("air_date").takeIf { it.isNotBlank() && it != "null" }
-            val year = airDate?.take(4)?.toIntOrNull()
-            TmdbSeasonDetails(
-                seasonNumber = json.optInt("season_number", seasonNumber),
-                title = json.optString("name").ifBlank { "Season $seasonNumber" },
-                year = year,
-                airDate = airDate,
-                episodes = episodes
-            )
-        }
-    }
-
-    suspend fun getOmdbByImdb(imdbId: String): Result<JSONObject> {
-        val cleanId = imdbId.trim().substringAfter("/title/").substringBefore("/")
-        return getJson("/api/omdb?i=$cleanId")
-    }
-
     suspend fun searchYoutube(query: String): Result<JSONObject> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         return getJson("/api/youtube/search?q=$encoded")
@@ -685,26 +462,6 @@ object ApiClient {
         val encoded = URLEncoder.encode(normalizedUrl, "UTF-8")
         return getJson("/api/imdb-fetch?url=$encoded")
     }
-
-    // ==================== GITHUB APK METADATA ====================
-
-    suspend fun getAdminApkInfo(): Result<AndroidApkInfo> = parseApkInfo("/api/github/admin-apk-info")
-
-    suspend fun getUserApkInfo(): Result<AndroidApkInfo> = parseApkInfo("/api/github/apk-info")
-
-    private suspend fun parseApkInfo(path: String): Result<AndroidApkInfo> =
-        getJson(path).map { json ->
-            AndroidApkInfo(
-                version = json.optString("version"),
-                versionName = json.optString("versionName"),
-                versionCode = json.optInt("versionCode", 1),
-                fileName = json.optString("fileName"),
-                size = json.optString("size"),
-                updatedAt = json.optString("updatedAt"),
-                changelog = json.optString("changelog"),
-                apkUrl = json.optString("apkUrl")
-            )
-        }
 
     // ==================== DATABASE SYNC ====================
 
@@ -748,32 +505,19 @@ object ApiClient {
                 var missingTarget = 0
                 var missingSource = 0
                 var different = 0
-                val diffItems = mutableListOf<SyncDocDiff>()
                 for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val type = item.optString("type")
-                    when (type) {
+                    when (arr.optJSONObject(i)?.optString("type")) {
                         "missing_in_target" -> missingTarget++
                         "missing_in_source" -> missingSource++
                         "different" -> different++
                     }
-                    diffItems.add(
-                        SyncDocDiff(
-                            id = item.optString("id"),
-                            title = item.optString("title").ifBlank { item.optString("id") },
-                            type = type,
-                            sourceJson = item.optJSONObject("sourceData")?.toString(2) ?: "null",
-                            targetJson = item.optJSONObject("targetData")?.toString(2) ?: "null"
-                        )
-                    )
                 }
                 out.add(
                     SyncDiffSummary(
                         collection = colName,
                         missingInTarget = missingTarget,
                         missingInSource = missingSource,
-                        different = different,
-                        items = diffItems
+                        different = different
                     )
                 )
             }
@@ -787,8 +531,7 @@ object ApiClient {
         targetDbId: String,
         mode: String,
         onlyPublished: Boolean = false,
-        syncAllData: Boolean = false,
-        specificIds: Map<String, List<String>>? = null
+        syncAllData: Boolean = false
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("sourceKey", sourceKey)
@@ -797,13 +540,6 @@ object ApiClient {
             put("mode", mode)
             put("onlyPublished", onlyPublished)
             put("syncAllData", syncAllData)
-            if (!specificIds.isNullOrEmpty()) {
-                val specObj = JSONObject()
-                specificIds.forEach { (col, ids) ->
-                    if (ids.isNotEmpty()) specObj.put(col, JSONArray(ids))
-                }
-                put("specificIds", specObj)
-            }
         }
         return postJson("/api/sync/push", payload)
     }
@@ -814,8 +550,7 @@ object ApiClient {
         targetDbId: String,
         mode: String,
         onlyPublished: Boolean = false,
-        syncAllData: Boolean = false,
-        specificIds: Map<String, List<String>>? = null
+        syncAllData: Boolean = false
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("sourceKey", sourceKey)
@@ -824,13 +559,6 @@ object ApiClient {
             put("mode", mode)
             put("onlyPublished", onlyPublished)
             put("syncAllData", syncAllData)
-            if (!specificIds.isNullOrEmpty()) {
-                val specObj = JSONObject()
-                specificIds.forEach { (col, ids) ->
-                    if (ids.isNotEmpty()) specObj.put(col, JSONArray(ids))
-                }
-                put("specificIds", specObj)
-            }
         }
         return postJson("/api/sync/pull", payload)
     }

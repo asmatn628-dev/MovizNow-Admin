@@ -8,22 +8,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
@@ -33,7 +31,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupervisorAccount
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,21 +68,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.moviznow.admin.ui.components.MovizConfirmDialog
-import com.moviznow.admin.ui.screens.AnalyticsScreen
-import com.moviznow.admin.ui.screens.CollectionsScreen
+import com.moviznow.admin.ui.screens.AnalyticsAndIncomeScreen
 import com.moviznow.admin.ui.screens.ContentScreen
-import com.moviznow.admin.ui.screens.ContentSyncScreen
 import com.moviznow.admin.ui.screens.DashboardScreen
 import com.moviznow.admin.ui.screens.ErrorLinksScreen
-import com.moviznow.admin.ui.screens.IncomeScreen
 import com.moviznow.admin.ui.screens.LoginScreen
-import com.moviznow.admin.ui.screens.MovieRequestsScreen
 import com.moviznow.admin.ui.screens.NotificationsScreen
 import com.moviznow.admin.ui.screens.OrdersScreen
-import com.moviznow.admin.ui.screens.ReportedLinksScreen
+import com.moviznow.admin.ui.screens.RequestsAndReportsScreen
 import com.moviznow.admin.ui.screens.SelectedContentScreen
-import com.moviznow.admin.ui.screens.SettingsScreen
+import com.moviznow.admin.ui.screens.SyncAndSettingsScreen
 import com.moviznow.admin.ui.screens.UserManagersScreen
 import com.moviznow.admin.ui.screens.UsersScreen
 import com.moviznow.admin.ui.theme.MovizColors
@@ -115,7 +107,6 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
-    var confirmSignOut by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
@@ -166,14 +157,6 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
         currentDest = allowed.first()
     }
 
-    val drawerSections = listOf(
-        "Overview" to listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.ANALYTICS),
-        "Catalog" to listOf(AdminNavDestination.CONTENT, AdminNavDestination.COLLECTIONS),
-        "Users & Access" to listOf(AdminNavDestination.USERS, AdminNavDestination.USER_MANAGERS, AdminNavDestination.SELECTED_CONTENT),
-        "Operations" to listOf(AdminNavDestination.ORDERS, AdminNavDestination.INCOME, AdminNavDestination.REQUESTS, AdminNavDestination.REPORTED_LINKS, AdminNavDestination.ERROR_LINKS),
-        "Tools" to listOf(AdminNavDestination.NOTIFICATIONS, AdminNavDestination.SYNC, AdminNavDestination.SETTINGS)
-    )
-
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -197,51 +180,29 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         )
                     }
                     HorizontalDivider(color = MovizColors.Border)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                    drawerSections.forEach { (sectionTitle, sectionDests) ->
-                        val visibleInSection = sectionDests.filter { allowed.contains(it) }
-                        if (visibleInSection.isNotEmpty()) {
-                            Text(
-                                text = sectionTitle.uppercase(),
-                                color = MovizColors.TextMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                            )
-                            visibleInSection.forEach { dest ->
-                                val badgeCount = when (dest) {
-                                    AdminNavDestination.ORDERS -> state.pendingOrdersCount
-                                    AdminNavDestination.REPORTED_LINKS -> state.pendingReportedLinksCount
-                                    AdminNavDestination.REQUESTS -> state.pendingRequestsCount
-                                    AdminNavDestination.USERS -> state.pendingChangesCount
-                                    else -> 0
+                    allowed.forEach { dest ->
+                        NavigationDrawerItem(
+                            label = { Text(dest.label, fontSize = 14.sp) },
+                            icon = { Icon(iconForDest(dest), contentDescription = null) },
+                            selected = currentDest == dest,
+                            onClick = {
+                                if (dest != AdminNavDestination.USERS) {
+                                    vm.setManagedByFilter(null)
                                 }
-                                NavigationDrawerItem(
-                                    label = { Text(dest.label, fontSize = 14.sp) },
-                                    icon = { Icon(iconForDest(dest), contentDescription = null) },
-                                    badge = if (badgeCount > 0) ({
-                                        Badge(containerColor = MovizColors.Amber) { Text("$badgeCount", color = androidx.compose.ui.graphics.Color.Black) }
-                                    }) else null,
-                                    selected = currentDest == dest,
-                                    onClick = {
-                                        if (dest != AdminNavDestination.USERS) {
-                                            vm.setManagedByFilter(null)
-                                        }
-                                        currentDest = dest
-                                        scope.launch { drawerState.close() }
-                                    },
-                                    colors = NavigationDrawerItemDefaults.colors(
-                                        selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.14f),
-                                        selectedIconColor = MovizColors.Emerald,
-                                        selectedTextColor = MovizColors.Emerald,
-                                        unselectedIconColor = MovizColors.TextSecondary,
-                                        unselectedTextColor = MovizColors.TextSecondary
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
+                                currentDest = dest
+                                scope.launch { drawerState.close() }
+                            },
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.14f),
+                                selectedIconColor = MovizColors.Emerald,
+                                selectedTextColor = MovizColors.Emerald,
+                                unselectedIconColor = MovizColors.TextSecondary,
+                                unselectedTextColor = MovizColors.TextSecondary
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
@@ -252,15 +213,9 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                         selected = false,
                         onClick = {
                             scope.launch { drawerState.close() }
-                            confirmSignOut = true
+                            vm.signOut()
                         },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                    Text(
-                        text = "MovizNow Admin v${BuildConfig.VERSION_NAME}",
-                        color = MovizColors.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(10.dp)
                     )
                 }
             }
@@ -377,54 +332,9 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                     when (currentDest) {
                         AdminNavDestination.DASHBOARD -> DashboardScreen(
                             state = state,
-                            allowedDestinations = allowed,
                             onNavigate = { currentDest = it },
                             onSyncUsers = vm::syncPendingUserChanges,
-                            onRunExpiryCheck = { vm.runExpiryCheck(false) }
-                        )
-                        AdminNavDestination.ANALYTICS -> AnalyticsScreen(state = state)
-                        AdminNavDestination.ORDERS -> OrdersScreen(
-                            state = state,
-                            onApproveOrder = vm::approveOrder,
-                            onDeclineOrder = vm::declineOrder,
-                            onEditOrder = vm::editOrder,
-                            onDeleteOrder = vm::deleteOrder,
-                            onAiVerifyOrder = vm::verifyOrderWithAi,
-                            onVerifyAllPendingWithAi = vm::verifyAllPendingOrdersWithAi,
-                            onRefreshGmailStatus = vm::refreshGmailStatus,
-                            onTestBankSearch = vm::testBankEmailSearch
-                        )
-                        AdminNavDestination.CONTENT -> ContentScreen(
-                            state = state,
-                            onSaveContent = vm::saveContent,
-                            onDeleteContent = vm::deleteContent,
-                            onBatchUpdateStatus = vm::batchUpdateContentStatus,
-                            onBatchDeleteContents = vm::batchDeleteContents,
-                            onSaveContentOrders = vm::saveContentOrders,
-                            onScanQualityUpgrades = vm::scanQualityUpgrades,
-                            onApplyQualityUpgrade = vm::applyQualityUpgrade,
-                            onBatchEnrichTmdb = vm::batchEnrichMissingMetadata,
-                            onSearchTmdb = vm::searchTmdb,
-                            onClearTmdb = vm::clearTmdbResults,
-                            onFetchTmdbFull = vm::fetchTmdbFullAndApply,
-                            onFetchTmdbSeason = vm::fetchTmdbSeason,
-                            onFetchImdb = vm::fetchImdbDetails,
-                            onSearchYoutube = vm::findYoutubeTrailer,
-                            onShortenUrl = vm::shortenLinkTinyUrl,
-                            onExtractLinks = vm::extractLinksFromSourceUrl,
-                            onClearExtracted = vm::clearExtractedLinks,
-                            onSaveGenre = vm::saveGenre,
-                            onDeleteGenre = vm::deleteGenre,
-                            onSaveLanguage = vm::saveLanguage,
-                            onDeleteLanguage = vm::deleteLanguage,
-                            onSaveQuality = vm::saveQuality,
-                            onDeleteQuality = vm::deleteQuality
-                        )
-                        AdminNavDestination.COLLECTIONS -> CollectionsScreen(
-                            state = state,
-                            onSaveCollection = vm::saveCollection,
-                            onMoveCollection = vm::moveCollection,
-                            onDeleteCollection = vm::deleteCollection
+                            onRunExpiryCheck = vm::runExpiryCheck
                         )
                         AdminNavDestination.USERS -> UsersScreen(
                             state = state,
@@ -432,17 +342,11 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onQueueBulkUserUpdates = vm::queueBulkUserUpdates,
                             onSyncPending = vm::syncPendingUserChanges,
                             onToggleWhitelist = vm::toggleUserWhitelist,
-                            onLoadWhitelistedPhones = vm::loadWhitelistedPhones,
-                            onAddWhitelistPhoneDirect = vm::addWhitelistedPhoneDirect,
-                            onRemoveWhitelistPhoneDirect = vm::removeWhitelistedPhoneDirect,
-                            onLoadChunkMetaDoc = vm::loadChunkMetaDoc,
-                            onSaveChunkMetaDoc = vm::saveChunkMetaDoc,
                             onDeleteUser = vm::deleteUser,
                             onDeleteUsersBulk = vm::deleteUsers,
                             onCreateManualUser = vm::createManualUser,
                             onAdminResetPassword = vm::adminResetUserPassword,
                             onSendStatusEmail = vm::notifyUserMembershipEmail,
-                            onSendMembershipUpdateEmail = vm::sendMembershipUpdateNotificationEmail,
                             onClearManagedByFilter = { vm.setManagedByFilter(null) }
                         )
                         AdminNavDestination.USER_MANAGERS -> UserManagersScreen(
@@ -458,11 +362,36 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onQueueUserUpdate = vm::queueUserUpdate,
                             onSyncPending = vm::syncPendingUserChanges
                         )
-                        AdminNavDestination.INCOME -> IncomeScreen(
+                        AdminNavDestination.ORDERS -> OrdersScreen(
                             state = state,
-                            onAddIncome = vm::addIncomeRecord,
-                            onUpdateIncome = vm::updateIncomeRecord,
-                            onDeleteIncome = vm::deleteIncomeRecord
+                            onApproveOrder = vm::approveOrder,
+                            onDeclineOrder = vm::declineOrder,
+                            onEditOrder = vm::editOrder,
+                            onDeleteOrder = vm::deleteOrder,
+                            onAiVerifyOrder = vm::verifyOrderWithAi,
+                            onRefreshGmailStatus = vm::refreshGmailStatus,
+                            onTestBankSearch = vm::testBankEmailSearch
+                        )
+                        AdminNavDestination.CONTENT -> ContentScreen(
+                            state = state,
+                            onSaveContent = vm::saveContent,
+                            onDeleteContent = vm::deleteContent,
+                            onSearchTmdb = vm::searchTmdb,
+                            onClearTmdb = vm::clearTmdbResults,
+                            onFetchImdb = vm::fetchImdbDetails,
+                            onSearchYoutube = vm::findYoutubeTrailer,
+                            onShortenUrl = vm::shortenLinkTinyUrl,
+                            onExtractLinks = vm::extractLinksFromSourceUrl,
+                            onClearExtracted = vm::clearExtractedLinks,
+                            onSaveGenre = vm::saveGenre,
+                            onDeleteGenre = vm::deleteGenre,
+                            onSaveLanguage = vm::saveLanguage,
+                            onDeleteLanguage = vm::deleteLanguage,
+                            onSaveQuality = vm::saveQuality,
+                            onDeleteQuality = vm::deleteQuality,
+                            onSaveCollection = vm::saveCollection,
+                            onMoveCollection = vm::moveCollection,
+                            onDeleteCollection = vm::deleteCollection
                         )
                         AdminNavDestination.ERROR_LINKS -> ErrorLinksScreen(
                             state = state,
@@ -471,45 +400,37 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onFixLink = vm::fixCatalogErrorLink,
                             onDeleteLink = vm::deleteCatalogErrorLink
                         )
-                        AdminNavDestination.REPORTED_LINKS -> ReportedLinksScreen(
+                        AdminNavDestination.REQUESTS_REPORTS -> RequestsAndReportsScreen(
                             state = state,
-                            onCheckLinkHealth = vm::checkLinkHealth,
-                            onFixReportedLink = vm::fixReportedLinkInCatalog,
+                            onUpdateRequestStatus = vm::updateMovieRequestStatus,
+                            onDeleteMovieRequest = vm::deleteMovieRequest,
                             onResolveReport = vm::resolveReportedLink,
+                            onFixReportedLink = vm::fixReportedLinkInCatalog,
                             onDeleteReport = vm::deleteReportedLink,
-                            onOpenErrorScanner = { currentDest = AdminNavDestination.ERROR_LINKS }
+                            onCheckLinkHealth = vm::checkLinkHealth,
+                            onOpenErrorLinksScanner = { currentDest = AdminNavDestination.ERROR_LINKS }
                         )
                         AdminNavDestination.NOTIFICATIONS -> NotificationsScreen(
                             state = state,
-                            onResolveAudienceUserIds = vm::resolveAudienceUserIds,
                             onSendNotification = vm::sendNotification,
-                            onDeleteNotificationHistory = vm::deleteNotificationHistoryItem,
                             onRunExpiryCheck = vm::runExpiryCheck,
                             onSaveTemplate = vm::saveTemplate,
                             onDeleteTemplate = vm::deleteTemplate
                         )
-                        AdminNavDestination.REQUESTS -> MovieRequestsScreen(
+                        AdminNavDestination.ANALYTICS_INCOME -> AnalyticsAndIncomeScreen(
                             state = state,
-                            onUpdateRequestStatus = vm::updateMovieRequestStatus,
-                            onDeleteMovieRequest = vm::deleteMovieRequest
+                            onAddIncome = vm::addIncomeRecord,
+                            onDeleteIncome = vm::deleteIncomeRecord
                         )
-                        AdminNavDestination.SYNC -> ContentSyncScreen(
+                        AdminNavDestination.SETTINGS_SYNC -> SyncAndSettingsScreen(
                             state = state,
+                            onSaveSettings = vm::saveAppSettings,
                             onCheckSyncStatus = vm::checkDatabaseSyncStatus,
                             onCompareDatabases = vm::compareDatabases,
                             onPushSync = vm::pushDatabaseSync,
                             onPullSync = vm::pullDatabaseSync,
-                            onClearLogs = vm::clearSyncLogs
-                        )
-                        AdminNavDestination.SETTINGS -> SettingsScreen(
-                            state = state,
-                            onSaveSettings = vm::saveAppSettings,
-                            onTestSmtp = vm::testSmtpConnection,
-                            onLoadApkInfo = vm::loadApkReleaseInfo,
-                            onDeduplicateFcm = vm::deduplicateFcmRegistry,
                             onRefreshGmailStatus = vm::refreshGmailStatus,
                             onSyncGmailTokenManual = vm::syncGmailTokenManual,
-                            onDisconnectGmail = vm::disconnectGmail,
                             onTestBankSearch = { vm.testBankEmailSearch(null) }
                         )
                     }
@@ -517,32 +438,18 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
             }
         }
     }
-
-    if (confirmSignOut) {
-        MovizConfirmDialog(
-            title = "Sign Out?",
-            message = "Sign out of ${admin.effectiveName}'s admin session?",
-            confirmLabel = "Sign Out",
-            onConfirm = vm::signOut,
-            onDismiss = { confirmSignOut = false }
-        )
-    }
 }
 
 private fun iconForDest(dest: AdminNavDestination): ImageVector = when (dest) {
     AdminNavDestination.DASHBOARD -> Icons.Default.Dashboard
-    AdminNavDestination.ANALYTICS -> Icons.Default.Analytics
-    AdminNavDestination.ORDERS -> Icons.Default.ReceiptLong
-    AdminNavDestination.CONTENT -> Icons.Default.Movie
-    AdminNavDestination.COLLECTIONS -> Icons.Default.CollectionsBookmark
     AdminNavDestination.USERS -> Icons.Default.People
     AdminNavDestination.USER_MANAGERS -> Icons.Default.SupervisorAccount
     AdminNavDestination.SELECTED_CONTENT -> Icons.Default.PlaylistAddCheck
-    AdminNavDestination.INCOME -> Icons.Default.MonetizationOn
+    AdminNavDestination.ORDERS -> Icons.Default.ReceiptLong
+    AdminNavDestination.CONTENT -> Icons.Default.Movie
     AdminNavDestination.ERROR_LINKS -> Icons.Default.LinkOff
-    AdminNavDestination.REPORTED_LINKS -> Icons.Default.ReportProblem
+    AdminNavDestination.REQUESTS_REPORTS -> Icons.Default.ReportProblem
     AdminNavDestination.NOTIFICATIONS -> Icons.Default.Notifications
-    AdminNavDestination.REQUESTS -> Icons.Default.Movie
-    AdminNavDestination.SYNC -> Icons.Default.Sync
-    AdminNavDestination.SETTINGS -> Icons.Default.Settings
+    AdminNavDestination.ANALYTICS_INCOME -> Icons.Default.Analytics
+    AdminNavDestination.SETTINGS_SYNC -> Icons.Default.Settings
 }

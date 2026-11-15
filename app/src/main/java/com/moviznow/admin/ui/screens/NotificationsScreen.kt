@@ -1,6 +1,8 @@
 package com.moviznow.admin.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,36 +10,43 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,25 +57,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.moviznow.admin.data.model.AppNotification
-import com.moviznow.admin.ui.components.MovizCard
-import com.moviznow.admin.ui.components.MovizConfirmDialog
-import com.moviznow.admin.ui.components.MovizEmptyState
-import com.moviznow.admin.ui.components.MovizFilterChip
-import com.moviznow.admin.ui.components.MovizPosterThumb
-import com.moviznow.admin.ui.components.MovizSearchBar
-import com.moviznow.admin.ui.components.MovizSectionHeader
-import com.moviznow.admin.ui.components.MovizTextField
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
-import com.moviznow.admin.ui.theme.formatShortDate
 import com.moviznow.admin.ui.viewmodel.AdminUiState
-import java.util.Locale
 
 @Composable
 fun NotificationsScreen(
     state: AdminUiState,
-    onResolveAudienceUserIds: (String) -> List<String>,
     onSendNotification: (
         title: String,
         body: String,
@@ -80,338 +79,423 @@ fun NotificationsScreen(
         sendFcm: Boolean,
         sendEmail: Boolean
     ) -> Unit,
-    onDeleteNotificationHistory: (id: String) -> Unit,
-    onRunExpiryCheck: (force: Boolean) -> Unit,
-    onSaveTemplate: (name: String, title: String, body: String, buttonLabel: String?, buttonUrl: String?) -> Unit,
-    onDeleteTemplate: (id: String) -> Unit
+    onRunExpiryCheck: () -> Unit,
+    onSaveTemplate: (String, String, String, String?, String?) -> Unit,
+    onDeleteTemplate: (String) -> Unit
 ) {
+    var selectedTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
-    var targetAudience by remember { mutableStateOf("all") }
-    var selectedUserIds by remember { mutableStateOf(setOf<String>()) }
+    var targetType by remember { mutableStateOf("all") }
+    var selectedUserIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var posterUrl by remember { mutableStateOf("") }
     var contentId by remember { mutableStateOf<String?>(null) }
     var contentType by remember { mutableStateOf<String?>(null) }
     var buttonLabel by remember { mutableStateOf("") }
     var buttonUrl by remember { mutableStateOf("") }
     var sendFcm by remember { mutableStateOf(true) }
-    var sendEmail by remember { mutableStateOf(false) }
+    var sendEmail by remember { mutableStateOf(true) }
+    var tplName by remember { mutableStateOf("") }
 
-    var forceExpiry by remember { mutableStateOf(false) }
-    var showContentPicker by remember { mutableStateOf(false) }
     var showUserPicker by remember { mutableStateOf(false) }
-    var showSaveTplDialog by remember { mutableStateOf(false) }
-    var deletingHistory by remember { mutableStateOf<AppNotification?>(null) }
+    var showContentPicker by remember { mutableStateOf(false) }
 
-    val segmentCount = remember(targetAudience, selectedUserIds, state.users) {
-        when (targetAudience) {
-            "all", "registered", "guests" -> null
-            "specific" -> selectedUserIds.size
-            else -> onResolveAudienceUserIds(targetAudience).size
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            MovizCard(borderColor = MovizColors.Amber.copy(alpha = 0.4f)) {
-                MovizSectionHeader(
-                    title = "Automated Expiry Alerts",
-                    subtitle = "Scan active/expired users and send renewal reminders",
-                    icon = Icons.Default.Timer,
-                    accent = MovizColors.Amber
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = MovizColors.BgSurface,
+            contentColor = MovizColors.Emerald,
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                    color = MovizColors.Emerald
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = forceExpiry, onCheckedChange = { forceExpiry = it })
-                    Text("Force re-notify even if recently notified", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                }
-                Button(
-                    onClick = { onRunExpiryCheck(forceExpiry) },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Run Expiry Check Now", fontWeight = FontWeight.Bold)
-                }
-                if (!state.expiryCheckSummary.isNullOrBlank()) {
-                    Text(state.expiryCheckSummary, color = MovizColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
+            }
+        ) {
+            listOf("Compose", "History (${state.notificationHistory.size})", "Templates (${state.notificationTemplates.size})").forEachIndexed { i, t ->
+                Tab(
+                    selected = selectedTab == i,
+                    onClick = { selectedTab = i },
+                    text = {
+                        Text(
+                            t,
+                            fontSize = 12.sp,
+                            color = if (selectedTab == i) MovizColors.Emerald else MovizColors.TextSecondary
+                        )
+                    }
+                )
             }
         }
 
-        if (state.notificationTemplates.isNotEmpty()) {
-            item {
-                MovizCard {
-                    Text("Saved Templates", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.notificationTemplates, key = { it.id }) { tpl ->
-                            Surface(
-                                onClick = {
-                                    title = tpl.title
-                                    body = tpl.body
-                                    buttonLabel = tpl.buttonLabel.orEmpty()
-                                    buttonUrl = tpl.buttonUrl.orEmpty()
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MovizColors.BgElevated,
-                                border = BorderStroke(1.dp, MovizColors.BorderMuted)
+        when (selectedTab) {
+            0 -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Button(
+                    onClick = onRunExpiryCheck,
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.BgSurface, contentColor = MovizColors.Amber),
+                    border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" Trigger Automated Expiry Check Now", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+
+                OutlinedButton(
+                    onClick = { showContentPicker = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = MovizColors.Emerald)
+                    Text(" Quick-Fill from Catalog Content", color = MovizColors.Emerald, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+
+                if (!contentId.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.BgSurface,
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Linked: ${contentType?.uppercase() ?: "CONTENT"} • $contentId",
+                                color = MovizColors.Emerald,
+                                fontSize = 12.sp
+                            )
+                            IconButton(
+                                onClick = { contentId = null; contentType = null },
+                                modifier = Modifier.size(24.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(tpl.name, color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    IconButton(onClick = { onDeleteTemplate(tpl.id) }, modifier = Modifier.size(18.dp)) {
-                                        Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(14.dp))
-                                    }
-                                }
+                                Icon(Icons.Default.Close, contentDescription = "Unlink", tint = MovizColors.TextMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
-            }
-        }
 
-        item {
-            MovizCard(borderColor = MovizColors.Blue.copy(alpha = 0.35f)) {
-                MovizSectionHeader(
-                    title = "Compose Notification",
-                    subtitle = segmentCount?.let { "Estimated targets: $it user(s)" } ?: "Broadcast to audience segment",
-                    icon = Icons.Default.Notifications,
-                    accent = MovizColors.Blue,
-                    trailing = {
-                        IconButton(onClick = { showSaveTplDialog = true }) {
-                            Icon(Icons.Default.BookmarkAdd, contentDescription = "Save Template", tint = MovizColors.Sky)
-                        }
-                    }
-                )
-
-                Text("Target Audience", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Target Audience", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        "all" to "All",
-                        "registered" to "Registered",
+                        "all" to "All Devices",
+                        "registered" to "Registered Users",
                         "guests" to "Guests",
-                        "vip" to "VIP",
-                        "active" to "Active",
-                        "expired" to "Expired",
-                        "expiring_soon" to "Expiring <=5d",
-                        "android" to "Android",
-                        "web" to "Web",
-                        "specific" to "Specific (${selectedUserIds.size})"
-                    ).forEach { (k, lbl) ->
-                        item {
-                            MovizFilterChip(targetAudience == k, lbl, {
-                                targetAudience = k
-                                if (k == "specific") showUserPicker = true
-                            }, MovizColors.Blue)
+                        "specific" to "Specific Users"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = targetType == key,
+                            onClick = { targetType = key },
+                            label = { Text(label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                if (targetType == "specific") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgSurface,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${selectedUserIds.size} target user(s) selected",
+                                    color = if (selectedUserIds.isEmpty()) MovizColors.Amber else MovizColors.Emerald,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                OutlinedButton(onClick = { showUserPicker = true }) {
+                                    Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(" Pick Users", fontSize = 12.sp)
+                                }
+                            }
+                            if (selectedUserIds.isNotEmpty()) {
+                                val names = state.users
+                                    .filter { selectedUserIds.contains(it.uid) }
+                                    .joinToString(", ") { it.effectiveName }
+                                Text(names, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
 
-                if (targetAudience == "specific") {
-                    OutlinedButton(onClick = { showUserPicker = true }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.People, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Pick Target Users (${selectedUserIds.size} selected)", color = MovizColors.Sky)
-                    }
-                }
-
-                OutlinedButton(onClick = { showContentPicker = true }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Movie, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(if (contentId == null) "Attach Movie/Series (Auto-fill)" else "Attached ID: $contentId (Tap to Change)", color = MovizColors.Emerald, fontSize = 12.sp)
-                }
-
-                MovizTextField(title, { title = it }, "Notification Title")
-                MovizTextField(body, { body = it }, "Message Body", singleLine = false)
-                MovizTextField(posterUrl, { posterUrl = it }, "Poster / Banner Image URL (optional)")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MovizTextField(buttonLabel, { buttonLabel = it }, "CTA Label", modifier = Modifier.weight(1f))
-                    MovizTextField(buttonUrl, { buttonUrl = it }, "CTA URL", modifier = Modifier.weight(1f))
-                }
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notification Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Message Body") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = posterUrl, onValueChange = { posterUrl = it }, label = { Text("Poster / Image URL (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = buttonLabel, onValueChange = { buttonLabel = it }, label = { Text("Button Label (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = buttonUrl, onValueChange = { buttonUrl = it }, label = { Text("Action URL / Path (e.g. /top-up)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Deliver via Push (FCM)", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                    Text("Send Push (FCM)", color = MovizColors.TextPrimary, fontSize = 14.sp)
                     Switch(checked = sendFcm, onCheckedChange = { sendFcm = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Deliver via Email (SMTP/Resend)", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                    Switch(checked = sendEmail, onCheckedChange = { sendEmail = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Amber))
+                    Text("Send Email", color = MovizColors.TextPrimary, fontSize = 14.sp)
+                    Switch(checked = sendEmail, onCheckedChange = { sendEmail = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
                 }
 
                 Button(
                     onClick = {
                         onSendNotification(
-                            title.trim(),
-                            body.trim(),
-                            targetAudience,
-                            selectedUserIds.toList(),
-                            posterUrl.trim().takeIf { it.isNotBlank() },
+                            title,
+                            body,
+                            targetType,
+                            if (targetType == "specific") selectedUserIds.toList() else emptyList(),
+                            posterUrl.ifBlank { null },
                             contentId,
                             contentType,
-                            buttonLabel.trim().takeIf { it.isNotBlank() },
-                            buttonUrl.trim().takeIf { it.isNotBlank() },
+                            buttonLabel.ifBlank { null },
+                            buttonUrl.ifBlank { null },
                             sendFcm,
                             sendEmail
                         )
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color.Black),
-                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Dispatch Notification", fontWeight = FontWeight.Bold)
+                    Text(" Send Notification", fontWeight = FontWeight.Bold)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = tplName, onValueChange = { tplName = it }, label = { Text("Save as Template Name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        if (tplName.isNotBlank() && title.isNotBlank() && body.isNotBlank()) {
+                            onSaveTemplate(tplName.trim(), title, body, buttonLabel.ifBlank { null }, buttonUrl.ifBlank { null })
+                            tplName = ""
+                        }
+                    }) { Text("Save") }
                 }
             }
-        }
 
-        item {
-            Text("Sent History (${state.notificationHistory.size})", color = MovizColors.TextSecondary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        }
-
-        if (state.notificationHistory.isEmpty()) {
-            item {
-                MovizEmptyState(icon = Icons.Default.Notifications, title = "No notifications sent yet")
-            }
-        } else {
-            items(state.notificationHistory, key = { it.id }) { n ->
-                MovizCard {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(n.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
-                                StatusBadge(n.targetAudience.uppercase(), MovizColors.Blue)
+            1 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(state.notificationHistory, key = { it.id }) { notif ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgSurface,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(notif.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                StatusBadge(text = notif.targetAudience.uppercase(), color = MovizColors.Sky)
                             }
-                            Text(n.body, color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            Text("${formatShortDate(n.createdAt)} • by ${n.createdBy.ifBlank { "Admin" }}", color = MovizColors.TextMuted, fontSize = 10.sp)
+                            Text(notif.body, color = MovizColors.TextSecondary, fontSize = 12.sp)
+                            Text(notif.createdAt.take(16).replace("T", " "), color = MovizColors.TextMuted, fontSize = 11.sp)
                         }
-                        IconButton(onClick = { deletingHistory = n }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            2 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(state.notificationTemplates, key = { it.id }) { tpl ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgSurface,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                title = tpl.title
+                                body = tpl.body
+                                buttonLabel = tpl.buttonLabel.orEmpty()
+                                buttonUrl = tpl.buttonUrl.orEmpty()
+                                selectedTab = 0
+                            }
+                    ) {
+                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tpl.name, color = MovizColors.Emerald, fontWeight = FontWeight.Bold)
+                                Text(tpl.title, color = MovizColors.TextPrimary, fontSize = 13.sp)
+                                Text(tpl.body, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 2)
+                            }
+                            IconButton(onClick = { onDeleteTemplate(tpl.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red)
+                            }
                         }
                     }
                 }
             }
         }
-    }
-
-    if (showContentPicker) {
-        var q by remember { mutableStateOf("") }
-        val list = remember(state.contentList, q) {
-            val lq = q.trim().lowercase(Locale.US)
-            state.contentList.filter { lq.isEmpty() || it.title.lowercase(Locale.US).contains(lq) }.take(25)
-        }
-        AlertDialog(
-            onDismissRequest = { showContentPicker = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Attach Content", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MovizSearchBar(q, { q = it }, placeholder = "Search catalog...")
-                    LazyColumn(modifier = Modifier.height(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(list, key = { it.id }) { item ->
-                            Surface(
-                                onClick = {
-                                    contentId = item.id
-                                    contentType = item.type
-                                    if (title.isBlank()) title = "New Release: ${item.title}"
-                                    if (body.isBlank()) body = "Now streaming on MovizNow (${item.year}). Tap to watch!"
-                                    if (posterUrl.isBlank()) posterUrl = item.posterUrl
-                                    showContentPicker = false
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = MovizColors.BgElevated
-                            ) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    MovizPosterThumb(item.posterUrl, width = 30.dp, height = 42.dp, cornerRadius = 6.dp)
-                                    Text("${item.title} (${item.year})", color = MovizColors.TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { OutlinedButton(onClick = { showContentPicker = false }) { Text("Close") } }
-        )
     }
 
     if (showUserPicker) {
-        var uq by remember { mutableStateOf("") }
-        val matched = remember(state.users, uq) {
-            val lq = uq.trim().lowercase(Locale.US)
-            state.users.filter {
-                lq.isEmpty() || it.effectiveName.lowercase(Locale.US).contains(lq) || it.phone.orEmpty().contains(lq) || it.email.lowercase(Locale.US).contains(lq)
-            }.take(40)
-        }
-        AlertDialog(
-            onDismissRequest = { showUserPicker = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Select Users (${selectedUserIds.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MovizSearchBar(uq, { uq = it }, placeholder = "Search users...")
-                    LazyColumn(modifier = Modifier.height(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(matched, key = { it.uid }) { u ->
-                            val isSel = selectedUserIds.contains(u.uid)
-                            Surface(
-                                onClick = { selectedUserIds = if (isSel) selectedUserIds - u.uid else selectedUserIds + u.uid },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSel) MovizColors.Blue.copy(alpha = 0.18f) else MovizColors.BgElevated
-                            ) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(u.effectiveName, color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(u.phone ?: u.email, color = MovizColors.TextMuted, fontSize = 10.sp)
-                                    }
-                                    if (isSel) Icon(Icons.Default.Check, contentDescription = null, tint = MovizColors.Blue, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { showUserPicker = false }, colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Blue, contentColor = Color.White)) {
-                    Text("Done", fontWeight = FontWeight.Bold)
-                }
+        TargetUsersPickerDialog(
+            state = state,
+            initialSelected = selectedUserIds,
+            onDismiss = { showUserPicker = false },
+            onApply = {
+                selectedUserIds = it
+                showUserPicker = false
             }
         )
     }
 
-    if (showSaveTplDialog) {
-        var tplName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showSaveTplDialog = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Save Notification Template", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { MovizTextField(tplName, { tplName = it }, "Template Name") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (tplName.isNotBlank() && title.isNotBlank() && body.isNotBlank()) {
-                            onSaveTemplate(tplName.trim(), title.trim(), body.trim(), buttonLabel.ifBlank { null }, buttonUrl.ifBlank { null })
-                            showSaveTplDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color.Black)
-                ) { Text("Save", fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { OutlinedButton(onClick = { showSaveTplDialog = false }) { Text("Cancel") } }
+    if (showContentPicker) {
+        NotificationContentPickerDialog(
+            state = state,
+            onDismiss = { showContentPicker = false },
+            onSelect = { item ->
+                title = "New Release: ${item.title}"
+                body = "${item.title} (${item.year}) is now available on ${state.appSettings.headerText}. Watch or download now!"
+                posterUrl = item.posterUrl
+                contentId = item.id
+                contentType = item.type
+                buttonLabel = "Watch Now"
+                buttonUrl = "/${item.type}/${item.id}"
+                showContentPicker = false
+            }
         )
     }
+}
 
-    deletingHistory?.let { item ->
-        MovizConfirmDialog(
-            title = "Delete Notification Entry?",
-            message = "Remove \"${item.title}\" from sent notification chunks?",
-            confirmLabel = "Delete",
-            onConfirm = { onDeleteNotificationHistory(item.id) },
-            onDismiss = { deletingHistory = null }
-        )
+@Composable
+private fun TargetUsersPickerDialog(
+    state: AdminUiState,
+    initialSelected: Set<String>,
+    onDismiss: () -> Unit,
+    onApply: (Set<String>) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(initialSelected) }
+    val filtered = remember(state.users, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) state.users else state.users.filter {
+            it.effectiveName.lowercase().contains(q) ||
+                it.email.lowercase().contains(q) ||
+                (it.phone?.lowercase()?.contains(q) == true)
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Select Specific Users (${selected.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search name, email, phone...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(filtered, key = { it.uid }) { user ->
+                        val checked = selected.contains(user.uid)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = if (checked) selected - user.uid else selected + user.uid }
+                                .padding(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { selected = if (it) selected + user.uid else selected - user.uid }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(user.effectiveName, color = MovizColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    listOfNotNull(user.email.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com") }, user.phone).joinToString(" • "),
+                                    color = MovizColors.TextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onApply(selected) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                    ) { Text("Apply (${selected.size})", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationContentPickerDialog(
+    state: AdminUiState,
+    onDismiss: () -> Unit,
+    onSelect: (com.moviznow.admin.data.model.ContentItem) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(state.contentList, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) state.contentList else state.contentList.filter { it.title.lowercase().contains(q) }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Pick Catalog Content", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search movies or series...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(filtered, key = { it.id }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(item) }
+                        ) {
+                            Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.title, color = MovizColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${item.type.uppercase()} • ${item.year}", color = MovizColors.Emerald, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+            }
+        }
     }
 }
