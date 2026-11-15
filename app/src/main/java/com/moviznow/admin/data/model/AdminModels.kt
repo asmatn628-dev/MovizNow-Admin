@@ -50,6 +50,8 @@ data class UserProfile(
     val trialActivated: Boolean = false,
     val referralCode: String? = null,
     val referredBy: String? = null,
+    val permissions: List<String> = emptyList(),
+    val notificationPreferences: NotificationPreferences = NotificationPreferences(),
     val rawFields: Map<String, Any?> = emptyMap()
 ) {
     val effectiveName: String
@@ -76,6 +78,35 @@ enum class FcmStatus {
     OPTED_OUT,
     NOT_REGISTERED
 }
+
+data class FcmChannelPrefs(
+    val enabled: Boolean = true,
+    val newContent: Boolean = true,
+    val membership: Boolean = true,
+    val orders: Boolean = true
+)
+
+data class EmailChannelPrefs(
+    val enabled: Boolean = true,
+    val loginAlerts: Boolean = true,
+    val newContent: Boolean = true,
+    val membership: Boolean = true,
+    val orders: Boolean = true
+)
+
+data class NotificationPreferences(
+    val fcm: FcmChannelPrefs = FcmChannelPrefs(),
+    val email: EmailChannelPrefs = EmailChannelPrefs()
+)
+
+data class UserReview(
+    val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val rating: Double = 5.0,
+    val comment: String = "",
+    val createdAt: String = ""
+)
 
 data class ClickHistoryEntry(
     val id: String = "unknown",
@@ -471,7 +502,9 @@ data class BatchMediaPreferences(
     val fetchCountry: Boolean = true,
     val fetchOttPlatform: Boolean = true,
     val fetchSubtitles: Boolean = true,
-    val fetchSeasons: Boolean = true
+    val fetchSeasons: Boolean = true,
+    val addUpcomingEpisodes: Boolean = false,
+    val airDates: Boolean = true
 )
 
 data class BatchReviewItem(
@@ -502,12 +535,22 @@ data class BatchReviewItem(
     val subtitles: Boolean = false,
     val status: String = "published",
     val links: List<LinkDef> = emptyList(),
+    val seasons: List<Season> = emptyList(),
     val isComplete: Boolean = false,
     val providerUsed: String = "",
     val selected: Boolean = true,
     val isDuplicate: Boolean = false,
     val existingContentId: String? = null,
+    val yearWarning: Boolean = false,
     val error: String? = null
+)
+
+data class TelegramDownloadResult(
+    val title: String = "",
+    val directUrl: String = "",
+    val fileName: String = "",
+    val size: String = "",
+    val rawJson: String = ""
 )
 
 data class UpgradeCandidate(

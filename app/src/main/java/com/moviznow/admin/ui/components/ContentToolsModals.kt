@@ -5,24 +5,28 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -35,7 +39,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -63,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,11 +77,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BatchMediaPreferences
@@ -82,11 +91,19 @@ import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.UpgradeCandidate
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 @Composable
@@ -95,6 +112,7 @@ fun BatchFetchDialog(
     prefs: BatchMediaPreferences,
     isBatchFetching: Boolean,
     progress: Pair<Int, Int>?,
+    statusMap: Map<String, String> = emptyMap(),
     onDismiss: () -> Unit,
     onUpdatePrefs: (BatchMediaPreferences) -> Unit,
     onStartBatchFetch: (List<ContentItem>) -> Unit
@@ -103,7 +121,9 @@ fun BatchFetchDialog(
 
     val targets = remember(contentList, scopeFilter) {
         when (scopeFilter) {
-            "missing_media" -> contentList.filter { it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank() }
+            "missing_media" -> contentList.filter {
+                it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank()
+            }
             "movies" -> contentList.filter { it.type == "movie" }
             "series" -> contentList.filter { it.type == "series" }
             else -> contentList
@@ -119,7 +139,12 @@ fun BatchFetchDialog(
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Emerald)
@@ -156,25 +181,32 @@ fun BatchFetchDialog(
                 Text("Fields to Auto-Populate from TMDB:", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Column(
                     modifier = Modifier
-                        .height(270.dp)
+                        .height(220.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     val toggles = listOf(
                         Triple("Overwrite Title", prefs.fetchTitle) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchTitle = v)) },
+                        Triple("Second Title", prefs.fetchSecondTitle) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSecondTitle = v)) },
                         Triple("Poster URL", prefs.fetchPoster) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchPoster = v)) },
                         Triple("Backdrop URL", prefs.fetchBackdrop) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchBackdrop = v)) },
                         Triple("Description", prefs.fetchDescription) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchDescription = v)) },
                         Triple("YouTube Trailer", prefs.fetchTrailer) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchTrailer = v)) },
                         Triple("Genres", prefs.fetchGenres) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchGenres = v)) },
                         Triple("Languages", prefs.fetchLanguages) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchLanguages = v)) },
+                        Triple("Quality", prefs.fetchQuality) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchQuality = v)) },
                         Triple("Cast List", prefs.fetchCast) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchCast = v)) },
                         Triple("IMDb Link", prefs.fetchImdbLink) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchImdbLink = v)) },
                         Triple("IMDb Rating", prefs.fetchImdbRating) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchImdbRating = v)) },
+                        Triple("Year", prefs.fetchYear) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchYear = v)) },
+                        Triple("Release Date", prefs.fetchReleaseDate) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchReleaseDate = v)) },
                         Triple("Runtime", prefs.fetchRuntime) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchRuntime = v)) },
                         Triple("Country", prefs.fetchCountry) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchCountry = v)) },
-                        Triple("Release Date", prefs.fetchReleaseDate) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchReleaseDate = v)) },
-                        Triple("OTT Platform", prefs.fetchOttPlatform) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchOttPlatform = v)) }
+                        Triple("OTT Platform", prefs.fetchOttPlatform) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchOttPlatform = v)) },
+                        Triple("Subtitles", prefs.fetchSubtitles) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSubtitles = v)) },
+                        Triple("Fetch Seasons (Series)", prefs.fetchSeasons) { v: Boolean -> onUpdatePrefs(prefs.copy(fetchSeasons = v)) },
+                        Triple("Add Upcoming Episodes", prefs.addUpcomingEpisodes) { v: Boolean -> onUpdatePrefs(prefs.copy(addUpcomingEpisodes = v)) },
+                        Triple("Air Dates", prefs.airDates) { v: Boolean -> onUpdatePrefs(prefs.copy(airDates = v)) }
                     )
                     toggles.forEach { (label, checked, onChange) ->
                         Row(
@@ -185,6 +217,31 @@ fun BatchFetchDialog(
                         ) {
                             Checkbox(checked = checked, onCheckedChange = onChange, colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald))
                             Text(label, color = MovizColors.TextPrimary, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                if (statusMap.isNotEmpty()) {
+                    HorizontalDivider(color = MovizColors.Border)
+                    Text("Live Progress Queue (${statusMap.size})", color = MovizColors.Sky, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 130.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        targets.take(40).forEach { item ->
+                            val st = statusMap[item.id] ?: "Pending"
+                            val color = when (st) {
+                                "Updated" -> MovizColors.Emerald
+                                "Processing" -> MovizColors.Sky
+                                "Failed" -> MovizColors.Red
+                                else -> MovizColors.TextMuted
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.title, color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                StatusBadge(text = st.uppercase(), color = color)
+                            }
                         }
                     }
                 }
@@ -215,6 +272,15 @@ fun AdjustContentsDialog(
         mutableStateOf(contentList.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt }))
     }
     var search by remember { mutableStateOf("") }
+    var visibleLimit by remember { mutableIntStateOf(50) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var moveIndexInput by remember { mutableStateOf("1") }
+
+    val visible = remember(ordered, search) {
+        val q = search.trim().lowercase()
+        ordered.mapIndexed { idx, item -> idx to item }
+            .filter { q.isEmpty() || it.second.title.lowercase().contains(q) }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -225,7 +291,7 @@ fun AdjustContentsDialog(
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Adjust Display Order (${ordered.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
@@ -240,30 +306,95 @@ fun AdjustContentsDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val visible = remember(ordered, search) {
-                    val q = search.trim().lowercase()
-                    ordered.mapIndexed { idx, item -> idx to item }
-                        .filter { q.isEmpty() || it.second.title.lowercase().contains(q) }
+                // Batch Move & Reset Controls
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            ordered = ordered.mapIndexed { idx, c -> c.copy(order = ordered.size - idx) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Reset Sequential", fontSize = 11.sp, color = MovizColors.Amber) }
+
+                    if (selectedIds.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val picked = ordered.filter { selectedIds.contains(it.id) }
+                                val rest = ordered.filterNot { selectedIds.contains(it.id) }
+                                ordered = picked + rest
+                                selectedIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text("Move ${selectedIds.size} to Top", fontSize = 11.sp, color = MovizColors.Sky) }
+
+                        OutlinedTextField(
+                            value = moveIndexInput,
+                            onValueChange = { moveIndexInput = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Pos #") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.width(68.dp)
+                        )
+
+                        Button(
+                            onClick = {
+                                val pos = ((moveIndexInput.toIntOrNull() ?: 1) - 1).coerceIn(0, ordered.size)
+                                val picked = ordered.filter { selectedIds.contains(it.id) }
+                                val rest = ordered.filterNot { selectedIds.contains(it.id) }.toMutableList()
+                                rest.addAll(pos.coerceIn(0, rest.size), picked)
+                                ordered = rest
+                                selectedIds = emptySet()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text("Move", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+
+                        TextButton(onClick = { selectedIds = emptySet() }) { Text("Clear", fontSize = 10.sp) }
+                    }
                 }
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(350.dp),
+                        .height(310.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(visible, key = { it.second.id }) { (idx, item) ->
-                        Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                    items(visible.take(visibleLimit), key = { it.second.id }) { (idx, item) ->
+                        val isChecked = selectedIds.contains(item.id)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isChecked) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgElevated,
+                            border = if (isChecked) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Row(
-                                modifier = Modifier.padding(8.dp),
+                                modifier = Modifier.padding(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("#${idx + 1}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(34.dp))
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { selectedIds = if (isChecked) selectedIds - item.id else selectedIds + item.id },
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text("#${idx + 1}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(32.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(item.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${item.type.uppercase()} • ${item.year} • Ord ${item.order}", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                    Text("${item.type.uppercase()} • ${item.year}", color = MovizColors.TextSecondary, fontSize = 10.sp)
                                 }
+                                OutlinedTextField(
+                                    value = item.order.toString(),
+                                    onValueChange = { raw ->
+                                        val nextOrd = raw.filter { it.isDigit() || it == '-' }.toIntOrNull() ?: 0
+                                        ordered = ordered.mapIndexed { i, old -> if (i == idx) old.copy(order = nextOrd) else old }
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.width(66.dp)
+                                )
                                 IconButton(
                                     onClick = {
                                         if (idx > 0) {
@@ -274,8 +405,8 @@ fun AdjustContentsDialog(
                                         }
                                     },
                                     enabled = idx > 0,
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.VerticalAlignTop, contentDescription = "Move Top", tint = MovizColors.Sky, modifier = Modifier.size(16.dp)) }
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.VerticalAlignTop, contentDescription = "Move Top", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
                                 IconButton(
                                     onClick = {
                                         if (idx > 0) {
@@ -287,8 +418,8 @@ fun AdjustContentsDialog(
                                         }
                                     },
                                     enabled = idx > 0,
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(15.dp)) }
                                 IconButton(
                                     onClick = {
                                         if (idx < ordered.lastIndex) {
@@ -300,8 +431,18 @@ fun AdjustContentsDialog(
                                         }
                                     },
                                     enabled = idx < ordered.lastIndex,
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(15.dp)) }
+                            }
+                        }
+                    }
+                    if (visible.size > visibleLimit) {
+                        item {
+                            OutlinedButton(
+                                onClick = { visibleLimit += 50 },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Load More (+50) • Showing $visibleLimit of ${visible.size}", fontSize = 11.sp, color = MovizColors.Sky)
                             }
                         }
                     }
@@ -323,16 +464,22 @@ fun AdjustContentsDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QualityUpgradeAlertsDialog(
     candidates: List<UpgradeCandidate>,
     isScanning: Boolean,
     onDismiss: () -> Unit,
-    onScan: () -> Unit,
+    onScan: (scanAllContent: Boolean) -> Unit,
     onToggleSelection: (String) -> Unit,
-    onApplySelected: () -> Unit
+    onApplySelected: () -> Unit,
+    onRescanItem: (ContentItem) -> Unit = {},
+    onAddAsNew: (UpgradeCandidate) -> Unit = {},
+    onAddAllAsNew: () -> Unit = {}
 ) {
+    var scanAllMode by remember { mutableStateOf(false) }
     val selectedCnt = candidates.count { it.selected }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
@@ -346,26 +493,39 @@ fun QualityUpgradeAlertsDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("HD Quality Upgrade Scanner", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("Scans CAM/SD/Empty movies via 5-Stage Waterfall", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                        Text("Scans CAM/SD/Empty or All Content via 5-Stage Waterfall", color = MovizColors.TextSecondary, fontSize = 11.sp)
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !scanAllMode,
+                        onClick = { scanAllMode = false },
+                        label = { Text("Low Quality Prints", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = scanAllMode,
+                        onClick = { scanAllMode = true },
+                        label = { Text("All Content", fontSize = 11.sp) }
+                    )
+                }
+
                 Button(
-                    onClick = onScan,
+                    onClick = { onScan(scanAllMode) },
                     enabled = !isScanning,
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (isScanning) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF082F49))
                     else Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(if (isScanning) " Scanning Waterfall..." else " Scan CAM / Missing Quality", fontWeight = FontWeight.Bold)
+                    Text(if (isScanning) " Scanning Waterfall..." else if (scanAllMode) " Scan All Movies" else " Scan CAM / Missing Quality", fontWeight = FontWeight.Bold)
                 }
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(310.dp),
+                        .height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(candidates, key = { it.content.id }) { cand ->
@@ -376,33 +536,51 @@ fun QualityUpgradeAlertsDialog(
                                 .fillMaxWidth()
                                 .clickable { onToggleSelection(cand.content.id) }
                         ) {
-                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Checkbox(
-                                    checked = cand.selected,
-                                    onCheckedChange = { onToggleSelection(cand.content.id) },
-                                    colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("${cand.content.title} (${cand.content.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(
-                                        "Was: ${cand.currentMaxQuality} (${cand.currentLinksCount} links) → Found: ${cand.newProvider} (${cand.newQualitySummary})",
-                                        color = MovizColors.Emerald,
-                                        fontSize = 11.sp
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Checkbox(
+                                        checked = cand.selected,
+                                        onCheckedChange = { onToggleSelection(cand.content.id) },
+                                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
                                     )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("${cand.content.title} (${cand.content.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(
+                                            "Was: ${cand.currentMaxQuality} (${cand.currentLinksCount} links) → Found: ${cand.newProvider} (${cand.newQualitySummary})",
+                                            color = MovizColors.Emerald,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    IconButton(onClick = { onRescanItem(cand.content) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Re-Scan", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { onAddAsNew(cand) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(26.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp), tint = MovizColors.Amber)
+                                        Text(" Add as New Content", fontSize = 10.sp, color = MovizColors.Amber)
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = onDismiss) { Text("Close", color = MovizColors.TextSecondary) }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onAddAllAsNew,
+                        enabled = selectedCnt > 0
+                    ) { Text("Add $selectedCnt as New", fontSize = 11.sp, color = MovizColors.Amber, fontWeight = FontWeight.Bold) }
                     Button(
                         onClick = onApplySelected,
                         enabled = selectedCnt > 0,
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                    ) { Text("Upgrade $selectedCnt Item(s)", fontWeight = FontWeight.Bold) }
+                    ) { Text("Upgrade $selectedCnt", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -546,46 +724,67 @@ fun ManageTaxonomyDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContentShareDialog(
     content: ContentItem,
     genres: List<Genre>,
     languages: List<Language>,
     qualities: List<Quality>,
+    initialWhatsappMode: Boolean = true,
     onDismiss: () -> Unit,
-    onPrepareShare: (ContentItem, Int?, (List<Pair<String, String>>) -> Unit) -> Unit
+    onPrepareShare: (ContentItem, Int?, (List<Pair<String, String>>) -> Unit) -> Unit,
+    onPrepareShareMultiSeason: ((ContentItem, Set<Int>, Boolean, (String, Map<String, String>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    var selectedSeason by remember { mutableStateOf<Int?>(content.seasons.firstOrNull()?.seasonNumber) }
-    var whatsappMode by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    var selectedSeasons by remember(content.id) {
+        mutableStateOf(
+            if (content.type == "series") content.seasons.map { it.seasonNumber }.toSet() else emptySet()
+        )
+    }
+    var whatsappMode by remember(content.id, initialWhatsappMode) { mutableStateOf(initialWhatsappMode) }
     var resolvedLinks by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var resolvedUrlMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var customResolvedText by remember { mutableStateOf<String?>(null) }
     var isResolving by remember { mutableStateOf(false) }
+    var isSharingImage by remember { mutableStateOf(false) }
 
     val qualName = qualities.find { it.id == content.qualityId }?.name
     val langNames = content.languageIds.mapNotNull { id -> languages.find { it.id == id }?.name }
     val genreNames = content.genreIds.mapNotNull { id -> genres.find { it.id == id }?.name }
 
-    val previewMessage = remember(content, resolvedLinks, selectedSeason, whatsappMode) {
-        val fallbackLinks = if (resolvedLinks.isNotEmpty()) resolvedLinks else {
-            val raw = when {
-                content.type == "movie" -> content.movieLinks
-                selectedSeason != null -> {
-                    val s = content.seasons.find { it.seasonNumber == selectedSeason }
-                    (s?.zipLinks.orEmpty() + s?.mkvLinks.orEmpty()).ifEmpty { s?.episodes?.flatMap { it.links }.orEmpty() }
+    val previewMessage = remember(content, resolvedLinks, resolvedUrlMap, customResolvedText, selectedSeasons, whatsappMode) {
+        if (customResolvedText != null) {
+            ChunkCodec.formatShareMessage(
+                item = content,
+                shortenedLinks = resolvedLinks,
+                qualityName = qualName,
+                languageNames = langNames,
+                genreNames = genreNames,
+                whatsappMode = whatsappMode,
+                selectedSeasonNumbers = selectedSeasons,
+                shortenedUrlMap = resolvedUrlMap
+            )
+        } else {
+            val fallbackLinks = if (resolvedLinks.isNotEmpty()) resolvedLinks else {
+                content.movieLinks.filter { it.url.isNotBlank() }.map {
+                    val label = listOfNotNull(it.name.ifBlank { null }, if (it.size.isNotBlank()) "${it.size} ${it.unit}" else null)
+                        .joinToString(" ").ifBlank { "Download" }
+                    label to (it.tinyUrl ?: it.url)
                 }
-                else -> emptyList()
             }
-            raw.take(8).map { (it.name.ifBlank { "Download" }) to (it.tinyUrl ?: it.url) }
+            ChunkCodec.formatShareMessage(
+                item = content,
+                shortenedLinks = fallbackLinks,
+                qualityName = qualName,
+                languageNames = langNames,
+                genreNames = genreNames,
+                whatsappMode = whatsappMode,
+                selectedSeasonNumbers = selectedSeasons,
+                shortenedUrlMap = resolvedUrlMap
+            )
         }
-        ChunkCodec.formatShareMessage(
-            item = content,
-            shortenedLinks = fallbackLinks,
-            qualityName = qualName,
-            languageNames = langNames,
-            genreNames = genreNames,
-            seasonNumber = if (content.type == "series") selectedSeason else null,
-            whatsappMode = whatsappMode
-        )
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -599,17 +798,22 @@ fun ContentShareDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Share Content (${content.title})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Text("Share Content (${content.title})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
                 if (content.type == "series" && content.seasons.isNotEmpty()) {
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        content.seasons.forEach { s ->
+                    Text("Select Seasons to Include:", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        content.seasons.sortedBy { it.seasonNumber }.forEach { s ->
+                            val isChecked = selectedSeasons.contains(s.seasonNumber)
                             FilterChip(
-                                selected = selectedSeason == s.seasonNumber,
-                                onClick = { selectedSeason = s.seasonNumber; resolvedLinks = emptyList() },
-                                label = { Text("Season ${s.seasonNumber}", fontSize = 11.sp) }
+                                selected = isChecked,
+                                onClick = {
+                                    selectedSeasons = if (isChecked) selectedSeasons - s.seasonNumber else selectedSeasons + s.seasonNumber
+                                    customResolvedText = null
+                                },
+                                label = { Text("S${s.seasonNumber}", fontSize = 11.sp) }
                             )
                         }
                     }
@@ -617,21 +821,29 @@ fun ContentShareDialog(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("WhatsApp Formatting", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                        Text("WhatsApp (*bold*)", color = MovizColors.TextSecondary, fontSize = 12.sp)
                         Switch(checked = whatsappMode, onCheckedChange = { whatsappMode = it })
                     }
                     OutlinedButton(
                         onClick = {
                             isResolving = true
-                            onPrepareShare(content, selectedSeason) { list ->
-                                resolvedLinks = list
-                                isResolving = false
+                            if (onPrepareShareMultiSeason != null) {
+                                onPrepareShareMultiSeason(content, selectedSeasons, whatsappMode) { msg, urlMap ->
+                                    customResolvedText = msg
+                                    resolvedUrlMap = urlMap
+                                    isResolving = false
+                                }
+                            } else {
+                                onPrepareShare(content, selectedSeasons.firstOrNull()) { list ->
+                                    resolvedLinks = list
+                                    isResolving = false
+                                }
                             }
                         },
                         enabled = !isResolving
                     ) {
                         if (isResolving) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Text(if (isResolving) " Extracting..." else "Resolve Direct + TinyURL", fontSize = 11.sp, color = MovizColors.Emerald)
+                        Text(if (isResolving) " Extracting..." else "Resolve + TinyURL", fontSize = 11.sp, color = MovizColors.Emerald)
                     }
                 }
 
@@ -643,21 +855,21 @@ fun ContentShareDialog(
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier
                             .padding(10.dp)
-                            .height(210.dp)
+                            .height(200.dp)
                             .verticalScroll(rememberScrollState())
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cb.setPrimaryClip(ClipData.newPlainText("MovizNow Share", previewMessage))
-                        },
-                        modifier = Modifier.weight(1f)
+                            Toast.makeText(context, "Copied share message!", Toast.LENGTH_SHORT).show()
+                        }
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(" Copy", fontSize = 12.sp)
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text(" Copy", fontSize = 11.sp)
                     }
                     Button(
                         onClick = {
@@ -667,21 +879,73 @@ fun ContentShareDialog(
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Share ${content.title}"))
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
-                        modifier = Modifier.weight(1f)
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(" Share", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text(" Text", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            if (content.posterUrl.isBlank()) {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share ${content.title}"))
+                                return@Button
+                            }
+                            isSharingImage = true
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
+                                        val outFile = File(dir, "poster_${System.currentTimeMillis()}.jpg")
+                                        val conn = (URL(content.posterUrl).openConnection() as HttpURLConnection).apply {
+                                            connectTimeout = 10000
+                                            readTimeout = 10000
+                                            doInput = true
+                                            connect()
+                                        }
+                                        conn.inputStream.use { inp ->
+                                            FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                                        }
+                                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                    }.getOrNull()
+                                }
+                                isSharingImage = false
+                                if (uri != null) {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/*"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share Poster + Details"))
+                                } else {
+                                    Toast.makeText(context, "Poster download failed, sharing text", Toast.LENGTH_SHORT).show()
+                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, previewMessage)
+                                    }
+                                    context.startActivity(Intent.createChooser(fallback, "Share ${content.title}"))
+                                }
+                            }
+                        },
+                        enabled = !isSharingImage,
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple)
+                    ) {
+                        if (isSharingImage) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                        else Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text(" Poster + Text", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = {
                             val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(previewMessage)}"))
                             context.startActivity(waIntent)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                        modifier = Modifier.weight(1f)
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) {
-                        Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -693,13 +957,15 @@ fun ContentShareDialog(
 fun MergeDuplicatesDialog(
     contentList: List<ContentItem>,
     onDismiss: () -> Unit,
-    onMerge: (Set<String>) -> Unit
+    onMerge: (Set<String>, String?, Int?) -> Unit
 ) {
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var search by remember { mutableStateOf("") }
+    var overrideTitle by remember { mutableStateOf("") }
+    var overrideYear by remember { mutableStateOf("") }
 
     val duplicateGroups = remember(contentList) {
-        contentList.groupBy { "${it.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")}_${it.type}" }
+        contentList.groupBy { ChunkCodec.getDuplicateKey(it) }
             .values.filter { it.size > 1 }
             .flatten()
             .map { it.id }
@@ -721,13 +987,13 @@ fun MergeDuplicatesDialog(
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple)
                         Column {
                             Text("Merge Duplicate Content", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("${duplicateGroups.size} auto-detected possible duplicate(s)", color = MovizColors.Amber, fontSize = 11.sp)
+                            Text("${duplicateGroups.size} auto-detected duplicate item(s)", color = MovizColors.Amber, fontSize = 11.sp)
                         }
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
@@ -742,7 +1008,25 @@ fun MergeDuplicatesDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                LazyColumn(modifier = Modifier.height(310.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = overrideTitle,
+                        onValueChange = { overrideTitle = it },
+                        label = { Text("Final Title (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f)
+                    )
+                    OutlinedTextField(
+                        value = overrideYear,
+                        onValueChange = { overrideYear = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Year (Opt)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(0.7f)
+                    )
+                }
+
+                LazyColumn(modifier = Modifier.height(270.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(visible.take(80), key = { it.id }) { item ->
                         val isDup = duplicateGroups.contains(item.id)
                         val isChecked = selectedIds.contains(item.id)
@@ -775,12 +1059,122 @@ fun MergeDuplicatesDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            onMerge(selectedIds)
+                            onMerge(selectedIds, overrideTitle.trim().ifBlank { null }, overrideYear.toIntOrNull())
                             onDismiss()
                         },
                         enabled = selectedIds.size >= 2,
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple)
                     ) { Text("Merge ${selectedIds.size} Selected", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TelegramDownloadModal(
+    initialTitle: String = "",
+    result: TelegramDownloadResult?,
+    isResolving: Boolean,
+    onResolve: (String) -> Unit,
+    onClearResult: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var urlInput by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = {
+        onClearResult()
+        onDismiss()
+    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Telegram Direct Download", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        if (initialTitle.isNotBlank()) {
+                            Text("Target: $initialTitle", color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IconButton(onClick = {
+                        onClearResult()
+                        onDismiss()
+                    }) { Icon(Icons.Default.Close, contentDescription = null) }
+                }
+
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Paste Telegram Link (https://t.me/...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = { onResolve(urlInput.trim()) },
+                    enabled = !isResolving && urlInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isResolving) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF082F49))
+                    else Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(if (isResolving) " Resolving Telegram Link..." else " Resolve Direct Link", fontWeight = FontWeight.Bold)
+                }
+
+                if (result != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(result.title.ifBlank { result.fileName.ifBlank { "Resolved Telegram File" } }, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            if (result.fileName.isNotBlank()) {
+                                Text("File: ${result.fileName}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                            }
+                            if (result.size.isNotBlank()) {
+                                Text("Size: ${result.size}", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (result.directUrl.isNotBlank()) {
+                                Text(result.directUrl, color = MovizColors.Sky, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cb.setPrimaryClip(ClipData.newPlainText("Telegram Direct URL", result.directUrl))
+                                            Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(" Copy", fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.directUrl)))
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(" Open / DL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else if (result.rawJson.isNotBlank()) {
+                                Text(result.rawJson.take(350), color = MovizColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
                 }
             }
         }

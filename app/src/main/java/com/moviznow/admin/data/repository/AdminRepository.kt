@@ -16,13 +16,16 @@ import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ClickHistoryEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
+import com.moviznow.admin.data.model.EmailChannelPrefs
 import com.moviznow.admin.data.model.EmailSettings
+import com.moviznow.admin.data.model.FcmChannelPrefs
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkDef
 import com.moviznow.admin.data.model.MovieRequestRecord
+import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.data.model.Quality
@@ -30,6 +33,7 @@ import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
 import kotlinx.coroutines.tasks.await
@@ -456,6 +460,25 @@ class AdminRepository {
             }
         } ?: emptyList()
 
+        val npMap = data["notificationPreferences"] as? Map<*, *>
+        val npFcm = npMap?.get("fcm") as? Map<*, *>
+        val npEmail = npMap?.get("email") as? Map<*, *>
+        val notifPrefs = NotificationPreferences(
+            fcm = FcmChannelPrefs(
+                enabled = npFcm?.get("enabled") != false && data["isFcmDisabled"] != true,
+                newContent = npFcm?.get("newContent") != false,
+                membership = npFcm?.get("membership") != false,
+                orders = npFcm?.get("orders") != false
+            ),
+            email = EmailChannelPrefs(
+                enabled = npEmail?.get("enabled") != false && data["emailNotificationsDisabled"] != true && data["emailNotificationsEnabled"] != false,
+                loginAlerts = npEmail?.get("loginAlerts") != false,
+                newContent = npEmail?.get("newContent") != false,
+                membership = npEmail?.get("membership") != false,
+                orders = npEmail?.get("orders") != false
+            )
+        )
+
         val isGoogle = email.isNotBlank() && !email.endsWith("@moviznow.com")
         val rawUser = UserProfile(
             uid = data["uid"]?.toString()?.ifBlank { uid } ?: uid,
@@ -507,6 +530,8 @@ class AdminRepository {
             trialActivated = data["trialActivated"] == true,
             referralCode = data["referralCode"]?.toString(),
             referredBy = data["referredBy"]?.toString(),
+            permissions = (data["permissions"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
+            notificationPreferences = notifPrefs,
             rawFields = data
         )
         return ChunkCodec.normalizeUser(rawUser)
@@ -592,6 +617,93 @@ class AdminRepository {
             mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
+    }
+
+    suspend fun claimPendingUser(
+        pendingUid: String,
+        email: String,
+        displayName: String,
+        phone: String?,
+        city: String?,
+        role: String,
+        status: String,
+        expiryDate: String?,
+        conshare: Boolean
+    ): UserProfile {
+        val nowPkt = ChunkCodec.getNowPktIso()
+        val nowUtc = ChunkCodec.getNowUtcIso()
+        val stdPhone = ChunkCodec.standardizePhone(phone)
+        val updates = buildMap<String, Any?> {
+            if (email.isNotBlank()) put("email", email.trim())
+            if (displayName.isNotBlank()) put("displayName", displayName.trim())
+            if (stdPhone.isNotBlank()) put("phone", stdPhone)
+            if (!city.isNullOrBlank()) put("city", city.trim())
+            put("role", role)
+            put("status", status)
+            put("expiryDate", expiryDate?.takeIf { it.isNotBlank() })
+            put("conshare", conshare)
+            put("updatedAt", nowUtc)
+        }
+        db.collection("users").document(pendingUid).set(updates, SetOptions.merge()).await()
+        db.collection("chunk_meta").document("versions").set(
+            mapOf("users" to mapOf(pendingUid to nowPkt), "users_version" to System.currentTimeMillis()),
+            SetOptions.merge()
+        ).await()
+        if (stdPhone.isNotBlank()) {
+            toggleWhitelistPhone(stdPhone, pendingUid, true)
+        }
+        val snap = db.collection("users").document(pendingUid).get().await()
+        val wl = fetchWhitelistedPhones()
+        return parseUserMap(pendingUid, snap.data ?: emptyMap(), wl)
+    }
+
+    suspend fun updateUserNotificationPreferences(uid: String, prefs: NotificationPreferences) {
+        val nowPkt = ChunkCodec.getNowPktIso()
+        val nowUtc = ChunkCodec.getNowUtcIso()
+        val payload = mapOf(
+            "notificationPreferences" to mapOf(
+                "fcm" to mapOf(
+                    "enabled" to prefs.fcm.enabled,
+                    "newContent" to prefs.fcm.newContent,
+                    "membership" to prefs.fcm.membership,
+                    "orders" to prefs.fcm.orders
+                ),
+                "email" to mapOf(
+                    "enabled" to prefs.email.enabled,
+                    "loginAlerts" to prefs.email.loginAlerts,
+                    "newContent" to prefs.email.newContent,
+                    "membership" to prefs.email.membership,
+                    "orders" to prefs.email.orders
+                )
+            ),
+            "isFcmDisabled" to !prefs.fcm.enabled,
+            "emailNotificationsEnabled" to prefs.email.enabled,
+            "emailNotificationsDisabled" to !prefs.email.enabled,
+            "updatedAt" to nowUtc
+        )
+        db.collection("users").document(uid).set(payload, SetOptions.merge()).await()
+        db.collection("chunk_meta").document("versions").set(
+            mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
+            SetOptions.merge()
+        ).await()
+    }
+
+    suspend fun fetchUserReviews(uid: String): List<UserReview> {
+        return try {
+            val snap = db.collection("reviews").whereEqualTo("userId", uid).get().await()
+            snap.documents.map { d ->
+                UserReview(
+                    id = d.id,
+                    userId = d.getString("userId").orEmpty(),
+                    userName = d.getString("userName").orEmpty(),
+                    rating = (d.get("rating") as? Number)?.toDouble() ?: 5.0,
+                    comment = d.getString("comment").orEmpty(),
+                    createdAt = d.getString("createdAt").orEmpty()
+                )
+            }.sortedByDescending { it.createdAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun checkFcmRegistryToken(uid: String): FcmRegistryInfo {
@@ -707,6 +819,33 @@ class AdminRepository {
 
     suspend fun deleteChunkMetaKey(key: String) {
         db.collection("chunk_meta").document("versions").update(key, FieldValue.delete()).await()
+    }
+
+    suspend fun saveChunkMetaRawMap(map: Map<String, Any?>) {
+        db.collection("chunk_meta").document("versions").set(map).await()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun mergeLegacyUserDotFields(): String {
+        val ref = db.collection("chunk_meta").document("versions")
+        val snap = ref.get().await()
+        val data = snap.data ?: emptyMap()
+        val existingUsers = ((data["users"] as? Map<String, Any?>) ?: emptyMap()).toMutableMap()
+        val updates = mutableMapOf<String, Any>()
+        var mergedCount = 0
+        for ((k, v) in data) {
+            if (k.startsWith("users.")) {
+                val uid = k.removePrefix("users.")
+                if (v != null && uid.isNotBlank()) existingUsers[uid] = v
+                updates[k] = FieldValue.delete()
+                mergedCount++
+            }
+        }
+        if (mergedCount > 0) {
+            updates["users"] = existingUsers
+            ref.set(updates, SetOptions.merge()).await()
+        }
+        return if (mergedCount > 0) "Merged $mergedCount legacy users.<uid> key(s)." else "No legacy dot keys found."
     }
 
     @Suppress("UNCHECKED_CAST")

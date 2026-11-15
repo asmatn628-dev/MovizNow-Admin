@@ -1,7 +1,9 @@
 package com.moviznow.admin.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,15 +41,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -86,6 +98,13 @@ fun AnalyticsAndIncomeScreen(
         }
 
         if (selectedTab == 0) {
+            val topSessions = remember(state.topUsersBySessions) {
+                state.topUsersBySessions.filter { it.sessionsCount > 0 }
+            }
+            val topTime = remember(state.topUsersByTime) {
+                state.topUsersByTime.filter { it.timeSpent > 0L }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
@@ -94,142 +113,178 @@ fun AnalyticsAndIncomeScreen(
                 item {
                     Text("Most Clicked Content", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
-                items(state.topClickedContent) { stat ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                if (state.topClickedContent.isEmpty()) {
+                    item {
+                        Text("No click analytics recorded yet.", color = MovizColors.TextMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    itemsIndexed(state.topClickedContent, key = { idx, s -> "clk_${idx}_${s.title}" }) { idx, stat ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stat.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text("ID: ${stat.id}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "#${idx + 1}",
+                                    color = if (idx < 3) MovizColors.Emerald else MovizColors.TextMuted,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stat.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("ID: ${stat.id}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                }
+                                StatusBadge(text = "${stat.clicks} clicks", color = MovizColors.Emerald)
                             }
-                            StatusBadge(text = "${stat.clicks} clicks", color = MovizColors.Emerald)
                         }
                     }
                 }
 
                 item {
                     Text(
-                        "Most Active Users (Sessions)",
+                        "Most Active Users (Lifetime Sessions)",
                         color = MovizColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-                items(state.topUsersBySessions, key = { "sess_${it.uid}" }) { user ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                                Text(user.email, color = MovizColors.TextMuted, fontSize = 11.sp)
-                            }
-                            StatusBadge(text = "${user.sessionsCount} sessions", color = MovizColors.Sky)
-                        }
+                if (topSessions.isEmpty()) {
+                    item {
+                        Text("No user session data available.", color = MovizColors.TextMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    itemsIndexed(topSessions, key = { _, u -> "sess_${u.uid}" }) { idx, user ->
+                        AnalyticsUserRow(
+                            rank = idx + 1,
+                            user = user,
+                            badgeText = "${user.sessionsCount} sessions",
+                            badgeColor = MovizColors.Sky
+                        )
                     }
                 }
 
                 item {
                     Text(
-                        "Top Watch Time",
+                        "Most Active Users (Watch Time)",
                         color = MovizColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-                items(state.topUsersByTime, key = { "time_${it.uid}" }) { user ->
-                    val mins = (user.timeSpent / 60).coerceAtLeast(1)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                                Text(user.email, color = MovizColors.TextMuted, fontSize = 11.sp)
-                            }
-                            StatusBadge(text = "${mins}m", color = MovizColors.Purple)
-                        }
+                if (topTime.isEmpty()) {
+                    item {
+                        Text("No user time data available.", color = MovizColors.TextMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    itemsIndexed(topTime, key = { _, u -> "time_${u.uid}" }) { idx, user ->
+                        AnalyticsUserRow(
+                            rank = idx + 1,
+                            user = user,
+                            badgeText = ChunkCodec.formatTimeSpent(user.timeSpent),
+                            badgeColor = MovizColors.Purple
+                        )
                     }
                 }
             }
         } else {
+            val currentMonthPrefix = remember {
+                SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+            }
             val totalIncome = state.incomeRecords.sumOf { it.amount }.roundToInt()
+            val thisMonthIncome = remember(state.incomeRecords, currentMonthPrefix) {
+                state.incomeRecords
+                    .filter { it.date.startsWith(currentMonthPrefix) }
+                    .sumOf { it.amount }
+                    .roundToInt()
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column {
-                                Text("Total Recorded Revenue", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                                Text("Rs $totalIncome", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("Total Earnings", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                Text("Rs $totalIncome", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                             }
-                            Button(
-                                onClick = { isAddDialogOpen = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Add Entry", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("This Month", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                Text("Rs $thisMonthIncome", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                             }
                         }
                     }
                 }
 
-                items(state.incomeRecords, key = { it.id }) { rec ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
+                item {
+                    Button(
+                        onClick = { isAddDialogOpen = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Add Income Entry", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+
+                if (state.incomeRecords.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(rec.description, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("${rec.userName} • ${rec.date.take(10)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            }
-                            Text("Rs ${rec.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold)
-                            IconButton(onClick = { onDeleteIncome(rec.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red)
+                            Text("No income records found.", color = MovizColors.TextMuted, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    items(state.incomeRecords, key = { it.id }) { rec ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(rec.description, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text("${rec.userName} • ${rec.date.take(10)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Text("Rs ${rec.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold)
+                                IconButton(onClick = { onDeleteIncome(rec.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red)
+                                }
                             }
                         }
                     }
@@ -239,9 +294,12 @@ fun AnalyticsAndIncomeScreen(
     }
 
     if (isAddDialogOpen) {
+        val defaultDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
         var amount by remember { mutableStateOf("") }
         var desc by remember { mutableStateOf("") }
         var user by remember { mutableStateOf("") }
+        var dateInput by remember { mutableStateOf(defaultDate) }
+
         AlertDialog(
             onDismissRequest = { isAddDialogOpen = false },
             containerColor = MovizColors.BgSurface,
@@ -253,10 +311,18 @@ fun AnalyticsAndIncomeScreen(
                         onValueChange = { amount = it },
                         label = { Text("Amount (Rs)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, singleLine = true)
-                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("User Name (Optional)") }, singleLine = true)
+                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("User / Source Name (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = dateInput,
+                        onValueChange = { dateInput = it },
+                        label = { Text("Date (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -264,7 +330,13 @@ fun AnalyticsAndIncomeScreen(
                     onClick = {
                         val amt = amount.toDoubleOrNull() ?: return@Button
                         if (desc.isNotBlank()) {
-                            onAddIncome(amt, desc.trim(), user.trim(), ChunkCodec.getNowUtcIso())
+                            val trimmedDate = dateInput.trim()
+                            val isoDate = if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmedDate)) {
+                                "${trimmedDate}T12:00:00.000Z"
+                            } else {
+                                ChunkCodec.getNowUtcIso()
+                            }
+                            onAddIncome(amt, desc.trim(), user.trim().ifBlank { "Anonymous" }, isoDate)
                             isAddDialogOpen = false
                         }
                     },
@@ -275,5 +347,69 @@ fun AnalyticsAndIncomeScreen(
                 TextButton(onClick = { isAddDialogOpen = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun AnalyticsUserRow(
+    rank: Int,
+    user: UserProfile,
+    badgeText: String,
+    badgeColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MovizColors.BgSurface,
+        border = BorderStroke(1.dp, MovizColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "#$rank",
+                color = if (rank <= 3) badgeColor else MovizColors.TextMuted,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp
+            )
+            if (!user.photoURL.isNullOrBlank()) {
+                AsyncImage(
+                    model = user.photoURL,
+                    contentDescription = user.effectiveName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MovizColors.BgElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        user.effectiveName.firstOrNull()?.uppercase() ?: "U",
+                        color = MovizColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${user.email.ifBlank { user.phone ?: user.uid }} • ${user.role.replace("_", " ").uppercase()}",
+                    color = MovizColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            StatusBadge(text = badgeText, color = badgeColor)
+        }
     }
 }

@@ -14,6 +14,7 @@ import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.model.SyncDiffSummary
 import com.moviznow.admin.data.model.SyncStatusResult
+import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.TmdbSearchResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -760,6 +761,30 @@ object ApiClient {
         }
     }
 
+    suspend fun resolveTelegramLink(url: String): Result<TelegramDownloadResult> {
+        val encoded = URLEncoder.encode(url.trim(), "UTF-8")
+        return getJson("/api/resolve-tg?url=$encoded").map { json ->
+            TelegramDownloadResult(
+                title = json.optString("title").ifBlank { json.optString("fileName") }.ifBlank { json.optString("file_name") },
+                directUrl = json.optString("url").ifBlank { json.optString("directUrl") }.ifBlank { json.optString("downloadUrl") },
+                fileName = json.optString("fileName").ifBlank { json.optString("file_name") },
+                size = json.optString("size").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+                rawJson = json.toString(2)
+            )
+        }
+    }
+
+    suspend fun fetchMDriveSubEpisodes(url: String): Result<List<ExtractedLinkCandidate>> {
+        val encoded = URLEncoder.encode(url.trim(), "UTF-8")
+        return getJson("/api/moviesdrive?url=$encoded").map { json ->
+            val arr = json.optJSONArray("hits")
+                ?: json.optJSONArray("candidates")
+                ?: json.optJSONArray("links")
+                ?: JSONArray()
+            parseHitsArray(arr)
+        }
+    }
+
     private fun parseHitsArray(hits: JSONArray?): List<ExtractedLinkCandidate> {
         if (hits == null) return emptyList()
         val out = mutableListOf<ExtractedLinkCandidate>()
@@ -774,9 +799,11 @@ object ApiClient {
                 else -> "MB"
             }
             val numSize = rawSize.replace(Regex("[^0-9.]"), "")
-            val title = h.optString("file_name").ifBlank { h.optString("label") }.ifBlank { "File ${i + 1}" }
-            val seasonMatch = Regex("""S0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
-            val epMatch = Regex("""E0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
+            val title = h.optString("file_name").ifBlank { h.optString("label") }.ifBlank { h.optString("text") }.ifBlank { "File ${i + 1}" }
+            val seasonMatch = Regex("""(?:S|Season\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
+            val epMatch = Regex("""(?:E|Ep|Episode\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
+            val jsonSeason = if (h.has("season") && !h.isNull("season")) h.optInt("season") else null
+            val jsonEp = if (h.has("episode") && !h.isNull("episode")) h.optInt("episode") else null
             out.add(
                 ExtractedLinkCandidate(
                     title = title,
@@ -784,8 +811,8 @@ object ApiClient {
                     size = numSize,
                     unit = unit,
                     quality = h.optString("quality").takeIf { it.isNotBlank() && it != "null" },
-                    season = seasonMatch?.groupValues?.getOrNull(1)?.toIntOrNull(),
-                    episode = epMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    season = jsonSeason ?: seasonMatch?.groupValues?.getOrNull(1)?.toIntOrNull(),
+                    episode = jsonEp ?: epMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
                 )
             )
         }

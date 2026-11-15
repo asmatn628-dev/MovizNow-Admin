@@ -443,6 +443,190 @@ object ChunkCodec {
         return isHub && !hasPixeldrainDownload(r)
     }
 
+    fun isUserOnline(lastActive: String?): Boolean {
+        if (lastActive.isNullOrBlank()) return false
+        val ms = parseIsoMillis(lastActive) ?: return false
+        val diff = System.currentTimeMillis() - ms
+        return diff in 0L..(4 * 60 * 1000L)
+    }
+
+    fun parseIsoMillis(iso: String?): Long? {
+        if (iso.isNullOrBlank()) return null
+        val trimmed = iso.trim()
+        val formats = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (fmt in formats) {
+            try {
+                val sdf = SimpleDateFormat(fmt, Locale.US)
+                if (fmt.endsWith("'Z'")) sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val d = sdf.parse(trimmed)
+                if (d != null) return d.time
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    fun formatRelativeTime(iso: String?): String {
+        val ms = parseIsoMillis(iso) ?: return iso?.take(10).orEmpty().ifBlank { "Never" }
+        val diff = (System.currentTimeMillis() - ms).coerceAtLeast(0L)
+        val mins = diff / 60_000L
+        val hours = mins / 60L
+        val days = hours / 24L
+        return when {
+            mins < 1 -> "Just now"
+            mins < 60 -> "${mins}m ago"
+            hours < 24 -> "${hours}h ago"
+            days < 30 -> "${days}d ago"
+            else -> iso?.take(10).orEmpty()
+        }
+    }
+
+    fun calculateAge(dob: String?): Int? {
+        if (dob.isNullOrBlank()) return null
+        val parts = dob.trim().substringBefore("T").split("-")
+        if (parts.size != 3) return null
+        val y = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        val d = parts[2].toIntOrNull() ?: return null
+        val now = Calendar.getInstance()
+        var age = now.get(Calendar.YEAR) - y
+        val curM = now.get(Calendar.MONTH) + 1
+        val curD = now.get(Calendar.DAY_OF_MONTH)
+        if (curM < m || (curM == m && curD < d)) age--
+        return if (age in 1..120) age else null
+    }
+
+    fun formatTimeSpent(seconds: Long): String {
+        if (seconds <= 0L) return "0m"
+        val hrs = seconds / 3600L
+        val mins = (seconds % 3600L) / 60L
+        return when {
+            hrs > 0L && mins > 0L -> "${hrs}h ${mins}m"
+            hrs > 0L -> "${hrs}h"
+            mins > 0L -> "${mins}m"
+            else -> "${seconds}s"
+        }
+    }
+
+    fun buildMembershipWhatsAppMessage(user: UserProfile): String {
+        val name = user.effectiveName
+        val expiryText = when {
+            user.expiryDate == "Lifetime" -> "Lifetime Access 👑"
+            !user.expiryDate.isNullOrBlank() -> user.expiryDate.take(10)
+            else -> "Not Activated"
+        }
+        val statusLabel = user.status.replaceFirstChar { it.uppercaseChar() }
+        val roleLabel = user.role.uppercase(Locale.US)
+        return buildString {
+            appendLine("Assalam-o-Alaikum *$name*! 👋")
+            appendLine()
+            appendLine("Here is your *MovizNow* Membership update:")
+            appendLine("• Plan: *$roleLabel*")
+            appendLine("• Status: *$statusLabel*")
+            appendLine("• Valid Until: *$expiryText*")
+            if (user.status == "expired" || isUserExpired(user.expiryDate)) {
+                appendLine()
+                appendLine("Your membership has expired. Reply here if you'd like to renew and continue enjoying ad-free 4K/1080p streaming & downloads!")
+            } else {
+                appendLine()
+                appendLine("Thank you for being a valued MovizNow member! 🎬")
+            }
+        }.trim()
+    }
+
+    fun buildPasswordResetWhatsAppMessage(user: UserProfile, tempPassword: String): String {
+        val name = user.effectiveName
+        val loginId = standardizePhone(user.phone).ifBlank { user.email }
+        return buildString {
+            appendLine("Assalam-o-Alaikum *$name*! 🔐")
+            appendLine()
+            appendLine("Your *MovizNow* login password has been reset by Admin.")
+            appendLine("• Login Phone/ID: *$loginId*")
+            appendLine("• Temporary Password / PIN: *$tempPassword*")
+            appendLine()
+            appendLine("Please sign in using WhatsApp Login with this temporary password and set a new password.")
+        }.trim()
+    }
+
+    fun buildOrderWhatsAppMessage(
+        order: com.moviznow.admin.data.model.OrderRecord,
+        settings: com.moviznow.admin.data.model.AppSettings
+    ): String {
+        val name = order.userName.ifBlank { "Member" }
+        return buildString {
+            appendLine("Assalam-o-Alaikum *$name*! 👋")
+            appendLine()
+            if (order.status == "approved") {
+                appendLine("✅ Your MovizNow order *#${order.id}* (Rs. ${order.amount.toInt()}) has been *APPROVED*!")
+                appendLine("Your account access is now active. Enjoy streaming & downloading on MovizNow! 🎬")
+            } else {
+                appendLine("Regarding your MovizNow order *#${order.id}* (Rs. ${order.amount.toInt()} — Status: *${order.status.uppercase(Locale.US)}*):")
+                appendLine()
+                if (settings.bankAccounts.isNotEmpty()) {
+                    appendLine("💳 *Payment Accounts:*")
+                    settings.bankAccounts.forEach { bank ->
+                        appendLine("• ${bank.name}: `${bank.accountNumber}` (${bank.accountTitle})")
+                    }
+                } else {
+                    appendLine("💳 *Payment Account:* ${settings.accountTitle} — `${settings.accountNumber}`")
+                }
+                appendLine()
+                appendLine("Please share your payment receipt / TRX ID here so we can verify and activate your order quickly.")
+            }
+        }.trim()
+    }
+
+    fun getDuplicateKey(item: ContentItem): String {
+        val cleanTitle = item.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        return "${item.type}:$cleanTitle:${item.year}"
+    }
+
+    private fun extractLinkFingerprints(item: ContentItem): Set<String> {
+        val urls = mutableListOf<String>()
+        urls.addAll(item.movieLinks.map { it.url })
+        item.seasons.forEach { s ->
+            urls.addAll(s.zipLinks.map { it.url })
+            urls.addAll(s.mkvLinks.map { it.url })
+            s.episodes.forEach { ep -> urls.addAll(ep.links.map { it.url }) }
+        }
+        return urls.mapNotNull { normalizeUrl(it).takeIf { n -> n.isNotBlank() } }.toSet()
+    }
+
+    fun getDuplicateLinkStatus(item: ContentItem, allContent: List<ContentItem>): String? {
+        val key = getDuplicateKey(item)
+        val siblings = allContent.filter { it.id != item.id && getDuplicateKey(it) == key }
+        if (siblings.isEmpty()) return null
+        val myLinks = extractLinkFingerprints(item)
+        if (myLinks.isEmpty()) return null
+        for (sib in siblings) {
+            val sibLinks = extractLinkFingerprints(sib)
+            if (sibLinks.isEmpty()) continue
+            if (myLinks == sibLinks) return "all_same"
+            if (myLinks.any { sibLinks.contains(it) }) return "same_link"
+        }
+        return null
+    }
+
+    fun hasNoHubcloud(item: ContentItem): Boolean {
+        val allUrls = buildList {
+            addAll(item.movieLinks.map { it.url })
+            item.seasons.forEach { s ->
+                addAll(s.zipLinks.map { it.url })
+                addAll(s.mkvLinks.map { it.url })
+                s.episodes.forEach { ep -> addAll(ep.links.map { it.url }) }
+            }
+        }.filter { it.isNotBlank() }
+        if (allUrls.isEmpty()) return false
+        return allUrls.none { isHubcloudLibraryLink(it) }
+    }
+
     fun getMissingLabels(
         item: ContentItem,
         genresMap: Map<String, String> = emptyMap(),
@@ -450,27 +634,115 @@ object ChunkCodec {
         qualitiesMap: Map<String, String> = emptyMap()
     ): List<String> {
         val missing = mutableListOf<String>()
-        if (item.title.isBlank()) missing.add("Title")
-        if (item.secondTitle.isNullOrBlank()) missing.add("2nd Title")
         if (item.posterUrl.isBlank()) missing.add("Poster")
-        if (item.backdropUrl.isNullOrBlank()) missing.add("Backdrop")
-        if (item.description.isBlank()) missing.add("Description")
-        if (item.trailerUrl.isBlank() && item.trailers.isEmpty()) missing.add("Trailer")
-        if (item.genreIds.isEmpty()) missing.add("Genres")
-        if (item.languageIds.isEmpty()) missing.add("Languages")
-        if (item.qualityId.isNullOrBlank()) missing.add("Quality")
-        if (item.cast.isEmpty()) missing.add("Cast")
-        if (item.imdbLink.isNullOrBlank()) missing.add("IMDb Link")
-        if (item.imdbRating.isNullOrBlank()) missing.add("Rating")
         if (item.year <= 0) missing.add("Year")
-        if (item.releaseDate.isNullOrBlank()) missing.add("Release Date")
-        if (item.runtime.isNullOrBlank()) missing.add("Runtime")
-        if (item.country.isNullOrBlank()) missing.add("Country")
-        if (item.ottPlatform.isNullOrBlank()) missing.add("OTT")
-        if (!item.subtitles) missing.add("Subtitles")
-        if (item.type == "movie" && item.movieLinks.none { it.url.isNotBlank() }) missing.add("Links")
-        if (item.type == "series" && item.seasons.isEmpty()) missing.add("Seasons")
+        if (item.genreIds.isEmpty()) missing.add("Genre")
+        if (item.languageIds.isEmpty()) missing.add("Language")
+        if (item.qualityId.isNullOrBlank()) missing.add("Print Quality")
+
+        if (item.type == "movie") {
+            val validLinks = item.movieLinks.filter { it.url.isNotBlank() }
+            if (!item.isUpcoming && validLinks.isEmpty()) {
+                missing.add("Links")
+            } else if (validLinks.isNotEmpty()) {
+                val combined = validLinks.joinToString(" ") { "${it.name} ${it.url}".lowercase(Locale.US) }
+                if (!combined.contains("480p") && !combined.contains("480")) missing.add("480p")
+                if (!combined.contains("720p") && !combined.contains("720")) missing.add("720p")
+                if (!combined.contains("1080p") && !combined.contains("1080")) missing.add("1080p")
+            }
+        } else {
+            if (item.seasons.isEmpty()) {
+                missing.add("Seasons Data")
+            } else {
+                item.seasons.forEach { s ->
+                    if (!s.isUpcoming && (s.year == null || s.year <= 0)) missing.add("S${s.seasonNumber} Year")
+                    val hasZip = s.zipLinks.any { it.url.isNotBlank() }
+                    val hasMkv = s.mkvLinks.any { it.url.isNotBlank() }
+                    val hasEps = s.episodes.isNotEmpty()
+                    if (!s.isUpcoming && !hasZip) missing.add("S${s.seasonNumber} Zip")
+                    if (!s.isUpcoming && !hasMkv) missing.add("S${s.seasonNumber} MKV")
+                    if (!s.isUpcoming && !hasEps) {
+                        missing.add("S${s.seasonNumber} Episodes")
+                    } else if (hasEps) {
+                        val seasonHas1080 = s.episodes.any { ep ->
+                            ep.links.any { "${it.name} ${it.url}".contains("1080", true) }
+                        }
+                        s.episodes.forEach { ep ->
+                            if (!ep.isUpcoming && ep.links.none { it.url.isNotBlank() }) {
+                                missing.add("S${s.seasonNumber}E${ep.episodeNumber}")
+                            } else if (!ep.isUpcoming) {
+                                val text = ep.links.joinToString(" ") { "${it.name} ${it.url}".lowercase(Locale.US) }
+                                if (!text.contains("720")) missing.add("S${s.seasonNumber}E${ep.episodeNumber} 720p")
+                                if (seasonHas1080 && !text.contains("1080")) missing.add("S${s.seasonNumber}E${ep.episodeNumber} 1080p")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return missing
+    }
+
+    fun getMetadataMissingLabels(item: ContentItem): List<String> {
+        val list = mutableListOf<String>()
+        if (item.title.isBlank()) list.add("Title")
+        if (item.secondTitle.isNullOrBlank()) list.add("2nd Title")
+        if (item.backdropUrl.isNullOrBlank()) list.add("Backdrop")
+        if (item.description.isBlank()) list.add("Description")
+        if (item.trailerUrl.isBlank() && item.trailers.isEmpty()) list.add("Trailer")
+        if (item.cast.isEmpty()) list.add("Cast")
+        if (item.imdbLink.isNullOrBlank()) list.add("IMDb Link")
+        if (item.imdbRating.isNullOrBlank()) list.add("Rating")
+        if (item.releaseDate.isNullOrBlank()) list.add("Release Date")
+        if (item.runtime.isNullOrBlank()) list.add("Runtime")
+        if (item.country.isNullOrBlank()) list.add("Country")
+        if (item.ottPlatform.isNullOrBlank()) list.add("OTT")
+        if (!item.subtitles) list.add("Subtitles")
+        return list
+    }
+
+    fun matchesMissingFilter(
+        item: ContentItem,
+        filter: String,
+        thisOneOnly: Boolean = false
+    ): Boolean {
+        if (filter == "none") return true
+        val labels = getMissingLabels(item)
+        if (filter == "complete") return labels.isEmpty()
+        if (filter == "disabled") return item.status != "published"
+        if (filter == "missing") return labels.isNotEmpty()
+        val targetMatch = when (filter) {
+            "480p" -> labels.any { it.contains("480p", true) }
+            "720p" -> labels.any { it.contains("720p", true) }
+            "1080p" -> labels.any { it.contains("1080p", true) }
+            "genre" -> labels.any { it.equals("Genre", true) }
+            "language" -> labels.any { it.equals("Language", true) }
+            "quality" -> labels.any { it.equals("Print Quality", true) }
+            "poster" -> labels.any { it.equals("Poster", true) }
+            "year" -> labels.any { it == "Year" || it.endsWith(" Year") }
+            else -> false
+        }
+        return if (thisOneOnly) {
+            targetMatch && labels.size == 1
+        } else {
+            targetMatch
+        }
+    }
+
+    private fun linkPriorityScore(link: LinkDef): Int {
+        val lower = "${link.name} ${link.url}".lowercase(Locale.US)
+        return when {
+            lower.contains("pixeldrain") || lower.contains("pixel.drain") || lower.contains("pixeldra.in") -> 0
+            lower.contains("fsl") -> 1
+            lower.contains("fast") || lower.contains("instant") -> 2
+            else -> 3
+        }
+    }
+
+    private fun normalizeShareUrl(url: String): String {
+        return url.trim()
+            .replace("/api/file/", "/u/")
+            .replace("/api/list/", "/l/")
     }
 
     fun formatShareMessage(
@@ -480,32 +752,112 @@ object ChunkCodec {
         languageNames: List<String> = emptyList(),
         genreNames: List<String> = emptyList(),
         seasonNumber: Int? = null,
-        whatsappMode: Boolean = false
+        whatsappMode: Boolean = false,
+        selectedSeasonNumbers: Set<Int> = emptySet(),
+        shortenedUrlMap: Map<String, String> = emptyMap()
     ): String {
         val sb = StringBuilder()
         val b = if (whatsappMode) "*" else ""
-        val heading = if (seasonNumber != null) "${item.title} (Season $seasonNumber)" else item.title
+        val effectiveSeasons = if (selectedSeasonNumbers.isNotEmpty()) {
+            selectedSeasonNumbers
+        } else if (seasonNumber != null) {
+            setOf(seasonNumber)
+        } else {
+            item.seasons.map { it.seasonNumber }.toSet()
+        }
+        val heading = if (effectiveSeasons.size == 1 && item.type == "series") {
+            "${item.title} (Season ${effectiveSeasons.first()})"
+        } else {
+            item.title
+        }
+
         sb.appendLine("${b}🎬 $heading (${item.year})$b")
         if (!item.secondTitle.isNullOrBlank()) {
             sb.appendLine("(${item.secondTitle})")
         }
         sb.appendLine()
-        if (!qualityName.isNullOrBlank()) sb.appendLine("💿 ${b}Quality:${b} $qualityName")
-        if (languageNames.isNotEmpty()) sb.appendLine("🎧 ${b}Audio:${b} ${languageNames.joinToString(", ")}")
+        if (!qualityName.isNullOrBlank()) sb.appendLine("📺 ${b}Quality:${b} $qualityName")
+        if (languageNames.isNotEmpty()) sb.appendLine("🗣️ ${b}Languages:${b} ${languageNames.joinToString(", ")}")
         if (genreNames.isNotEmpty()) sb.appendLine("🎭 ${b}Genres:${b} ${genreNames.joinToString(", ")}")
         if (!item.imdbRating.isNullOrBlank()) sb.appendLine("⭐ ${b}IMDb:${b} ${item.imdbRating}/10")
+        if (!item.imdbLink.isNullOrBlank()) sb.appendLine("🔗 ${b}IMDb:${b} ${item.imdbLink}")
         if (!item.runtime.isNullOrBlank()) sb.appendLine("⏱ ${b}Runtime:${b} ${item.runtime}")
+        if (!item.releaseDate.isNullOrBlank()) sb.appendLine("📅 ${b}Release:${b} ${item.releaseDate}")
+        if (item.cast.isNotEmpty()) sb.appendLine("👥 ${b}Cast:${b} ${item.cast.take(6).joinToString(", ")}")
+        if (item.trailerUrl.isNotBlank()) sb.appendLine("🎞 ${b}Trailer:${b} ${item.trailerUrl}")
+        if (!item.sampleUrl.isNullOrBlank()) sb.appendLine("🎥 ${b}Sample:${b} ${item.sampleUrl}")
         if (item.description.isNotBlank()) {
             sb.appendLine()
-            sb.appendLine("📖 ${item.description.take(280)}${if (item.description.length > 280) "..." else ""}")
+            sb.appendLine("📝 ${b}Description:${b} ${item.description.take(320)}${if (item.description.length > 320) "..." else ""}")
         }
-        if (shortenedLinks.isNotEmpty()) {
+
+        val resolveUrl: (String) -> String = { raw ->
+            normalizeShareUrl(shortenedUrlMap[raw] ?: raw)
+        }
+
+        if (item.type == "series" && item.seasons.isNotEmpty()) {
+            val seasonsToInclude = item.seasons.filter { effectiveSeasons.contains(it.seasonNumber) }
+                .sortedBy { it.seasonNumber }
+
+            seasonsToInclude.forEach { season ->
+                sb.appendLine()
+                sb.appendLine("📺 ${b}Season ${season.seasonNumber}${if (season.year != null) " (${season.year})" else ""}$b")
+                val sortedZips = season.zipLinks.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
+                if (sortedZips.isNotEmpty()) {
+                    sb.appendLine("${b}📦 Full Season ZIP:${b}")
+                    sortedZips.forEach { l ->
+                        val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
+                        sb.appendLine("▶ ${l.name.ifBlank { "ZIP Pack" }}$sizePart: ${resolveUrl(l.url)}")
+                    }
+                }
+                val sortedMkvs = season.mkvLinks.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
+                if (sortedMkvs.isNotEmpty()) {
+                    sb.appendLine("${b}🎞 Full Season MKV:${b}")
+                    sortedMkvs.forEach { l ->
+                        val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
+                        sb.appendLine("▶ ${l.name.ifBlank { "Full Season MKV" }}$sizePart: ${resolveUrl(l.url)}")
+                    }
+                }
+                val liveEps = season.episodes.filter { !it.isUpcoming && it.links.any { l -> l.url.isNotBlank() } }
+                if (liveEps.isNotEmpty()) {
+                    sb.appendLine("${b}🎬 Episodes:${b}")
+                    liveEps.sortedBy { it.episodeNumber }.forEach { ep ->
+                        val epTitle = ep.title.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                        val sortedEpLinks = ep.links.filter { it.url.isNotBlank() }.sortedBy { linkPriorityScore(it) }
+                        if (sortedEpLinks.size == 1) {
+                            val l = sortedEpLinks.first()
+                            val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
+                            sb.appendLine("E${ep.episodeNumber}$epTitle (${l.name.ifBlank { "Link" }}$sizePart): ${resolveUrl(l.url)}")
+                        } else {
+                            sb.appendLine("E${ep.episodeNumber}$epTitle:")
+                            sortedEpLinks.forEach { l ->
+                                val sizePart = if (l.size.isNotBlank()) " [${l.size} ${l.unit}]" else ""
+                                sb.appendLine("  ▶ ${l.name.ifBlank { "Link" }}$sizePart: ${resolveUrl(l.url)}")
+                            }
+                        }
+                    }
+                }
+                val upcomingEps = season.episodes.filter { it.isUpcoming || it.links.none { l -> l.url.isNotBlank() } }
+                if (upcomingEps.isNotEmpty() || season.isUpcoming) {
+                    sb.appendLine("${b}⏳ Upcoming Schedule:${b}")
+                    if (upcomingEps.isNotEmpty()) {
+                        upcomingEps.sortedBy { it.episodeNumber }.forEach { ep ->
+                            val dateStr = ep.airDate.ifBlank { "TBA" }
+                            sb.appendLine("  • S${season.seasonNumber}E${ep.episodeNumber}${if (ep.title.isNotBlank()) " (${ep.title})" else ""} — $dateStr")
+                        }
+                    } else {
+                        sb.appendLine("  • Season ${season.seasonNumber} — ${season.airDate.ifBlank { "Coming Soon" }}")
+                    }
+                }
+            }
+        } else if (shortenedLinks.isNotEmpty()) {
             sb.appendLine()
-            sb.appendLine("${b}📥 Download / Watch Links:${b}")
+            sb.appendLine("${b}📥 Download Links:${b}")
             shortenedLinks.forEach { (label, url) ->
-                sb.appendLine("▶ $label: $url")
+                sb.appendLine("▶ $label: ${resolveUrl(url)}")
             }
         }
+
         sb.appendLine()
         sb.appendLine("📱 Download MovizNow App: https://moviznow.com")
         return sb.toString().trim()
@@ -517,49 +869,131 @@ object ChunkCodec {
         val full = rawText.trim()
 
         val yearMatch = Regex("""\b(19\d\d|20[0-2]\d)\b""").find(full)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val ratingMatch = Regex("""(?:IMDb|Rating)\s*[:\-]?\s*(\d(?:\.\d)?)""", RegexOption.IGNORE_CASE).find(full)?.groupValues?.getOrNull(1)
-        val runtimeMatch = Regex("""(\d+\s*(?:h|hr|hrs)?\s*\d*\s*(?:m|min|mins))""", RegexOption.IGNORE_CASE).find(full)?.groupValues?.getOrNull(1)?.trim()
+        val ratingMatch = Regex("""(?:IMDb(?:\s*Rating)?|⭐\s*IMDb|Rating)\s*[:\-]?\s*(\d(?:\.\d)?)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)
+        val runtimeMatch = Regex("""(?:Runtime\s*[:\-]?\s*)?(\d+\s*(?:h|hr|hrs)\s*\d*\s*(?:m|min|mins)|\d+\s*(?:m|min|mins))""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)?.trim()
         val imdbUrlMatch = Regex("""https?://(?:www\.)?imdb\.com/title/(tt\d+)[^\s]*""", RegexOption.IGNORE_CASE).find(full)?.value
         val trailerMatch = Regex("""https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[^\s]+""", RegexOption.IGNORE_CASE).find(full)?.value
-        val posterMatch = Regex("""https?://[^\s]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s]*)?""", RegexOption.IGNORE_CASE).find(full)?.value
+        val sampleMatch = Regex("""(?:Sample\s*[:\-]?\s*)(https?://[^\s]+)""", RegexOption.IGNORE_CASE).find(full)?.groupValues?.getOrNull(1)
+        val posterMatch = Regex("""(?:Poster\s*[:\-]?\s*)?(https?://[^\s]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s]*)?)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)
+        val releaseMatch = Regex("""(?:📅\s*)?Release(?:\s*Date)?\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)?.trim()
+        val castMatch = Regex("""(?:👥\s*)?Cast\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)?.trim()
+        val descExplicit = Regex("""(?:📝\s*)?Description\s*[:\-]\s*([^\n]+)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)?.trim()
 
-        val firstLine = lines.first()
+        val firstLine = lines.first().replace(Regex("""^[🎬📺*\s]+|[*\s]+$"""), "")
         val (parsedTitle, parsedYear) = extractTitleAndYear(firstLine)
-        val descLines = lines.drop(1).filterNot {
-            it.startsWith("http", ignoreCase = true) ||
-                it.startsWith("IMDb", ignoreCase = true) ||
-                it.startsWith("Quality", ignoreCase = true) ||
-                it.startsWith("Language", ignoreCase = true)
+        val descLines = lines.drop(1).filterNot { l ->
+            val low = l.lowercase(Locale.US)
+            low.startsWith("http") || low.startsWith("imdb") || low.startsWith("quality") ||
+                low.startsWith("📺") || low.startsWith("🗣️") || low.startsWith("🎭") ||
+                low.startsWith("language") || low.startsWith("genre") || low.startsWith("cast") ||
+                low.startsWith("trailer") || low.startsWith("poster") || low.startsWith("sample") ||
+                low.startsWith("▶") || Regex("""^s\d+|season\s*\d+|e\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(low)
         }
-        val detectedType = if (Regex("""\b(season\s*\d+|s\d+\s*e\d+|episodes?|web\s*series)\b""", RegexOption.IGNORE_CASE).containsMatchIn(full)) {
+        val detectedType = if (Regex("""\b(season\s*\d+|s\d+\s*e\d+|episodes?|web\s*series|full season zip|full season mkv)\b""", RegexOption.IGNORE_CASE).containsMatchIn(full)) {
             "series"
         } else current.type
 
         val urlRegex = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
-        val extractedLinks = mutableListOf<LinkDef>()
+        val seasonsMap = linkedMapOf<Int, Season>()
+        current.seasons.forEach { seasonsMap[it.seasonNumber] = it }
+
+        var activeSeasonNum: Int? = null
+        var activeSection = "movie" // movie | zip | mkv | episodes
+        var activeEpNum: Int? = null
+        val movieLinks = mutableListOf<LinkDef>()
+
         lines.forEachIndexed { idx, line ->
-            urlRegex.findAll(line).forEach { m ->
-                val url = m.value.trimEnd('.', ',', ';', ')')
-                if (url == imdbUrlMatch || url == trailerMatch || url == posterMatch) return@forEach
+            val cleanLine = line.replace("*", "").trim()
+            val seasonHeaderMatch = Regex("""(?:📺\s*)?Season\s*(\d+)""", RegexOption.IGNORE_CASE).find(cleanLine)
+            if (seasonHeaderMatch != null && !cleanLine.contains("zip", true) && !cleanLine.contains("mkv", true)) {
+                val sn = seasonHeaderMatch.groupValues[1].toIntOrNull() ?: 1
+                activeSeasonNum = sn
+                activeEpNum = null
+                if (!seasonsMap.containsKey(sn)) {
+                    seasonsMap[sn] = Season(id = "s$sn", seasonNumber = sn, title = "Season $sn")
+                }
+                return@forEachIndexed
+            }
+            if (cleanLine.contains("Full Season ZIP", true)) {
+                activeSection = "zip"
+                activeEpNum = null
+                return@forEachIndexed
+            }
+            if (cleanLine.contains("Full Season MKV", true)) {
+                activeSection = "mkv"
+                activeEpNum = null
+                return@forEachIndexed
+            }
+            if (cleanLine.contains("Episodes", true) && !cleanLine.contains("http", true)) {
+                activeSection = "episodes"
+                return@forEachIndexed
+            }
+            val epHeaderMatch = Regex("""^(?:E|Episode\s*)(\d+)\b""", RegexOption.IGNORE_CASE).find(cleanLine)
+            if (epHeaderMatch != null && activeSeasonNum != null) {
+                activeSection = "episodes"
+                activeEpNum = epHeaderMatch.groupValues[1].toIntOrNull()
+            }
+
+            val urls = urlRegex.findAll(line).toList()
+            urls.forEach { m ->
+                val rawUrl = m.value.trimEnd('.', ',', ';', ')')
+                    .replace("/api/file/", "/u/")
+                    .replace("/api/list/", "/l/")
+                if (rawUrl == imdbUrlMatch || rawUrl == trailerMatch || rawUrl == posterMatch || rawUrl == sampleMatch) {
+                    return@forEach
+                }
+                val finalUrl = normalizeHubcloudDomain(rawUrl)
                 val sizeMatch = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(line)
                 val quality = when {
                     line.contains("2160p", true) || line.contains("4K", true) -> "2160p 4K"
                     line.contains("1080p", true) -> "1080p"
                     line.contains("720p", true) -> "720p"
                     line.contains("480p", true) -> "480p"
-                    else -> "Download Link ${extractedLinks.size + 1}"
+                    else -> "Link ${idx + 1}"
                 }
-                extractedLinks.add(
-                    LinkDef(
-                        id = "af_${System.currentTimeMillis()}_$idx",
-                        name = quality,
-                        url = normalizeHubcloudDomain(url),
-                        size = sizeMatch?.groupValues?.getOrNull(1).orEmpty(),
-                        unit = sizeMatch?.groupValues?.getOrNull(2)?.uppercase(Locale.US) ?: "MB"
-                    )
+                val newLink = LinkDef(
+                    id = "af_${System.currentTimeMillis()}_${idx}_${movieLinks.size}",
+                    name = quality,
+                    url = finalUrl,
+                    size = sizeMatch?.groupValues?.getOrNull(1).orEmpty(),
+                    unit = sizeMatch?.groupValues?.getOrNull(2)?.uppercase(Locale.US) ?: "MB"
                 )
+                if (detectedType == "series" && activeSeasonNum != null) {
+                    val s = seasonsMap[activeSeasonNum!!] ?: Season(id = "s$activeSeasonNum", seasonNumber = activeSeasonNum!!, title = "Season $activeSeasonNum")
+                    val updatedS = when (activeSection) {
+                        "zip" -> s.copy(zipLinks = s.zipLinks + newLink.copy(isFullSeasonZip = true))
+                        "mkv" -> s.copy(mkvLinks = s.mkvLinks + newLink.copy(isFullSeasonMkv = true), isFullSeasonMkv = true)
+                        else -> {
+                            val epNum = activeEpNum ?: epHeaderMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            if (epNum != null) {
+                                val eps = s.episodes.toMutableList()
+                                val existingIdx = eps.indexOfFirst { it.episodeNumber == epNum }
+                                if (existingIdx >= 0) {
+                                    val existingEp = eps[existingIdx]
+                                    eps[existingIdx] = existingEp.copy(links = existingEp.links + newLink)
+                                } else {
+                                    eps.add(Episode(id = "e$epNum", episodeNumber = epNum, title = "Episode $epNum", links = listOf(newLink)))
+                                }
+                                s.copy(episodes = eps.sortedBy { it.episodeNumber })
+                            } else {
+                                s.copy(zipLinks = s.zipLinks + newLink)
+                            }
+                        }
+                    }
+                    seasonsMap[activeSeasonNum!!] = updatedS
+                } else {
+                    movieLinks.add(newLink)
+                }
             }
         }
+
+        val parsedCast = castMatch?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
 
         return current.copy(
             type = detectedType,
@@ -567,11 +1001,19 @@ object ChunkCodec {
             year = yearMatch ?: parsedYear ?: current.year,
             imdbRating = ratingMatch ?: current.imdbRating,
             runtime = runtimeMatch ?: current.runtime,
+            releaseDate = releaseMatch ?: current.releaseDate,
+            cast = if (current.cast.isEmpty() && parsedCast.isNotEmpty()) parsedCast else current.cast,
             imdbLink = imdbUrlMatch ?: current.imdbLink,
             trailerUrl = trailerMatch ?: current.trailerUrl,
+            sampleUrl = sampleMatch ?: current.sampleUrl,
             posterUrl = posterMatch ?: current.posterUrl,
-            description = if (current.description.isBlank() && descLines.isNotEmpty()) descLines.joinToString(" ") else current.description,
-            movieLinks = if (detectedType == "movie" && extractedLinks.isNotEmpty()) (current.movieLinks + extractedLinks) else current.movieLinks
+            description = when {
+                !descExplicit.isNullOrBlank() && current.description.isBlank() -> descExplicit
+                current.description.isBlank() && descLines.isNotEmpty() -> descLines.joinToString(" ")
+                else -> current.description
+            },
+            movieLinks = if (detectedType == "movie" && movieLinks.isNotEmpty()) (current.movieLinks + movieLinks) else current.movieLinks,
+            seasons = if (detectedType == "series" && seasonsMap.isNotEmpty()) seasonsMap.values.sortedBy { it.seasonNumber } else current.seasons
         )
     }
 

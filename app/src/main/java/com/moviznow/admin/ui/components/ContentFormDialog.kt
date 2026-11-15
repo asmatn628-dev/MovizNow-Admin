@@ -1,5 +1,9 @@
 package com.moviznow.admin.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,21 +14,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -38,7 +43,6 @@ import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -61,7 +65,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +76,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.ContentItem
+import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.LinkDef
@@ -99,13 +106,14 @@ fun ContentFormDialog(
     onStopLinkChecker: () -> Unit,
     onLoadCatalogPosts: (String, String, Int) -> Unit,
     onOpenBatchReview: () -> Unit,
-    onSaveDomainSettings: (com.moviznow.admin.data.model.DomainSettings) -> Unit,
+    onSaveDomainSettings: (DomainSettings) -> Unit,
     onSaveGenre: (String?, String) -> Unit,
     onDeleteGenre: (String) -> Unit,
     onSaveLanguage: (String?, String) -> Unit,
     onDeleteLanguage: (String) -> Unit,
     onSaveQuality: (String?, String, String?) -> Unit,
     onDeleteQuality: (String) -> Unit,
+    onFetchMDriveSubEpisodes: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ContentItem, Boolean) -> Unit
 ) {
@@ -120,6 +128,8 @@ fun ContentFormDialog(
     var description by remember { mutableStateOf(initial.description) }
     var trailerUrl by remember { mutableStateOf(initial.trailerUrl) }
     var trailerTitle by remember { mutableStateOf(initial.trailerTitle.orEmpty()) }
+    var trailerYoutubeTitle by remember { mutableStateOf(initial.trailerYoutubeTitle.orEmpty()) }
+    var trailerSeasonNumber by remember { mutableStateOf(initial.trailerSeasonNumber?.toString().orEmpty()) }
     var trailers by remember { mutableStateOf(initial.trailers) }
     var sampleUrl by remember { mutableStateOf(initial.sampleUrl.orEmpty()) }
     var imdbLink by remember { mutableStateOf(initial.imdbLink.orEmpty()) }
@@ -142,6 +152,7 @@ fun ContentFormDialog(
     var newLinkName by remember { mutableStateOf("") }
     var newLinkUrl by remember { mutableStateOf("") }
     var newLinkSize by remember { mutableStateOf("") }
+    var newLinkUnit by remember { mutableStateOf("MB") }
 
     var seasons by remember { mutableStateOf(initial.seasons) }
     var newSeasonNum by remember { mutableStateOf((initial.seasons.size + 1).toString()) }
@@ -150,14 +161,23 @@ fun ContentFormDialog(
     var showAutoFill by remember { mutableStateOf(false) }
     var autoFillRawText by remember { mutableStateOf("") }
     var showDescCastSection by remember { mutableStateOf(description.isNotBlank() || castText.isNotBlank()) }
-    var showMultiTrailers by remember { mutableStateOf(trailers.isNotEmpty()) }
+    var showMultiTrailers by remember { mutableStateOf(trailers.isNotEmpty() || trailerYoutubeTitle.isNotBlank() || trailerSeasonNumber.isNotBlank()) }
     var newExtraTrailerTitle by remember { mutableStateOf("") }
     var newExtraTrailerUrl by remember { mutableStateOf("") }
+    var newExtraTrailerSeason by remember { mutableStateOf("") }
 
     var extractSourceUrl by remember { mutableStateOf("") }
     var showMasterFetchModal by remember { mutableStateOf(false) }
     var showTaxonomyModal by remember { mutableStateOf(false) }
     var showLinkCheckerModal by remember { mutableStateOf(false) }
+
+    val similarSuggestions = remember(title, state.contentList, initial.id) {
+        val q = title.trim().lowercase()
+        if (q.length < 3) emptyList()
+        else state.contentList.filter {
+            it.id != initial.id && (it.title.lowercase().contains(q) || (it.secondTitle?.lowercase()?.contains(q) == true))
+        }.take(4)
+    }
 
     val buildDraftContent: () -> ContentItem = {
         ContentItem(
@@ -170,6 +190,8 @@ fun ContentFormDialog(
             backdropUrl = backdropUrl.trim().ifBlank { null },
             trailerUrl = trailerUrl.trim(),
             trailerTitle = trailerTitle.trim().ifBlank { null },
+            trailerYoutubeTitle = trailerYoutubeTitle.trim().ifBlank { null },
+            trailerSeasonNumber = trailerSeasonNumber.toIntOrNull(),
             trailers = trailers,
             sampleUrl = sampleUrl.trim().ifBlank { null },
             imdbLink = imdbLink.trim().ifBlank { null },
@@ -252,11 +274,11 @@ fun ContentFormDialog(
                 if (showAutoFill) {
                     Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Auto-Fill from Raw Description / Post Text", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Auto-Fill from Raw Description / Post Text (Movie & Multi-Season)", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             OutlinedTextField(
                                 value = autoFillRawText,
                                 onValueChange = { autoFillRawText = it },
-                                label = { Text("Paste Telegram/Website text with links, year, rating...") },
+                                label = { Text("Paste Telegram/Website text with seasons, episodes, links, cast...") },
                                 minLines = 3,
                                 maxLines = 5,
                                 modifier = Modifier.fillMaxWidth()
@@ -271,16 +293,20 @@ fun ContentFormDialog(
                                         year = parsed.year.toString()
                                         parsed.imdbRating?.let { imdbRating = it }
                                         parsed.runtime?.let { runtime = it }
+                                        parsed.releaseDate?.let { releaseDate = it }
+                                        parsed.sampleUrl?.let { sampleUrl = it }
                                         parsed.imdbLink?.let { imdbLink = it }
+                                        if (parsed.cast.isNotEmpty()) castText = parsed.cast.joinToString(", ")
                                         if (parsed.trailerUrl.isNotBlank()) trailerUrl = parsed.trailerUrl
                                         if (parsed.posterUrl.isNotBlank()) posterUrl = parsed.posterUrl
                                         if (parsed.description.isNotBlank()) description = parsed.description
                                         movieLinks = parsed.movieLinks
+                                        if (parsed.seasons.isNotEmpty()) seasons = parsed.seasons
                                         showAutoFill = false
                                         autoFillRawText = ""
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black)
-                                ) { Text("Parse & Fill", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                ) { Text("Parse & Fill All", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                             }
                         }
                     }
@@ -310,10 +336,34 @@ fun ContentFormDialog(
                     OutlinedTextField(value = secondTitle, onValueChange = { secondTitle = it }, label = { Text("2nd Title") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
 
+                // Similar Title Suggestions (Duplicate Guard)
+                if (similarSuggestions.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MovizColors.Amber.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Similar Catalog Titles Detected:", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            similarSuggestions.forEach { sim ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${sim.title} (${sim.year} • ${sim.type})", color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    StatusBadge(text = sim.status.uppercase(), color = MovizColors.Sky)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                    OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.8f))
                     OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("Release Date") }, singleLine = true, modifier = Modifier.weight(1.2f))
-                    OutlinedTextField(value = orderText, onValueChange = { orderText = it }, label = { Text("Order") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                    OutlinedTextField(value = orderText, onValueChange = { orderText = it }, label = { Text("Order") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -368,7 +418,7 @@ fun ContentFormDialog(
                     OutlinedButton(onClick = {
                         onSearchYoutube(title) { url, vTitle ->
                             trailerUrl = url
-                            if (!vTitle.isNullOrBlank()) trailerTitle = vTitle
+                            if (!vTitle.isNullOrBlank()) trailerYoutubeTitle = vTitle
                         }
                     }) {
                         Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -382,10 +432,16 @@ fun ContentFormDialog(
                 if (showMultiTrailers) {
                     Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Additional Trailers (${trailers.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Trailer Details & Extra Trailers (${trailers.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = trailerTitle, onValueChange = { trailerTitle = it }, label = { Text("Primary Label") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = trailerSeasonNumber, onValueChange = { trailerSeasonNumber = it.filter { ch -> ch.isDigit() } }, label = { Text("Season #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(88.dp))
+                            }
+                            OutlinedTextField(value = trailerYoutubeTitle, onValueChange = { trailerYoutubeTitle = it }, label = { Text("YouTube Video Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
                             trailers.forEachIndexed { idx, tr ->
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${tr.title.ifBlank { "Trailer ${idx + 1}" }}: ${tr.url}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${tr.title.ifBlank { "Trailer ${idx + 1}" }}${tr.seasonNumber?.let { " [S$it]" }.orEmpty()}: ${tr.url}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     IconButton(onClick = { trailers = trailers.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(26.dp)) {
                                         Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
                                     }
@@ -393,16 +449,19 @@ fun ContentFormDialog(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(value = newExtraTrailerTitle, onValueChange = { newExtraTrailerTitle = it }, label = { Text("Label") }, singleLine = true, modifier = Modifier.weight(0.9f))
-                                OutlinedTextField(value = newExtraTrailerUrl, onValueChange = { newExtraTrailerUrl = it }, label = { Text("YouTube URL") }, singleLine = true, modifier = Modifier.weight(1.3f))
+                                OutlinedTextField(value = newExtraTrailerSeason, onValueChange = { newExtraTrailerSeason = it.filter { ch -> ch.isDigit() } }, label = { Text("S#") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(56.dp))
+                                OutlinedTextField(value = newExtraTrailerUrl, onValueChange = { newExtraTrailerUrl = it }, label = { Text("YouTube URL") }, singleLine = true, modifier = Modifier.weight(1.2f))
                                 Button(onClick = {
                                     if (newExtraTrailerUrl.isNotBlank()) {
                                         trailers = trailers + TrailerItem(
                                             id = "tr_${System.currentTimeMillis()}",
                                             title = newExtraTrailerTitle.ifBlank { "Trailer ${trailers.size + 1}" },
-                                            url = newExtraTrailerUrl.trim()
+                                            url = newExtraTrailerUrl.trim(),
+                                            seasonNumber = newExtraTrailerSeason.toIntOrNull()
                                         )
                                         newExtraTrailerTitle = ""
                                         newExtraTrailerUrl = ""
+                                        newExtraTrailerSeason = ""
                                     }
                                 }) { Text("Add", fontSize = 11.sp) }
                             }
@@ -542,43 +601,24 @@ fun ContentFormDialog(
                 // Links / Seasons Editor
                 if (type == "movie") {
                     Text("Movie Links (${movieLinks.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    movieLinks.forEachIndexed { idx, l ->
-                        Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${l.name.ifBlank { "Link" }} • ${l.size}${l.unit}", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    Text(l.url, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                IconButton(onClick = {
-                                    onDetectLinkMeta(l.url) { res ->
-                                        val q = ChunkCodec.getItemQualityCategory(res)
-                                        val sz = res.fileSizeText.orEmpty()
-                                        val num = sz.replace(Regex("[^0-9.]"), "")
-                                        val un = if (sz.contains("GB", true)) "GB" else "MB"
-                                        movieLinks = movieLinks.mapIndexed { i, item ->
-                                            if (i == idx) item.copy(
-                                                name = item.name.ifBlank { q },
-                                                size = num.ifBlank { item.size },
-                                                unit = if (num.isNotBlank()) un else item.unit
-                                            ) else item
-                                        }
-                                    }
-                                }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = {
-                                    onShortenUrl(l.url) { shortUrl ->
-                                        movieLinks = movieLinks.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item }
-                                    }
-                                }) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { movieLinks = movieLinks.filterIndexed { i, _ -> i != idx } }) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                    EditableLinkListSection(
+                        links = movieLinks,
+                        hubcloudDomain = state.domainSettings.hubcloud,
+                        onLinksChange = { movieLinks = it },
+                        onDetectLinkMeta = onDetectLinkMeta,
+                        onShortenUrl = onShortenUrl
+                    )
+
+                    Text("Resolution Presets:", color = MovizColors.TextMuted, fontSize = 10.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        listOf("480p", "720p", "1080p", "2160p 4K").forEach { res ->
+                            FilterChip(selected = newLinkName == res, onClick = { newLinkName = res }, label = { Text(res, fontSize = 10.sp) })
                         }
                     }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = newLinkName, onValueChange = { newLinkName = it }, label = { Text("Label (1080p)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = newLinkSize, onValueChange = { newLinkSize = it }, label = { Text("Size (1.4 GB)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = newLinkSize, onValueChange = { newLinkSize = it }, label = { Text("Size") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                        FilterChip(selected = newLinkUnit == "GB", onClick = { newLinkUnit = if (newLinkUnit == "GB") "MB" else "GB" }, label = { Text(newLinkUnit, fontSize = 10.sp) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = newLinkUrl, onValueChange = { newLinkUrl = it }, label = { Text("Download URL") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -586,7 +626,11 @@ fun ContentFormDialog(
                             if (newLinkUrl.isNotBlank()) {
                                 onDetectLinkMeta(newLinkUrl) { res ->
                                     if (newLinkName.isBlank()) newLinkName = ChunkCodec.getItemQualityCategory(res)
-                                    if (newLinkSize.isBlank() && !res.fileSizeText.isNullOrBlank()) newLinkSize = res.fileSizeText
+                                    if (!res.fileSizeText.isNullOrBlank()) {
+                                        val sz = res.fileSizeText
+                                        newLinkSize = sz.replace(Regex("[^0-9.]"), "")
+                                        newLinkUnit = if (sz.contains("GB", true)) "GB" else "MB"
+                                    }
                                 }
                             }
                         }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect", tint = MovizColors.Amber) }
@@ -596,12 +640,13 @@ fun ContentFormDialog(
                         OutlinedButton(onClick = {
                             if (newLinkUrl.isNotBlank()) {
                                 val cleanedSize = newLinkSize.replace("GB", "", true).replace("MB", "", true).trim()
+                                val inferredUnit = if (newLinkSize.contains("GB", true)) "GB" else newLinkUnit
                                 movieLinks = movieLinks + LinkDef(
                                     id = "lnk_${System.currentTimeMillis()}",
                                     name = newLinkName.ifBlank { "Download" },
                                     url = ChunkCodec.normalizeHubcloudDomain(newLinkUrl.trim(), state.domainSettings.hubcloud),
                                     size = cleanedSize,
-                                    unit = if (newLinkSize.contains("GB", true)) "GB" else "MB"
+                                    unit = inferredUnit
                                 )
                                 newLinkName = ""
                                 newLinkUrl = ""
@@ -621,7 +666,7 @@ fun ContentFormDialog(
                             Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(s.title.ifBlank { "Season ${s.seasonNumber}" }, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text("${s.title.ifBlank { "Season ${s.seasonNumber}" }}${s.year?.let { y -> " ($y)" }.orEmpty()}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                         if (s.isUpcoming) StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
                                     }
                                     Text("${s.episodes.size} ep(s) • ${s.zipLinks.size} ZIP • ${s.mkvLinks.size} MKV", color = MovizColors.TextSecondary, fontSize = 11.sp)
@@ -632,11 +677,11 @@ fun ContentFormDialog(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = newSeasonNum, onValueChange = { newSeasonNum = it }, label = { Text("Season #") }, singleLine = true, modifier = Modifier.width(110.dp))
+                        OutlinedTextField(value = newSeasonNum, onValueChange = { newSeasonNum = it }, label = { Text("Season #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(110.dp))
                         OutlinedButton(onClick = {
                             val num = newSeasonNum.toIntOrNull() ?: (seasons.size + 1)
                             if (seasons.none { it.seasonNumber == num }) {
-                                seasons = seasons + Season(id = "s$num", seasonNumber = num, title = "Season $num")
+                                seasons = seasons + Season(id = "s$num", seasonNumber = num, title = "Season $num", year = year.toIntOrNull())
                                 newSeasonNum = (num + 1).toString()
                                 editingSeasonIdx = seasons.lastIndex
                             }
@@ -664,8 +709,20 @@ fun ContentFormDialog(
         if (s != null) {
             FullSeasonEditorDialog(
                 season = s,
+                contentTitle = title,
+                contentYear = year.toIntOrNull() ?: initial.year,
+                state = state,
+                targetContent = buildDraftContent(),
                 onShortenUrl = onShortenUrl,
                 onDetectLinkMeta = onDetectLinkMeta,
+                onExtractLinks = onExtractLinks,
+                onInspectLinks = onInspectLinks,
+                onRunWaterfall = onRunWaterfall,
+                onStopLinkChecker = onStopLinkChecker,
+                onLoadCatalogPosts = onLoadCatalogPosts,
+                onOpenBatchReview = onOpenBatchReview,
+                onSaveDomainSettings = onSaveDomainSettings,
+                onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
                 onDismiss = { editingSeasonIdx = null },
                 onSave = { updatedSeason ->
                     seasons = seasons.mapIndexed { i, old -> if (i == idx) updatedSeason else old }
@@ -756,6 +813,7 @@ fun ContentFormDialog(
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
             onLoadCatalogPosts = onLoadCatalogPosts,
+            onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { added ->
                 if (type == "movie") {
                     movieLinks = (movieLinks + added).distinctBy { ChunkCodec.normalizeUrl(it.url) }
@@ -765,7 +823,7 @@ fun ContentFormDialog(
                         val sNum = lnk.season ?: mutSeasons.firstOrNull()?.seasonNumber ?: 1
                         val sIdx = mutSeasons.indexOfFirst { it.seasonNumber == sNum }
                         if (sIdx < 0) {
-                            mutSeasons.add(Season(id = "s$sNum", seasonNumber = sNum, title = "Season $sNum", zipLinks = if (lnk.isFullSeasonZip) listOf(lnk) else emptyList(), mkvLinks = if (!lnk.isFullSeasonZip) listOf(lnk) else emptyList()))
+                            mutSeasons.add(Season(id = "s$sNum", seasonNumber = sNum, title = "Season $sNum", year = year.toIntOrNull(), zipLinks = if (lnk.isFullSeasonZip) listOf(lnk) else emptyList(), mkvLinks = if (!lnk.isFullSeasonZip) listOf(lnk) else emptyList()))
                         } else {
                             val curS = mutSeasons[sIdx]
                             if (lnk.episode != null) {
@@ -788,6 +846,114 @@ fun ContentFormDialog(
             onOpenBatchReview = onOpenBatchReview,
             onSaveDomainSettings = onSaveDomainSettings
         )
+    }
+}
+
+@Composable
+private fun EditableLinkListSection(
+    links: List<LinkDef>,
+    hubcloudDomain: String,
+    onLinksChange: (List<LinkDef>) -> Unit,
+    onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
+    onShortenUrl: (String, (String) -> Unit) -> Unit
+) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        links.forEachIndexed { idx, l ->
+            Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Border), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = l.name,
+                            onValueChange = { nv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(name = nv) else x }) },
+                            label = { Text("Label") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                        OutlinedTextField(
+                            value = l.size,
+                            onValueChange = { sv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(size = sv) else x }) },
+                            label = { Text("Size") },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.7f)
+                        )
+                        FilterChip(
+                            selected = l.unit.equals("GB", true),
+                            onClick = {
+                                val nextU = if (l.unit.equals("GB", true)) "MB" else "GB"
+                                onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(unit = nextU) else x })
+                            },
+                            label = { Text(l.unit.ifBlank { "MB" }, fontSize = 10.sp) }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = l.url,
+                        onValueChange = { uv ->
+                            onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(url = ChunkCodec.normalizeHubcloudDomain(uv, hubcloudDomain)) else x })
+                        },
+                        label = { Text("URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row {
+                            IconButton(
+                                onClick = {
+                                    if (idx > 0) {
+                                        val mut = links.toMutableList()
+                                        val tmp = mut[idx - 1]; mut[idx - 1] = mut[idx]; mut[idx] = tmp
+                                        onLinksChange(mut)
+                                    }
+                                },
+                                enabled = idx > 0,
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(15.dp)) }
+                            IconButton(
+                                onClick = {
+                                    if (idx < links.lastIndex) {
+                                        val mut = links.toMutableList()
+                                        val tmp = mut[idx + 1]; mut[idx + 1] = mut[idx]; mut[idx] = tmp
+                                        onLinksChange(mut)
+                                    }
+                                },
+                                enabled = idx < links.lastIndex,
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(15.dp)) }
+                        }
+                        Row {
+                            IconButton(onClick = {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("Link", l.url))
+                                Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
+                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp)) }
+                            IconButton(onClick = {
+                                onDetectLinkMeta(l.url) { res ->
+                                    val q = ChunkCodec.getItemQualityCategory(res)
+                                    val sz = res.fileSizeText.orEmpty()
+                                    val num = sz.replace(Regex("[^0-9.]"), "")
+                                    val un = if (sz.contains("GB", true)) "GB" else "MB"
+                                    onLinksChange(links.mapIndexed { i, item ->
+                                        if (i == idx) item.copy(
+                                            name = item.name.ifBlank { q },
+                                            size = num.ifBlank { item.size },
+                                            unit = if (num.isNotBlank()) un else item.unit
+                                        ) else item
+                                    })
+                                }
+                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
+                            IconButton(onClick = {
+                                onShortenUrl(l.url) { shortUrl ->
+                                    onLinksChange(links.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item })
+                                }
+                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
+                            IconButton(onClick = { onLinksChange(links.filterIndexed { i, _ -> i != idx }) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -918,12 +1084,26 @@ private fun MediaMasterFetchDialog(
 @Composable
 private fun FullSeasonEditorDialog(
     season: Season,
+    contentTitle: String,
+    contentYear: Int,
+    state: AdminUiState,
+    targetContent: ContentItem,
     onShortenUrl: (String, (String) -> Unit) -> Unit,
     onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
+    onExtractLinks: (String) -> Unit,
+    onInspectLinks: (String, ContentItem?) -> Unit,
+    onRunWaterfall: (String) -> Unit,
+    onStopLinkChecker: () -> Unit,
+    onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onOpenBatchReview: () -> Unit,
+    onSaveDomainSettings: (DomainSettings) -> Unit,
+    onFetchMDriveSubEpisodes: (String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Season) -> Unit
 ) {
+    val context = LocalContext.current
     var title by remember { mutableStateOf(season.title) }
+    var seasonYear by remember { mutableStateOf(season.year?.toString() ?: contentYear.toString()) }
     var trailerUrl by remember { mutableStateOf(season.trailerUrl) }
     var folderLink by remember { mutableStateOf(season.folderLink) }
     var isFullMkv by remember { mutableStateOf(season.isFullSeasonMkv) }
@@ -933,11 +1113,11 @@ private fun FullSeasonEditorDialog(
     var mkvLinks by remember { mutableStateOf(season.mkvLinks) }
     var episodes by remember { mutableStateOf(season.episodes) }
 
-    var zipName by remember { mutableStateOf("") }
+    var zipName by remember { mutableStateOf("720p") }
     var zipUrl by remember { mutableStateOf("") }
     var zipSize by remember { mutableStateOf("") }
 
-    var mkvName by remember { mutableStateOf("") }
+    var mkvName by remember { mutableStateOf("720p") }
     var mkvUrl by remember { mutableStateOf("") }
     var mkvSize by remember { mutableStateOf("") }
 
@@ -947,6 +1127,8 @@ private fun FullSeasonEditorDialog(
     var newEpLinkName by remember { mutableStateOf("720p") }
     var newEpSize by remember { mutableStateOf("") }
     var editingEpIdx by remember { mutableStateOf<Int?>(null) }
+
+    var showSeasonLinkChecker by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -965,10 +1147,22 @@ private fun FullSeasonEditorDialog(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Season ${season.seasonNumber} Editor", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { showSeasonLinkChecker = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(14.dp))
+                            Text(" S${season.seasonNumber} LinkChecker", fontSize = 11.sp, color = MovizColors.Purple)
+                        }
+                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
+                    }
                 }
 
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Season Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Season Title") }, singleLine = true, modifier = Modifier.weight(1.4f))
+                    OutlinedTextField(value = seasonYear, onValueChange = { seasonYear = it.filter { ch -> ch.isDigit() } }, label = { Text("Season Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
+                }
                 OutlinedTextField(value = trailerUrl, onValueChange = { trailerUrl = it }, label = { Text("Season Trailer URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = folderLink, onValueChange = { folderLink = it }, label = { Text("Folder Link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
@@ -985,16 +1179,37 @@ private fun FullSeasonEditorDialog(
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
-                Text("ZIP Packs (${zipLinks.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                zipLinks.forEachIndexed { i, l ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${l.name} (${l.size}${l.unit})", color = MovizColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        IconButton(onClick = { onShortenUrl(l.url) { s -> zipLinks = zipLinks.mapIndexed { idx, x -> if (idx == i) x.copy(url = s) else x } } }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Compress, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                        }
-                        IconButton(onClick = { zipLinks = zipLinks.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
-                        }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ZIP Packs (${zipLinks.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row {
+                        IconButton(onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("ZIP Links", zipLinks.joinToString("\n") { it.url }))
+                            Toast.makeText(context, "Copied ${zipLinks.size} ZIP links", Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy ZIP", tint = MovizColors.TextSecondary, modifier = Modifier.size(14.dp)) }
+                        IconButton(onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val txt = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val urls = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).findAll(txt).map { it.value }.toList()
+                            if (urls.isNotEmpty()) {
+                                val added = urls.mapIndexed { idx, u ->
+                                    LinkDef(id = "zip_${System.currentTimeMillis()}_$idx", name = "Season ${season.seasonNumber} ZIP", url = ChunkCodec.normalizeHubcloudDomain(u, state.domainSettings.hubcloud), isFullSeasonZip = true)
+                                }
+                                zipLinks = (zipLinks + added).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                            }
+                        }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentPaste, contentDescription = "Paste ZIP", tint = MovizColors.Sky, modifier = Modifier.size(14.dp)) }
+                    }
+                }
+                EditableLinkListSection(
+                    links = zipLinks,
+                    hubcloudDomain = state.domainSettings.hubcloud,
+                    onLinksChange = { zipLinks = it },
+                    onDetectLinkMeta = onDetectLinkMeta,
+                    onShortenUrl = onShortenUrl
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("480p", "720p", "1080p", "2160p").forEach { res ->
+                        FilterChip(selected = zipName == res, onClick = { zipName = res }, label = { Text(res, fontSize = 10.sp) })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1008,26 +1223,48 @@ private fun FullSeasonEditorDialog(
                             zipLinks = zipLinks + LinkDef(
                                 id = "zip_${System.currentTimeMillis()}",
                                 name = zipName.ifBlank { "Season ${season.seasonNumber} ZIP" },
-                                url = zipUrl.trim(),
+                                url = ChunkCodec.normalizeHubcloudDomain(zipUrl.trim(), state.domainSettings.hubcloud),
                                 size = zipSize.replace("GB", "", true).replace("MB", "", true).trim(),
-                                unit = if (zipSize.contains("GB", true)) "GB" else "MB"
+                                unit = if (zipSize.contains("GB", true)) "GB" else "MB",
+                                isFullSeasonZip = true
                             )
-                            zipName = ""; zipUrl = ""; zipSize = ""
+                            zipUrl = ""; zipSize = ""
                         }
                     }) { Text("+ ZIP") }
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
-                Text("Full Season MKV (${mkvLinks.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                mkvLinks.forEachIndexed { i, l ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${l.name} (${l.size}${l.unit})", color = MovizColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        IconButton(onClick = { onShortenUrl(l.url) { s -> mkvLinks = mkvLinks.mapIndexed { idx, x -> if (idx == i) x.copy(url = s) else x } } }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Compress, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                        }
-                        IconButton(onClick = { mkvLinks = mkvLinks.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
-                        }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Full Season MKV (${mkvLinks.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row {
+                        IconButton(onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("MKV Links", mkvLinks.joinToString("\n") { it.url }))
+                            Toast.makeText(context, "Copied ${mkvLinks.size} MKV links", Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy MKV", tint = MovizColors.TextSecondary, modifier = Modifier.size(14.dp)) }
+                        IconButton(onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val txt = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val urls = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).findAll(txt).map { it.value }.toList()
+                            if (urls.isNotEmpty()) {
+                                val added = urls.mapIndexed { idx, u ->
+                                    LinkDef(id = "mkv_${System.currentTimeMillis()}_$idx", name = "Season ${season.seasonNumber} MKV", url = ChunkCodec.normalizeHubcloudDomain(u, state.domainSettings.hubcloud), isFullSeasonMkv = true)
+                                }
+                                mkvLinks = (mkvLinks + added).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                            }
+                        }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentPaste, contentDescription = "Paste MKV", tint = MovizColors.Sky, modifier = Modifier.size(14.dp)) }
+                    }
+                }
+                EditableLinkListSection(
+                    links = mkvLinks,
+                    hubcloudDomain = state.domainSettings.hubcloud,
+                    onLinksChange = { mkvLinks = it },
+                    onDetectLinkMeta = onDetectLinkMeta,
+                    onShortenUrl = onShortenUrl
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("480p", "720p", "1080p", "2160p").forEach { res ->
+                        FilterChip(selected = mkvName == res, onClick = { mkvName = res }, label = { Text(res, fontSize = 10.sp) })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1041,11 +1278,12 @@ private fun FullSeasonEditorDialog(
                             mkvLinks = mkvLinks + LinkDef(
                                 id = "mkv_${System.currentTimeMillis()}",
                                 name = mkvName.ifBlank { "Season ${season.seasonNumber} MKV" },
-                                url = mkvUrl.trim(),
+                                url = ChunkCodec.normalizeHubcloudDomain(mkvUrl.trim(), state.domainSettings.hubcloud),
                                 size = mkvSize.replace("GB", "", true).replace("MB", "", true).trim(),
-                                unit = if (mkvSize.contains("GB", true)) "GB" else "MB"
+                                unit = if (mkvSize.contains("GB", true)) "GB" else "MB",
+                                isFullSeasonMkv = true
                             )
-                            mkvName = ""; mkvUrl = ""; mkvSize = ""
+                            mkvUrl = ""; mkvSize = ""
                         }
                     }) { Text("+ MKV") }
                 }
@@ -1068,8 +1306,13 @@ private fun FullSeasonEditorDialog(
                     }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("480p", "720p", "1080p", "2160p").forEach { res ->
+                        FilterChip(selected = newEpLinkName == res, onClick = { newEpLinkName = res }, label = { Text(res, fontSize = 10.sp) })
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = newEpNum, onValueChange = { newEpNum = it }, label = { Text("Ep #") }, singleLine = true, modifier = Modifier.width(72.dp))
+                    OutlinedTextField(value = newEpNum, onValueChange = { newEpNum = it }, label = { Text("Ep #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(72.dp))
                     OutlinedTextField(value = newEpTitle, onValueChange = { newEpTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1085,7 +1328,7 @@ private fun FullSeasonEditorDialog(
                                 LinkDef(
                                     id = "ep_${System.currentTimeMillis()}",
                                     name = newEpLinkName.ifBlank { "720p" },
-                                    url = newEpUrl.trim(),
+                                    url = ChunkCodec.normalizeHubcloudDomain(newEpUrl.trim(), state.domainSettings.hubcloud),
                                     size = newEpSize.replace("GB", "", true).replace("MB", "", true).trim(),
                                     unit = if (newEpSize.contains("GB", true)) "GB" else "MB"
                                 )
@@ -1112,6 +1355,7 @@ private fun FullSeasonEditorDialog(
                             onSave(
                                 season.copy(
                                     title = title.trim().ifBlank { "Season ${season.seasonNumber}" },
+                                    year = seasonYear.toIntOrNull(),
                                     trailerUrl = trailerUrl.trim(),
                                     folderLink = folderLink.trim(),
                                     isFullSeasonMkv = isFullMkv,
@@ -1135,6 +1379,7 @@ private fun FullSeasonEditorDialog(
         if (ep != null) {
             EpisodeDetailDialog(
                 episode = ep,
+                hubcloudDomain = state.domainSettings.hubcloud,
                 onShortenUrl = onShortenUrl,
                 onDetectLinkMeta = onDetectLinkMeta,
                 onDismiss = { editingEpIdx = null },
@@ -1145,11 +1390,48 @@ private fun FullSeasonEditorDialog(
             )
         }
     }
+
+    if (showSeasonLinkChecker) {
+        LinkCheckerModalDialog(
+            state = state,
+            targetContent = targetContent,
+            initialQuery = if (contentTitle.isNotBlank()) "$contentTitle Season ${season.seasonNumber}" else "",
+            seasonNumberFilter = season.seasonNumber,
+            onDismiss = { showSeasonLinkChecker = false },
+            onInspectLinks = onInspectLinks,
+            onRunWaterfall = onRunWaterfall,
+            onStop = onStopLinkChecker,
+            onLoadCatalogPosts = onLoadCatalogPosts,
+            onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
+            onAddLinksToContent = { added ->
+                added.forEach { lnk ->
+                    when {
+                        lnk.episode != null -> {
+                            val mutEps = episodes.toMutableList()
+                            val eIdx = mutEps.indexOfFirst { it.episodeNumber == lnk.episode }
+                            if (eIdx >= 0) {
+                                mutEps[eIdx] = mutEps[eIdx].copy(links = (mutEps[eIdx].links + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }, isUpcoming = false)
+                            } else {
+                                mutEps.add(Episode(id = "e${lnk.episode}", episodeNumber = lnk.episode, title = "Episode ${lnk.episode}", links = listOf(lnk), isUpcoming = false))
+                            }
+                            episodes = mutEps.sortedBy { it.episodeNumber }
+                        }
+                        lnk.isFullSeasonZip -> zipLinks = (zipLinks + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                        else -> mkvLinks = (mkvLinks + lnk).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                    }
+                }
+                showSeasonLinkChecker = false
+            },
+            onOpenBatchReview = onOpenBatchReview,
+            onSaveDomainSettings = onSaveDomainSettings
+        )
+    }
 }
 
 @Composable
 private fun EpisodeDetailDialog(
     episode: Episode,
+    hubcloudDomain: String,
     onShortenUrl: (String, (String) -> Unit) -> Unit,
     onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
     onDismiss: () -> Unit,
@@ -1178,7 +1460,7 @@ private fun EpisodeDetailDialog(
             Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Edit Episode ${episode.episodeNumber}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = epNum, onValueChange = { epNum = it }, label = { Text("#") }, singleLine = true, modifier = Modifier.width(70.dp))
+                    OutlinedTextField(value = epNum, onValueChange = { epNum = it }, label = { Text("#") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(70.dp))
                     OutlinedTextField(value = epTitle, onValueChange = { epTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = duration, onValueChange = { duration = it }, label = { Text("Duration") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1190,18 +1472,17 @@ private fun EpisodeDetailDialog(
                     OutlinedTextField(value = airDate, onValueChange = { airDate = it }, label = { Text("Air Date") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
-                links.forEachIndexed { idx, l ->
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${l.name} (${l.size}${l.unit})", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                            Text(l.url, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        IconButton(onClick = { onShortenUrl(l.url) { s -> links = links.mapIndexed { i, old -> if (i == idx) old.copy(url = s) else old } } }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Default.Compress, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                        }
-                        IconButton(onClick = { links = links.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
-                        }
+                EditableLinkListSection(
+                    links = links,
+                    hubcloudDomain = hubcloudDomain,
+                    onLinksChange = { links = it },
+                    onDetectLinkMeta = onDetectLinkMeta,
+                    onShortenUrl = onShortenUrl
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("480p", "720p", "1080p", "2160p").forEach { res ->
+                        FilterChip(selected = newLName == res, onClick = { newLName = res }, label = { Text(res, fontSize = 10.sp) })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1222,7 +1503,7 @@ private fun EpisodeDetailDialog(
                             links = links + LinkDef(
                                 id = "epl_${System.currentTimeMillis()}",
                                 name = newLName.ifBlank { "720p" },
-                                url = newLUrl.trim(),
+                                url = ChunkCodec.normalizeHubcloudDomain(newLUrl.trim(), hubcloudDomain),
                                 size = newLSize.replace("GB", "", true).replace("MB", "", true).trim(),
                                 unit = if (newLSize.contains("GB", true)) "GB" else "MB"
                             )

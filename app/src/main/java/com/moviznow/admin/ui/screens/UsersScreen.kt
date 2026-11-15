@@ -2,7 +2,13 @@ package com.moviznow.admin.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +48,9 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,11 +69,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.FcmStatus
+import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.ui.components.AdminPasswordResetModal
 import com.moviznow.admin.ui.components.ChunkMetaDocModal
@@ -86,6 +97,7 @@ import com.moviznow.admin.ui.components.MergeTwoUsersDialog
 import com.moviznow.admin.ui.components.PhoneWhitelistManagerModal
 import com.moviznow.admin.ui.components.SendEmailConfirmModal
 import com.moviznow.admin.ui.components.UserDataFieldsViewModal
+import com.moviznow.admin.ui.components.UserProfileModal
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.roleColor
@@ -130,11 +142,17 @@ fun UsersScreen(
     onDeleteUser: (String) -> Unit,
     onDeleteUsersBulk: (List<String>) -> Unit,
     onCreateManualUser: (String, String, String?, String?, String, String, String?, Boolean) -> Unit,
-    onAdminResetPassword: (UserProfile, String?, Boolean, Boolean) -> Unit,
+    onClaimPendingUser: (String, String, String, String?, String?, String, String, String?, Boolean) -> Unit,
+    onAdminResetPassword: (UserProfile, String?, Boolean, Boolean, ((Boolean, String?, String?) -> Unit)?) -> Unit,
     onSendStatusEmail: (UserProfile) -> Unit,
+    onSetManagedByFilter: (String?) -> Unit,
     onClearManagedByFilter: () -> Unit,
+    onLoadUserReviews: (String) -> Unit,
+    onUpdateNotificationPref: (String, Boolean, String, Boolean) -> Unit,
     onSaveRawField: (String, String, Any?) -> Unit,
     onDeleteRawField: (String, String) -> Unit,
+    onSaveRawBatch: (String, Map<String, Any?>, Set<String>) -> Unit,
+    onSaveDataFieldsJson: (String, String) -> Unit,
     onCheckFcmRegistry: (String) -> Unit,
     onMergeTwoUsers: (String, String) -> Unit,
     onLoadWhitelist: () -> Unit,
@@ -142,21 +160,31 @@ fun UsersScreen(
     onRemoveWhitelistEntry: (String) -> Unit,
     onLoadChunkMeta: () -> Unit,
     onCleanChunkMeta: () -> Unit,
+    onMergeChunkMetaDotFields: () -> Unit,
+    onSaveChunkMetaRawJson: (String) -> Unit,
     onDeleteChunkMetaKey: (String) -> Unit,
     onSaveManualContactsToken: (String, String) -> Unit,
     onRefreshContactsServerToken: () -> Unit,
     onDisconnectContacts: () -> Unit,
     onCompareContacts: () -> Unit,
     onToggleContactSelection: (String) -> Unit,
-    onSyncSelectedContacts: () -> Unit
+    onSyncSelectedContacts: () -> Unit,
+    onSyncSingleUserContact: (UserProfile) -> Unit,
+    onUpdateMovieRequestStatus: (MovieRequestRecord, String) -> Unit,
+    onDeleteMovieRequest: (MovieRequestRecord) -> Unit,
+    onRunExpiryCheck: () -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(UserFilter.ALL) }
     var activeSort by remember { mutableStateOf(UserSort.CREATED) }
+    var langFilter by remember { mutableStateOf("all") } // all | en | ur | ur-roman | not_set
+    var hideAnonymousInvalid by remember { mutableStateOf(true) }
 
     // Modal states
-    var modalEditUser by remember { mutableStateOf<UserProfile?>(null) }
+    var profileModalUser by remember { mutableStateOf<UserProfile?>(null) }
+    var profileModalInitialTab by remember { mutableIntStateOf(0) } // 0 = View Details, 1 = All Fields, 2 = Edit
     var showCreateUserModal by remember { mutableStateOf(false) }
     var rawFieldsUser by remember { mutableStateOf<UserProfile?>(null) }
     var passwordResetUser by remember { mutableStateOf<UserProfile?>(null) }
@@ -173,10 +201,31 @@ fun UsersScreen(
     var selectedUids by remember { mutableStateOf(setOf<String>()) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
-    val filteredUsers = remember(state.users, searchQuery, activeFilter, activeSort, state.managedByFilterUid) {
+    val filteredUsers = remember(
+        state.users,
+        searchQuery,
+        activeFilter,
+        activeSort,
+        langFilter,
+        hideAnonymousInvalid,
+        state.managedByFilterUid
+    ) {
         val q = searchQuery.trim().lowercase()
         val list = state.users.filter { u ->
+            if (hideAnonymousInvalid) {
+                val isAnon = (u.email.isBlank() || u.email.endsWith("@moviznow.com")) &&
+                    u.phone.isNullOrBlank() &&
+                    (u.displayName.isBlank() || u.displayName == "No Name")
+                if (isAnon) return@filter false
+            }
             val matchManager = state.managedByFilterUid == null || u.managedBy == state.managedByFilterUid
+            val matchLang = when (langFilter) {
+                "en" -> u.preferredLanguage.equals("en", true)
+                "ur" -> u.preferredLanguage.equals("ur", true)
+                "ur-roman" -> u.preferredLanguage.equals("ur-roman", true)
+                "not_set" -> u.preferredLanguage.isNullOrBlank()
+                else -> true
+            }
             val matchesFilter = when (activeFilter) {
                 UserFilter.ALL -> u.status != "deleted"
                 UserFilter.ACTIVE -> u.status == "active"
@@ -186,7 +235,7 @@ fun UsersScreen(
                 UserFilter.VIP -> u.role == "vip"
                 UserFilter.BASIC -> u.role == "basic"
                 UserFilter.SELECTED -> u.role == "selected_content"
-                UserFilter.TRIAL -> u.role == "trial" || u.trialUsed
+                UserFilter.TRIAL -> u.role == "trial" || u.trialActivated
                 UserFilter.MANAGERS -> u.isUserManager || u.role == "user_manager" || u.role == "manager"
                 UserFilter.WHITELISTED -> u.isWhitelisted
                 UserFilter.CONSHARE -> u.conshare
@@ -202,7 +251,7 @@ fun UsersScreen(
                 u.phone.orEmpty().lowercase().contains(q) ||
                 u.city.orEmpty().lowercase().contains(q) ||
                 u.uid.lowercase().contains(q)
-            matchManager && matchesFilter && matchesQuery
+            matchManager && matchLang && matchesFilter && matchesQuery
         }
         when (activeSort) {
             UserSort.CREATED -> list.sortedByDescending { it.createdAt }
@@ -315,19 +364,12 @@ fun UsersScreen(
                     Button(
                         onClick = onSyncPending,
                         enabled = !state.isSyncingUsers,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MovizColors.Emerald,
-                            contentColor = Color(0xFF022C22)
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = if (state.isSyncingUsers) " Syncing..." else " Sync Pending",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -457,7 +499,7 @@ fun UsersScreen(
             }
         }
 
-        // Filter Chips
+        // Main Filter Chips
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
@@ -475,6 +517,33 @@ fun UsersScreen(
                         containerColor = MovizColors.BgSurface,
                         labelColor = MovizColors.TextSecondary
                     )
+                )
+            }
+        }
+
+        // Language Filter + Hide Anonymous/Invalid Toggle
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = hideAnonymousInvalid,
+                onClick = { hideAnonymousInvalid = !hideAnonymousInvalid },
+                leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(13.dp)) },
+                label = { Text(if (hideAnonymousInvalid) "Hiding Anon/Invalid" else "Showing All Docs", fontSize = 10.sp) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MovizColors.Amber.copy(alpha = 0.18f),
+                    selectedLabelColor = MovizColors.Amber
+                )
+            )
+            listOf("all" to "Lang: All", "en" to "EN", "ur" to "Urdu", "ur-roman" to "Roman", "not_set" to "No Lang").forEach { (k, lbl) ->
+                FilterChip(
+                    selected = langFilter == k,
+                    onClick = { langFilter = k },
+                    label = { Text(lbl, fontSize = 10.sp) }
                 )
             }
         }
@@ -522,6 +591,7 @@ fun UsersScreen(
             items(filteredUsers, key = { it.uid }) { user ->
                 UserAdminCard(
                     user = user,
+                    allUsers = state.users,
                     hasPending = state.pendingUserUpdates.containsKey(user.uid),
                     selectionMode = selectionMode,
                     isSelected = selectedUids.contains(user.uid),
@@ -530,7 +600,18 @@ fun UsersScreen(
                             selectedUids = if (selectedUids.contains(user.uid)) selectedUids - user.uid else selectedUids + user.uid
                         }
                     },
-                    onClick = { modalEditUser = user },
+                    onViewDetails = {
+                        profileModalInitialTab = 0
+                        profileModalUser = user
+                        onLoadUserReviews(user.uid)
+                    },
+                    onEditClick = {
+                        profileModalInitialTab = 2
+                        profileModalUser = user
+                        onLoadUserReviews(user.uid)
+                    },
+                    onFilterManager = { mgrUid -> onSetManagedByFilter(mgrUid) },
+                    onSyncSingleContact = { onSyncSingleUserContact(user) },
                     onWhatsApp = {
                         val digits = ChunkCodec.standardizePhone(user.phone).removePrefix("+")
                         if (digits.isNotBlank()) {
@@ -547,24 +628,54 @@ fun UsersScreen(
         }
     }
 
-    // Create or Edit User Modal
-    if (showCreateUserModal || modalEditUser != null) {
-        val target = modalEditUser?.let { u -> state.users.find { it.uid == u.uid } ?: u }
+    // Separate User View (tab 0) / All Fields (tab 1) / User Edit (tab 2)
+    profileModalUser?.let { target ->
+        val fresh = state.users.find { it.uid == target.uid } ?: target
+        UserProfileModal(
+            user = fresh,
+            initialTab = profileModalInitialTab,
+            allUsers = state.users,
+            allContent = state.contentList,
+            fcmRegistryInfo = state.fcmRegistryInfo,
+            reviews = state.selectedUserReviews,
+            isLoadingReviews = state.isLoadingUserReviews,
+            onDismiss = { profileModalUser = null },
+            onQueueUpdate = onQueueUserUpdate,
+            onToggleWhitelist = onToggleWhitelist,
+            onOpenPasswordReset = { passwordResetUser = it },
+            onOpenSendEmail = { sendEmailUser = it },
+            onOpenAssignContent = { assigningUser = it },
+            onCheckFcmRegistry = onCheckFcmRegistry,
+            onUpdateNotificationPref = onUpdateNotificationPref,
+            onSaveRawField = onSaveRawField,
+            onDeleteRawField = onDeleteRawField,
+            onSaveRawBatch = onSaveRawBatch,
+            onSaveDataFieldsJson = onSaveDataFieldsJson,
+            onUpdateMovieRequestStatus = onUpdateMovieRequestStatus,
+            onDeleteMovieRequest = onDeleteMovieRequest,
+            onRunExpiryCheck = onRunExpiryCheck,
+            onSyncSingleContact = onSyncSingleUserContact,
+            onFilterByManager = onSetManagedByFilter,
+            onShowToast = onShowToast
+        )
+    }
+
+    // Create User Modal (with Pending User Claim)
+    if (showCreateUserModal) {
         CreateOrEditUserModal(
-            initialUser = target,
-            onDismiss = {
-                showCreateUserModal = false
-                modalEditUser = null
-            },
+            initialUser = null,
+            allUsers = state.users,
+            onDismiss = { showCreateUserModal = false },
             onCreateUser = { email, name, phone, city, role, status, expiry, conshare ->
                 onCreateManualUser(email, name, phone, city, role, status, expiry, conshare)
                 showCreateUserModal = false
             },
-            onQueueUpdate = { uid, fields ->
-                onQueueUserUpdate(uid, fields)
-                modalEditUser = null
+            onClaimPendingUser = { pendingUid, email, name, phone, city, role, status, expiry, conshare ->
+                onClaimPendingUser(pendingUid, email, name, phone, city, role, status, expiry, conshare)
+                showCreateUserModal = false
             },
-            onToggleWhitelist = { onToggleWhitelist(it) },
+            onQueueUpdate = { _, _ -> },
+            onToggleWhitelist = onToggleWhitelist,
             onOpenPasswordReset = { passwordResetUser = it },
             onOpenSendEmail = { sendEmailUser = it },
             onOpenAssignContent = { assigningUser = it },
@@ -581,7 +692,10 @@ fun UsersScreen(
             onDismiss = { rawFieldsUser = null },
             onSaveRawField = onSaveRawField,
             onDeleteRawField = onDeleteRawField,
-            onCheckFcmRegistry = onCheckFcmRegistry
+            onSaveRawBatch = onSaveRawBatch,
+            onSaveDataFieldsJson = onSaveDataFieldsJson,
+            onCheckFcmRegistry = onCheckFcmRegistry,
+            onShowToast = onShowToast
         )
     }
 
@@ -590,9 +704,8 @@ fun UsersScreen(
         AdminPasswordResetModal(
             user = fresh,
             onDismiss = { passwordResetUser = null },
-            onResetPassword = { pw, reqReset, clearPw ->
-                onAdminResetPassword(fresh, pw, reqReset, clearPw)
-                passwordResetUser = null
+            onResetPassword = { pw, reqReset, clearPw, onResult ->
+                onAdminResetPassword(fresh, pw, reqReset, clearPw, onResult)
             }
         )
     }
@@ -648,10 +761,13 @@ fun UsersScreen(
     if (showChunkMetaModal) {
         ChunkMetaDocModal(
             entries = state.chunkMetaEntries,
+            rawJson = state.chunkMetaRawJson,
             isLoading = state.isLoadingChunkMeta,
             onDismiss = { showChunkMetaModal = false },
             onRefresh = onLoadChunkMeta,
             onCleanLegacy = onCleanChunkMeta,
+            onMergeDotFields = onMergeChunkMetaDotFields,
+            onSaveRawJson = onSaveChunkMetaRawJson,
             onDeleteKey = onDeleteChunkMetaKey
         )
     }
@@ -693,12 +809,7 @@ fun UsersScreen(
             onDismissRequest = { userToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete User?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Permanently delete ${target.effectiveName} (${target.email})?",
-                    color = MovizColors.TextSecondary
-                )
-            },
+            text = { Text("Permanently delete ${target.effectiveName} (${target.email})?", color = MovizColors.TextSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -709,9 +820,7 @@ fun UsersScreen(
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { userToDelete = null }) {
-                    Text("Cancel", color = MovizColors.TextSecondary)
-                }
+                TextButton(onClick = { userToDelete = null }) { Text("Cancel", color = MovizColors.TextSecondary) }
             }
         )
     }
@@ -720,11 +829,15 @@ fun UsersScreen(
 @Composable
 private fun UserAdminCard(
     user: UserProfile,
+    allUsers: List<UserProfile>,
     hasPending: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
-    onClick: () -> Unit,
+    onViewDetails: () -> Unit,
+    onEditClick: () -> Unit,
+    onFilterManager: (String) -> Unit,
+    onSyncSingleContact: () -> Unit,
     onWhatsApp: () -> Unit,
     onSendEmail: () -> Unit,
     onAssignContent: () -> Unit,
@@ -732,10 +845,25 @@ private fun UserAdminCard(
     onDataFields: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
+    val pulseTransition = rememberInfiniteTransition(label = "card_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(800), repeatMode = RepeatMode.Reverse),
+        label = "card_pulse_alpha"
+    )
+    val mgrName = remember(user.managedBy, allUsers) {
+        user.managedBy?.let { mid -> allUsers.find { it.uid == mid }?.effectiveName ?: mid }
+    }
+    val referrerName = remember(user.referredBy, allUsers) {
+        user.referredBy?.let { rid -> allUsers.find { it.uid == rid }?.effectiveName ?: rid }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = if (selectionMode) onToggleSelect else onClick),
+            .clickable(onClick = if (selectionMode) onToggleSelect else onViewDetails),
         shape = RoundedCornerShape(14.dp),
         color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgSurface,
         border = BorderStroke(
@@ -757,27 +885,29 @@ private fun UserAdminCard(
                     )
                 }
 
-                if (!user.photoURL.isNullOrBlank()) {
-                    AsyncImage(
-                        model = user.photoURL,
-                        contentDescription = user.effectiveName,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                    )
-                } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = MovizColors.BgElevated,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = user.effectiveName.firstOrNull()?.uppercase() ?: "?",
-                                color = MovizColors.TextSecondary,
-                                fontWeight = FontWeight.Bold
-                            )
+                Box {
+                    if (!user.photoURL.isNullOrBlank()) {
+                        AsyncImage(
+                            model = user.photoURL,
+                            contentDescription = user.effectiveName,
+                            modifier = Modifier.size(44.dp).clip(CircleShape)
+                        )
+                    } else {
+                        Surface(shape = CircleShape, color = MovizColors.BgElevated, modifier = Modifier.size(44.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(user.effectiveName.firstOrNull()?.uppercase() ?: "?", color = MovizColors.TextSecondary, fontWeight = FontWeight.Bold)
+                            }
                         }
+                    }
+                    if (isOnline) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .align(Alignment.BottomEnd)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .background(MovizColors.Emerald)
+                        )
                     }
                 }
 
@@ -807,19 +937,16 @@ private fun UserAdminCard(
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Default.Phone, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(12.dp))
-                        Text(
-                            text = user.phone ?: "No phone",
-                            color = MovizColors.TextMuted,
-                            fontSize = 12.sp
-                        )
+                        Text(text = user.phone ?: "No phone", color = MovizColors.TextMuted, fontSize = 12.sp)
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted, modifier = Modifier.size(12.dp))
                         Text(
-                            text = "Active: ${user.lastActive?.take(16)?.replace("T", " ") ?: "Never"}",
-                            color = MovizColors.TextMuted,
-                            fontSize = 11.sp
+                            text = if (isOnline) "Online now" else "Active: ${ChunkCodec.formatRelativeTime(user.lastActive)}",
+                            color = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal
                         )
                     }
                 }
@@ -849,7 +976,7 @@ private fun UserAdminCard(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
                 ) {
                     if (user.web) {
                         StatusBadge(text = "Web", color = MovizColors.Blue) {
@@ -871,13 +998,22 @@ private fun UserAdminCard(
                             Icon(Icons.Default.Share, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(10.dp))
                         }
                     }
+                    if (!referrerName.isNullOrBlank()) {
+                        StatusBadge(text = "Ref by: $referrerName", color = MovizColors.Amber)
+                    }
+                    if (!user.managedBy.isNullOrBlank() && !mgrName.isNullOrBlank()) {
+                        Box(modifier = Modifier.clickable { onFilterManager(user.managedBy) }) {
+                            StatusBadge(text = "Managed by: $mgrName", color = MovizColors.Sky)
+                        }
+                    }
                 }
 
                 Text(
                     text = user.expiryDate?.take(10) ?: "No Expiry",
                     color = if (user.status == "expired") MovizColors.Red else MovizColors.TextSecondary,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 6.dp)
                 )
             }
 
@@ -889,29 +1025,32 @@ private fun UserAdminCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onWhatsApp, enabled = !user.phone.isNullOrBlank(), modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = MovizColors.Emerald, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onWhatsApp, enabled = !user.phone.isNullOrBlank(), modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onSendEmail, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Email, contentDescription = "Status Email", tint = MovizColors.Sky, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onSendEmail, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Email, contentDescription = "Status Email", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onAssignContent, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Movie, contentDescription = "Assign Content", tint = MovizColors.Pink, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onAssignContent, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Movie, contentDescription = "Assign Content", tint = MovizColors.Pink, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onPasswordReset, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Key, contentDescription = "Password", tint = MovizColors.Amber, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onPasswordReset, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Key, contentDescription = "Password", tint = MovizColors.Amber, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onDataFields, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Storage, contentDescription = "Data Fields", tint = MovizColors.Purple, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onDataFields, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Storage, contentDescription = "Data Fields", tint = MovizColors.Purple, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onSyncSingleContact, enabled = !user.phone.isNullOrBlank(), modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Sync, contentDescription = "Sync Contact", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextPrimary, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onEditClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextPrimary, modifier = Modifier.size(16.dp))
                     }
                     if (user.role != "owner") {
-                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(17.dp))
+                        IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

@@ -88,6 +88,7 @@ fun ErrorLinksScreen(
     onRunWaterfall: (String) -> Unit,
     onStopLinkChecker: () -> Unit,
     onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onFetchMDriveSubEpisodes: (String) -> Unit = {},
     onOpenBatchReview: () -> Unit,
     onSaveDomainSettings: (DomainSettings) -> Unit
 ) {
@@ -355,6 +356,7 @@ fun ErrorLinksScreen(
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
             onLoadCatalogPosts = onLoadCatalogPosts,
+            onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { links ->
                 val tgt = checkerTargetContent
                 if (tgt != null) {
