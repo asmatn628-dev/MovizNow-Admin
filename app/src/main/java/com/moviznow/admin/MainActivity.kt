@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,10 +67,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.moviznow.admin.data.model.AdminUpdateInfo
+import com.moviznow.admin.data.security.GitHubAuthSecurity
+import com.moviznow.admin.data.updater.AdminUpdateManager
+import com.moviznow.admin.ui.components.AppUpdateDialog
 import com.moviznow.admin.ui.components.PendingChangesReviewDialog
 import com.moviznow.admin.ui.screens.AnalyticsAndIncomeScreen
 import com.moviznow.admin.ui.screens.ContentScreen
@@ -112,6 +118,65 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
     var showPendingReviewModal by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val updateManager = remember(context) { AdminUpdateManager(context) }
+    var pendingUpdateInfo by remember { mutableStateOf<AdminUpdateInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var productionBuildDateTime by remember { mutableStateOf(updateManager.getCachedProductionBuildDateTime()) }
+
+    LaunchedEffect(state.appSettings.githubToken, state.appSettings.githubRepo) {
+        val repo = state.appSettings.githubRepo.trim()
+        if (repo.isBlank() || repo.equals("moviznow/MovizNow", ignoreCase = true)) {
+            GitHubAuthSecurity.setRemoteToken(state.appSettings.githubToken)
+        } else {
+            GitHubAuthSecurity.setRemoteToken(null)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            val updateResult = updateManager.checkForAppUpdate()
+            updateResult.onSuccess { info ->
+                val cachedTime = updateManager.getCachedProductionBuildDateTime()
+                if (cachedTime.isNotBlank()) {
+                    productionBuildDateTime = cachedTime
+                }
+                if (info != null && info.isUpdateAvailable) {
+                    pendingUpdateInfo = info
+                }
+            }
+        } catch (_: Exception) {
+            // Silent catch on background startup check
+        }
+    }
+
+    fun checkForUpdatesManual() {
+        if (isCheckingUpdate) return
+        scope.launch {
+            isCheckingUpdate = true
+            val res = updateManager.checkForAppUpdate()
+            isCheckingUpdate = false
+            val cachedTime = updateManager.getCachedProductionBuildDateTime()
+            if (cachedTime.isNotBlank()) {
+                productionBuildDateTime = cachedTime
+            }
+            res.onSuccess { info ->
+                if (info != null && info.isUpdateAvailable) {
+                    pendingUpdateInfo = info
+                } else {
+                    vm.showToast("MovizNow Admin is up to date (v${BuildConfig.VERSION_NAME})")
+                }
+            }.onFailure { err ->
+                vm.showToast(
+                    AdminUpdateManager.sanitizeErrorMessage(
+                        err,
+                        "Unable to reach update server. Please try again."
+                    )
+                )
+            }
+        }
+    }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
@@ -233,6 +298,51 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                     Spacer(modifier = Modifier.weight(1f))
                     HorizontalDivider(color = MovizColors.Border)
                     NavigationDrawerItem(
+                        label = {
+                            Column {
+                                Text(
+                                    text = if (isCheckingUpdate) "Checking Updates..." else "Check for Updates",
+                                    color = MovizColors.TextPrimary,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                    color = MovizColors.TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
+                        icon = {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = MovizColors.Emerald,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MovizColors.Emerald)
+                            }
+                        },
+                        badge = if (pendingUpdateInfo != null) {
+                            {
+                                Badge(
+                                    containerColor = MovizColors.Emerald,
+                                    contentColor = MovizColors.BgPrimary
+                                ) {
+                                    Text("NEW", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else null,
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            if (pendingUpdateInfo == null) {
+                                checkForUpdatesManual()
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                    )
+                    NavigationDrawerItem(
                         label = { Text("Sign Out", color = MovizColors.Red) },
                         icon = { Icon(Icons.Default.Logout, contentDescription = null, tint = MovizColors.Red) },
                         selected = false,
@@ -283,6 +393,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             }
                         }
                         IconButton(
+                            enabled = !state.isRefreshing,
                             onClick = {
                                 when (currentDest) {
                                     AdminNavDestination.USERS,
@@ -611,7 +722,10 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onExchangeGmailOauthCodeWithClient = { code, redirect, clientId, clientSecret, scopes ->
                                 vm.exchangeGmailOauthCode(code, redirect, clientId, clientSecret, scopes)
                             },
-                            onRegisterDeviceFcm = vm::registerDeviceFcmToken
+                            onRegisterDeviceFcm = vm::registerDeviceFcmToken,
+                            isCheckingUpdate = isCheckingUpdate,
+                            productionBuildDateTime = productionBuildDateTime,
+                            onCheckAppUpdate = ::checkForUpdatesManual
                         )
                     }
                 }
@@ -632,6 +746,19 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
             onSyncContent = vm::syncPendingContentChanges,
             onSyncUsers = vm::syncPendingUserChanges,
             onSyncAll = vm::syncAllPendingChanges
+        )
+    }
+
+    pendingUpdateInfo?.let { updateInfo ->
+        AppUpdateDialog(
+            updateInfo = updateInfo,
+            onDownloadClick = { apkUrl ->
+                updateManager.openDownloadPage(apkUrl)
+                if (!updateInfo.mandatory) {
+                    pendingUpdateInfo = null
+                }
+            },
+            onDismiss = { pendingUpdateInfo = null }
         )
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -105,7 +106,10 @@ fun SyncAndSettingsScreen(
     onTestBankSearch: () -> Unit,
     onClearSyncLogs: () -> Unit = {},
     onExchangeGmailOauthCodeWithClient: (String, String?, String?, String?, String?) -> Unit = { c, r, _, _, _ -> onExchangeGmailOauthCode(c, r) },
-    onRegisterDeviceFcm: () -> Unit = {}
+    onRegisterDeviceFcm: () -> Unit = {},
+    isCheckingUpdate: Boolean = false,
+    productionBuildDateTime: String = "",
+    onCheckAppUpdate: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -336,6 +340,53 @@ fun SyncAndSettingsScreen(
                         OutlinedButton(onClick = onRegisterDeviceFcm) {
                             Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
                             Text(" Register Device", fontSize = 11.sp, color = MovizColors.Emerald)
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.BgSurface,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "MovizNow Admin v${com.moviznow.admin.BuildConfig.VERSION_NAME} (Build ${com.moviznow.admin.BuildConfig.VERSION_CODE})",
+                                color = MovizColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = if (productionBuildDateTime.isNotBlank()) {
+                                    "Built: $productionBuildDateTime"
+                                } else {
+                                    "Check for new Admin APK releases."
+                                },
+                                color = MovizColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            enabled = !isCheckingUpdate
+                        ) {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = MovizColors.Emerald,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Checking...", fontSize = 11.sp, color = MovizColors.Emerald)
+                            } else {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                                Text(" Check Update", fontSize = 11.sp, color = MovizColors.Emerald)
+                            }
                         }
                     }
                 }

@@ -119,10 +119,6 @@ fun OrdersScreen(
     var deletingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var showBankEmailPreview by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (state.gmailStatus == null) onRefreshGmailStatus()
-    }
-
     val filtered = remember(state.orders, state.users, statusFilter, roleFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()
         state.orders.filter { o ->
@@ -184,8 +180,9 @@ fun OrdersScreen(
                                 Text(
                                     text = when {
                                         state.isCheckingGmail -> "Checking Gmail AI connection..."
-                                        state.gmailStatus?.isValid == true -> "Gmail AI Active (${state.gmailStatus.connectedEmail ?: "Connected"})"
-                                        state.gmailStatus?.connected == true -> "Gmail Token Needs Refresh"
+                                        state.gmailStatus == null -> "Gmail Status Not Checked (Tap Refresh)"
+                                        state.gmailStatus.isValid -> "Gmail AI Active (${state.gmailStatus.connectedEmail ?: "Connected"})"
+                                        state.gmailStatus.connected -> "Gmail Token Needs Refresh"
                                         else -> "Gmail Not Connected"
                                     },
                                     color = MovizColors.TextPrimary,

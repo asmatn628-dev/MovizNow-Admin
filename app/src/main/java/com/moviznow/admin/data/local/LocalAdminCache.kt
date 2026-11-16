@@ -9,10 +9,12 @@ import com.moviznow.admin.data.model.BatchMediaPreferences
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Genre
+import com.moviznow.admin.data.model.GmailStatusResult
 import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.UserProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -45,6 +47,8 @@ object LocalAdminCache {
     private const val FILE_WHITELIST = "whitelist_cache.json"
     private const val FILE_GOOGLE_CONTACTS = "google_contacts_auth_cache.json"
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
+    private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
+    private const val FILE_GMAIL_STATUS = "gmail_status_cache.json"
 
     @Volatile
     private var appContext: Context? = null
@@ -82,6 +86,95 @@ object LocalAdminCache {
     var lastUsersRefreshAt: Long
         get() = prefs?.getLong("last_users_refresh_at", 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong("last_users_refresh_at", value)?.apply() }
+
+    var lastFullRefreshAt: Long
+        get() = prefs?.getLong("last_full_refresh_at", 0L) ?: 0L
+        set(value) { prefs?.edit()?.putLong("last_full_refresh_at", value)?.apply() }
+
+    fun hasStoredAdminData(): Boolean {
+        val usersFile = file(FILE_USERS_CACHE)
+        val catalogFile = file(FILE_CATALOG_CHUNKS)
+        return (usersFile?.exists() == true && usersFile.length() > 4L) ||
+            (catalogFile?.exists() == true && catalogFile.length() > 4L)
+    }
+
+    fun saveAdminProfile(profile: UserProfile) {
+        val obj = JSONObject().apply {
+            put("uid", profile.uid)
+            put("email", profile.email)
+            put("displayName", profile.displayName)
+            if (!profile.photoURL.isNullOrBlank()) put("photoURL", profile.photoURL)
+            put("role", profile.role)
+            put("status", profile.status)
+            if (!profile.phone.isNullOrBlank()) put("phone", profile.phone)
+            if (!profile.expiryDate.isNullOrBlank()) put("expiryDate", profile.expiryDate)
+            put("isUserManager", profile.isUserManager)
+            put("permissions", JSONArray(profile.permissions))
+        }
+        writeJsonText(FILE_ADMIN_PROFILE, obj.toString())
+    }
+
+    fun loadAdminProfile(): UserProfile? {
+        val raw = readJsonText(FILE_ADMIN_PROFILE) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val uid = o.optString("uid")
+            if (uid.isBlank()) return@runCatching null
+            UserProfile(
+                uid = uid,
+                email = o.optString("email"),
+                displayName = o.optString("displayName"),
+                photoURL = o.optString("photoURL").takeIf { it.isNotBlank() && it != "null" },
+                role = o.optString("role").ifBlank { "user" },
+                status = o.optString("status").ifBlank { "active" },
+                phone = o.optString("phone").takeIf { it.isNotBlank() && it != "null" },
+                expiryDate = o.optString("expiryDate").takeIf { it.isNotBlank() && it != "null" },
+                isUserManager = o.optBoolean("isUserManager", false),
+                permissions = jsonArrToList(o.optJSONArray("permissions"))
+            )
+        }.getOrNull()
+    }
+
+    fun clearAdminProfile() {
+        runCatching {
+            file(FILE_ADMIN_PROFILE)?.takeIf { it.exists() }?.delete()
+        }
+    }
+
+    fun saveGmailStatus(status: GmailStatusResult) {
+        val obj = JSONObject().apply {
+            put("connected", status.connected)
+            put("isValid", status.isValid)
+            if (!status.connectedEmail.isNullOrBlank()) put("connectedEmail", status.connectedEmail)
+            if (!status.targetEmail.isNullOrBlank()) put("targetEmail", status.targetEmail)
+            status.messagesTotal?.let { put("messagesTotal", it) }
+            if (!status.lastUpdated.isNullOrBlank()) put("lastUpdated", status.lastUpdated)
+            if (!status.errorDetail.isNullOrBlank()) put("errorDetail", status.errorDetail)
+            if (!status.clientId.isNullOrBlank()) put("clientId", status.clientId)
+            if (!status.clientSecret.isNullOrBlank()) put("clientSecret", status.clientSecret)
+            put("hasRefreshToken", status.hasRefreshToken)
+        }
+        writeJsonText(FILE_GMAIL_STATUS, obj.toString())
+    }
+
+    fun loadGmailStatus(): GmailStatusResult? {
+        val raw = readJsonText(FILE_GMAIL_STATUS) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            GmailStatusResult(
+                connected = o.optBoolean("connected", false),
+                isValid = o.optBoolean("isValid", false),
+                connectedEmail = o.optString("connectedEmail").takeIf { it.isNotBlank() && it != "null" },
+                targetEmail = o.optString("targetEmail").takeIf { it.isNotBlank() && it != "null" },
+                messagesTotal = if (o.has("messagesTotal") && !o.isNull("messagesTotal")) o.optInt("messagesTotal") else null,
+                lastUpdated = o.optString("lastUpdated").takeIf { it.isNotBlank() && it != "null" },
+                errorDetail = o.optString("errorDetail").takeIf { it.isNotBlank() && it != "null" },
+                clientId = o.optString("clientId").takeIf { it.isNotBlank() && it != "null" },
+                clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
+                hasRefreshToken = o.optBoolean("hasRefreshToken", false)
+            )
+        }.getOrNull()
+    }
 
     // ==================== CHUNK META & USER MTIMES ====================
 
