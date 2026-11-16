@@ -85,139 +85,143 @@ fun SelectedContentScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (state.pendingChangesCount > 0) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.Amber.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${state.pendingChangesCount} unsynced change(s)",
-                        color = MovizColors.Amber,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Button(
-                        onClick = onSyncPending,
-                        enabled = !state.isSyncingUsers,
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "selected_content_header") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (state.pendingChangesCount > 0) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.Amber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f))
                     ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${state.pendingChangesCount} unsynced change(s)",
+                                color = MovizColors.Amber,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Button(
+                                onClick = onSyncPending,
+                                enabled = !state.isSyncingUsers,
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color.Black),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
                     }
+                }
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search users by name, phone, email...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MovizColors.Emerald,
+                        unfocusedBorderColor = MovizColors.Border,
+                        focusedContainerColor = MovizColors.BgSurface,
+                        unfocusedContainerColor = MovizColors.BgSurface,
+                        focusedTextColor = MovizColors.TextPrimary,
+                        unfocusedTextColor = MovizColors.TextPrimary
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("selected_content" to "Selected Only", "user" to "User", "all" to "All Roles")
+                        .forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = roleFilter == k,
+                                onClick = { roleFilter = k },
+                                label = { Text(lbl, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                                    selectedLabelColor = MovizColors.Emerald
+                                )
+                            )
+                        }
+                    listOf("all" to "All Status", "active" to "Active", "pending" to "Pending", "expired" to "Expired")
+                        .forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = statusFilter == k,
+                                onClick = { statusFilter = k },
+                                label = { Text(lbl, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
+                                    selectedLabelColor = MovizColors.Sky
+                                )
+                            )
+                        }
                 }
             }
         }
 
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            placeholder = { Text("Search users by name, phone, email...") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MovizColors.Emerald,
-                unfocusedBorderColor = MovizColors.Border,
-                focusedContainerColor = MovizColors.BgSurface,
-                unfocusedContainerColor = MovizColors.BgSurface,
-                focusedTextColor = MovizColors.TextPrimary,
-                unfocusedTextColor = MovizColors.TextPrimary
-            ),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-        )
-
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("selected_content" to "Selected Only", "user" to "User", "all" to "All Roles")
-                .forEach { (k, lbl) ->
-                    FilterChip(
-                        selected = roleFilter == k,
-                        onClick = { roleFilter = k },
-                        label = { Text(lbl, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
-                            selectedLabelColor = MovizColors.Emerald
-                        )
-                    )
-                }
-            listOf("all" to "All Status", "active" to "Active", "pending" to "Pending", "expired" to "Expired")
-                .forEach { (k, lbl) ->
-                    FilterChip(
-                        selected = statusFilter == k,
-                        onClick = { statusFilter = k },
-                        label = { Text(lbl, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
-                            selectedLabelColor = MovizColors.Sky
-                        )
-                    )
-                }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(filteredUsers, key = { it.uid }) { user ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(
-                                    text = if (user.email.endsWith("@moviznow.com")) user.phone ?: "Phone user" else user.email,
-                                    color = MovizColors.TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                StatusBadge(text = user.status.uppercase(), color = statusColor(user.status))
-                                StatusBadge(text = roleLabel(user.role), color = roleColor(user.role))
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+        items(filteredUsers, key = { it.uid }) { user ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MovizColors.BgSurface,
+                border = BorderStroke(1.dp, MovizColors.Border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(user.effectiveName, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Text(
-                                text = "${user.assignedContent.size} assigned item(s)",
-                                color = MovizColors.Emerald,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                text = if (user.email.endsWith("@moviznow.com")) user.phone ?: "Phone user" else user.email,
+                                color = MovizColors.TextSecondary,
+                                fontSize = 12.sp
                             )
-                            OutlinedButton(onClick = { managingUser = user }) {
-                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Manage Access", fontSize = 12.sp)
-                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            StatusBadge(text = user.status.uppercase(), color = statusColor(user.status))
+                            StatusBadge(text = roleLabel(user.role), color = roleColor(user.role))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${user.assignedContent.size} assigned item(s)",
+                            color = MovizColors.Emerald,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        OutlinedButton(onClick = { managingUser = user }) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Manage Access", fontSize = 12.sp)
                         }
                     }
                 }

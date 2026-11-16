@@ -268,363 +268,367 @@ fun UsersScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Web-Parity Admin User Tools Toolbar
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { showCreateUserModal = true },
-                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text(" Create User", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = {
-                    onLoadWhitelist()
-                    showWhitelistModal = true
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
-                Text(" Whitelist (${state.whitelistEntries.size})", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = { showGoogleContactsModal = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                Text(" Google Contacts", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = { showMergeUsersModal = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
-                Text(" Merge 2 Users", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = {
-                    onLoadChunkMeta()
-                    showChunkMetaModal = true
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.Storage, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
-                Text(" ChunkMeta", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = { onRefreshUsersDelta(false) },
-                enabled = !state.isRefreshing,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
-                Text(" Delta", fontSize = 12.sp, color = MovizColors.Emerald)
-            }
-            OutlinedButton(
-                onClick = { onRefreshUsersDelta(true) },
-                enabled = !state.isRefreshing,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(Icons.Default.Sync, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
-                Text(" Full", fontSize = 12.sp, color = MovizColors.Amber)
-            }
-        }
-
-        if (state.managedByFilterUid != null) {
-            val mgr = state.users.find { it.uid == state.managedByFilterUid }
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.Sky.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f))
-            ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "users_header") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Web-Parity Admin User Tools Toolbar
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Managed by: ${mgr?.effectiveName ?: state.managedByFilterUid}",
-                        color = MovizColors.Sky,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
-                    TextButton(onClick = onClearManagedByFilter) {
-                        Text("Clear", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                    Button(
+                        onClick = { showCreateUserModal = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Create User", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onLoadWhitelist()
+                            showWhitelistModal = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                        Text(" Whitelist (${state.whitelistEntries.size})", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showGoogleContactsModal = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
+                        Text(" Google Contacts", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showMergeUsersModal = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                        Text(" Merge 2 Users", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onLoadChunkMeta()
+                            showChunkMetaModal = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Storage, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
+                        Text(" ChunkMeta", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onRefreshUsersDelta(false) },
+                        enabled = !state.isRefreshing,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                        Text(" Delta", fontSize = 12.sp, color = MovizColors.Emerald)
+                    }
+                    OutlinedButton(
+                        onClick = { onRefreshUsersDelta(true) },
+                        enabled = !state.isRefreshing,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                        Text(" Full", fontSize = 12.sp, color = MovizColors.Amber)
                     }
                 }
-            }
-        }
 
-        if (state.pendingChangesCount > 0) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.Emerald.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f))
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (state.managedByFilterUid != null) {
+                    val mgr = state.users.find { it.uid == state.managedByFilterUid }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.Sky.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f))
                     ) {
-                        Text(
-                            text = "${state.pendingChangesCount} unsynced user edit(s)",
-                            color = MovizColors.Emerald,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Button(
-                            onClick = onSyncPending,
-                            enabled = !state.isSyncingUsers,
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onOpenPendingReview,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text("Review Queue", fontSize = 11.sp, color = MovizColors.Sky) }
-                        OutlinedButton(
-                            onClick = onDiscardPending,
-                            border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.45f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text("Discard All", fontSize = 11.sp, color = MovizColors.Red) }
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search name, email, phone, city, UID...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = null)
-                        }
-                    }
-                },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MovizColors.Emerald,
-                    unfocusedBorderColor = MovizColors.Border,
-                    focusedContainerColor = MovizColors.BgSurface,
-                    unfocusedContainerColor = MovizColors.BgSurface,
-                    focusedTextColor = MovizColors.TextPrimary,
-                    unfocusedTextColor = MovizColors.TextPrimary
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-            )
-
-            IconButton(
-                onClick = {
-                    selectionMode = !selectionMode
-                    if (!selectionMode) selectedUids = emptySet()
-                }
-            ) {
-                Icon(
-                    Icons.Default.CheckBox,
-                    contentDescription = "Bulk Select",
-                    tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary
-                )
-            }
-        }
-
-        if (selectionMode) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.BgElevated,
-                border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f))
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("${selectedUids.size} selected", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = {
-                                selectedUids = filteredUsers.filter { it.role != "owner" }.map { it.uid }.toSet()
-                            }) { Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald) }
-                            TextButton(onClick = { selectedUids = emptySet() }) {
-                                Text("Clear", fontSize = 11.sp, color = MovizColors.TextSecondary)
+                            Text(
+                                text = "Managed by: ${mgr?.effectiveName ?: state.managedByFilterUid}",
+                                color = MovizColors.Sky,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            TextButton(onClick = onClearManagedByFilter) {
+                                Text("Clear", color = MovizColors.TextPrimary, fontSize = 12.sp)
                             }
                         }
                     }
-                    if (selectedUids.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(onClick = {
-                                onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("role" to "basic") })
-                            }) { Text("Set Basic", fontSize = 11.sp) }
+                }
 
-                            OutlinedButton(onClick = {
-                                onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("role" to "vip") })
-                            }) { Text("Set VIP", fontSize = 11.sp, color = MovizColors.Amber) }
-
-                            OutlinedButton(onClick = {
-                                onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("status" to "active") })
-                            }) { Text("Set Active", fontSize = 11.sp, color = MovizColors.Emerald) }
-
-                            OutlinedButton(onClick = {
-                                onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("status" to "suspended") })
-                            }) { Text("Suspend", fontSize = 11.sp, color = MovizColors.Red) }
-
-                            OutlinedButton(onClick = {
-                                val map = selectedUids.associateWith { uid ->
-                                    val u = state.users.find { it.uid == uid }
-                                    mapOf<String, Any?>(
-                                        "status" to "active",
-                                        "expiryDate" to ChunkCodec.addDaysToExpiryIso(u?.expiryDate, 7)
-                                    )
+                if (state.pendingChangesCount > 0) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.Emerald.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f))
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${state.pendingChangesCount} unsynced user edit(s)",
+                                    color = MovizColors.Emerald,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Button(
+                                    onClick = onSyncPending,
+                                    enabled = !state.isSyncingUsers,
+                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
-                                onQueueBulkUserUpdates(map)
-                            }) { Text("+7d", fontSize = 11.sp, color = MovizColors.Sky) }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onOpenPendingReview,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Review Queue", fontSize = 11.sp, color = MovizColors.Sky) }
+                                OutlinedButton(
+                                    onClick = onDiscardPending,
+                                    border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.45f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Discard All", fontSize = 11.sp, color = MovizColors.Red) }
+                            }
+                        }
+                    }
+                }
 
-                            OutlinedButton(onClick = {
-                                val map = selectedUids.associateWith { uid ->
-                                    val u = state.users.find { it.uid == uid }
-                                    mapOf<String, Any?>(
-                                        "status" to "active",
-                                        "expiryDate" to ChunkCodec.extendExpiryIso(u?.expiryDate, 1)
-                                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search name, email, phone, city, UID...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = null)
                                 }
-                                onQueueBulkUserUpdates(map)
-                            }) { Text("+1M", fontSize = 11.sp, color = MovizColors.Emerald) }
+                            }
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MovizColors.Emerald,
+                            unfocusedBorderColor = MovizColors.Border,
+                            focusedContainerColor = MovizColors.BgSurface,
+                            unfocusedContainerColor = MovizColors.BgSurface,
+                            focusedTextColor = MovizColors.TextPrimary,
+                            unfocusedTextColor = MovizColors.TextPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
 
-                            OutlinedButton(
-                                onClick = { showBulkDeleteConfirm = true },
-                                border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
-                            ) { Text("Delete (${selectedUids.size})", fontSize = 11.sp, color = MovizColors.Red) }
+                    IconButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedUids = emptySet()
+                        }
+                    ) {
+                        Icon(
+                            Icons.Default.CheckBox,
+                            contentDescription = "Bulk Select",
+                            tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary
+                        )
+                    }
+                }
+
+                if (selectionMode) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${selectedUids.size} selected", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = {
+                                        selectedUids = filteredUsers.filter { it.role != "owner" }.map { it.uid }.toSet()
+                                    }) { Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald) }
+                                    TextButton(onClick = { selectedUids = emptySet() }) {
+                                        Text("Clear", fontSize = 11.sp, color = MovizColors.TextSecondary)
+                                    }
+                                }
+                            }
+                            if (selectedUids.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(onClick = {
+                                        onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("role" to "basic") })
+                                    }) { Text("Set Basic", fontSize = 11.sp) }
+
+                                    OutlinedButton(onClick = {
+                                        onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("role" to "vip") })
+                                    }) { Text("Set VIP", fontSize = 11.sp, color = MovizColors.Amber) }
+
+                                    OutlinedButton(onClick = {
+                                        onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("status" to "active") })
+                                    }) { Text("Set Active", fontSize = 11.sp, color = MovizColors.Emerald) }
+
+                                    OutlinedButton(onClick = {
+                                        onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("status" to "suspended") })
+                                    }) { Text("Suspend", fontSize = 11.sp, color = MovizColors.Red) }
+
+                                    OutlinedButton(onClick = {
+                                        val map = selectedUids.associateWith { uid ->
+                                            val u = state.users.find { it.uid == uid }
+                                            mapOf<String, Any?>(
+                                                "status" to "active",
+                                                "expiryDate" to ChunkCodec.addDaysToExpiryIso(u?.expiryDate, 7)
+                                            )
+                                        }
+                                        onQueueBulkUserUpdates(map)
+                                    }) { Text("+7d", fontSize = 11.sp, color = MovizColors.Sky) }
+
+                                    OutlinedButton(onClick = {
+                                        val map = selectedUids.associateWith { uid ->
+                                            val u = state.users.find { it.uid == uid }
+                                            mapOf<String, Any?>(
+                                                "status" to "active",
+                                                "expiryDate" to ChunkCodec.extendExpiryIso(u?.expiryDate, 1)
+                                            )
+                                        }
+                                        onQueueBulkUserUpdates(map)
+                                    }) { Text("+1M", fontSize = 11.sp, color = MovizColors.Emerald) }
+
+                                    OutlinedButton(
+                                        onClick = { showBulkDeleteConfirm = true },
+                                        border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
+                                    ) { Text("Delete (${selectedUids.size})", fontSize = 11.sp, color = MovizColors.Red) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Main Filter Chips
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    UserFilter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = activeFilter == filter,
+                            onClick = { activeFilter = filter },
+                            label = { Text(filter.label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                                selectedLabelColor = MovizColors.Emerald,
+                                containerColor = MovizColors.BgSurface,
+                                labelColor = MovizColors.TextSecondary
+                            )
+                        )
+                    }
+                }
+
+                // Language Filter + Hide Anonymous/Invalid Toggle
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = hideAnonymousInvalid,
+                        onClick = { hideAnonymousInvalid = !hideAnonymousInvalid },
+                        leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(13.dp)) },
+                        label = { Text(if (hideAnonymousInvalid) "Hiding Anon/Invalid" else "Showing All Docs", fontSize = 10.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MovizColors.Amber.copy(alpha = 0.18f),
+                            selectedLabelColor = MovizColors.Amber
+                        )
+                    )
+                    listOf("all" to "Lang: All", "en" to "EN", "ur" to "Urdu", "ur-roman" to "Roman", "not_set" to "No Lang").forEach { (k, lbl) ->
+                        FilterChip(
+                            selected = langFilter == k,
+                            onClick = { langFilter = k },
+                            label = { Text(lbl, fontSize = 10.sp) }
+                        )
+                    }
+                }
+
+                // Sort Selector + Count
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${filteredUsers.size} user(s)",
+                        color = MovizColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Sort, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(14.dp))
+                        UserSort.entries.forEach { sort ->
+                            TextButton(
+                                onClick = { activeSort = sort },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    sort.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (activeSort == sort) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (activeSort == sort) MovizColors.Emerald else MovizColors.TextMuted
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Main Filter Chips
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            UserFilter.entries.forEach { filter ->
-                FilterChip(
-                    selected = activeFilter == filter,
-                    onClick = { activeFilter = filter },
-                    label = { Text(filter.label, fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
-                        selectedLabelColor = MovizColors.Emerald,
-                        containerColor = MovizColors.BgSurface,
-                        labelColor = MovizColors.TextSecondary
-                    )
-                )
-            }
-        }
-
-        // Language Filter + Hide Anonymous/Invalid Toggle
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = hideAnonymousInvalid,
-                onClick = { hideAnonymousInvalid = !hideAnonymousInvalid },
-                leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(13.dp)) },
-                label = { Text(if (hideAnonymousInvalid) "Hiding Anon/Invalid" else "Showing All Docs", fontSize = 10.sp) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MovizColors.Amber.copy(alpha = 0.18f),
-                    selectedLabelColor = MovizColors.Amber
-                )
-            )
-            listOf("all" to "Lang: All", "en" to "EN", "ur" to "Urdu", "ur-roman" to "Roman", "not_set" to "No Lang").forEach { (k, lbl) ->
-                FilterChip(
-                    selected = langFilter == k,
-                    onClick = { langFilter = k },
-                    label = { Text(lbl, fontSize = 10.sp) }
-                )
-            }
-        }
-
-        // Sort Selector + Count
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "${filteredUsers.size} user(s)",
-                color = MovizColors.TextMuted,
-                fontSize = 11.sp
-            )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.Sort, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(14.dp))
-                UserSort.entries.forEach { sort ->
-                    TextButton(
-                        onClick = { activeSort = sort },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            sort.label,
-                            fontSize = 11.sp,
-                            fontWeight = if (activeSort == sort) FontWeight.Bold else FontWeight.Normal,
-                            color = if (activeSort == sort) MovizColors.Emerald else MovizColors.TextMuted
-                        )
-                    }
-                }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(filteredUsers, key = { it.uid }) { user ->
+        items(filteredUsers, key = { it.uid }) { user ->
+            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 UserAdminCard(
                     user = user,
                     allUsers = state.users,
