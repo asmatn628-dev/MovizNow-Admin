@@ -16,8 +16,8 @@ android {
         applicationId = "com.moviznow.admin"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "5.4.4-admin"
+        versionCode = 4
+        versionName = "5.4.6-admin"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -44,8 +44,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            val enableMinify = (project.findProperty("enableMinify") as? String)?.toBoolean() ?: true
+            isMinifyEnabled = enableMinify
+            isShrinkResources = enableMinify
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             signingConfig = signingConfigs.getByName("releaseConfig")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
