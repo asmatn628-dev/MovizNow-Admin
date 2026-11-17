@@ -342,7 +342,11 @@ fun ContentScreen(
             }
         }
     ) { innerPadding ->
-        val tabsBar: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MovizColors.BgSurface,
@@ -369,563 +373,551 @@ fun ContentScreen(
                     )
                 }
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
             when (selectedTab) {
                 0 -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 84.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    // Web-Parity Content Tools Bar
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        item(key = "catalog_header") {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                tabsBar()
+                        Button(
+                            onClick = { editingContent = ContentItem() },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Add Content", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                linkCheckerTargetItem = null
+                                linkCheckerSeasonNum = null
+                                linkCheckerInitQuery = null
+                                linkCheckerInitMode = "urls"
+                                linkCheckerAutoWaterfall = false
+                                showLinkCheckerModal = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
+                            Text(" LinkChecker", fontSize = 12.sp, color = MovizColors.Sky)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                batchPreselectedIds = emptySet()
+                                showBatchFetchModal = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                            Text(" Batch Fetch", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showAdjustOrderModal = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.SwapVert, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                            Text(" Adjust Order", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showUpgradeAlertsModal = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
+                            Text(" Upgrades", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showMergeDuplicatesModal = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
+                            Text(" Duplicates", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { telegramTargetTitle = "" },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
+                            Text(" TG DL", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showDomainSettingsModal = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp))
+                            Text(" Domains", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showGitHubExportModal = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Cyan, modifier = Modifier.size(15.dp))
+                            Text(" Export", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { onRefreshCatalogDelta(false) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                            Text(" Delta", fontSize = 12.sp, color = MovizColors.Emerald)
+                        }
+                        OutlinedButton(
+                            onClick = { onRefreshCatalogDelta(true) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Full Reload", fontSize = 12.sp, color = MovizColors.Amber)
+                        }
+                    }
 
-                                // Web-Parity Content Tools Bar
+                    val pendingContentTotal = state.pendingContentChangesCount + state.pendingTaxonomyChangesCount
+                    if (pendingContentTotal > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.Amber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = { editingContent = ContentItem() },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Text(" Add Content", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            linkCheckerTargetItem = null
-                                            linkCheckerSeasonNum = null
-                                            linkCheckerInitQuery = null
-                                            linkCheckerInitMode = "urls"
-                                            linkCheckerAutoWaterfall = false
-                                            showLinkCheckerModal = true
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Link, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                                        Text(" LinkChecker", fontSize = 12.sp, color = MovizColors.Sky)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            batchPreselectedIds = emptySet()
-                                            showBatchFetchModal = true
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
-                                        Text(" Batch Fetch", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showAdjustOrderModal = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.SwapVert, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
-                                        Text(" Adjust Order", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showUpgradeAlertsModal = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Bolt, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
-                                        Text(" Upgrades", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showMergeDuplicatesModal = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
-                                        Text(" Duplicates", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { telegramTargetTitle = "" },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                                        Text(" TG DL", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showDomainSettingsModal = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Settings, contentDescription = null, tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp))
-                                        Text(" Domains", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showGitHubExportModal = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Cyan, modifier = Modifier.size(15.dp))
-                                        Text(" Export", fontSize = 12.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onRefreshCatalogDelta(false) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
-                                        Text(" Delta", fontSize = 12.sp, color = MovizColors.Emerald)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onRefreshCatalogDelta(true) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Full Reload", fontSize = 12.sp, color = MovizColors.Amber)
-                                    }
-                                }
-
-                                val pendingContentTotal = state.pendingContentChangesCount + state.pendingTaxonomyChangesCount
-                                if (pendingContentTotal > 0) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MovizColors.Amber.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f))
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    "$pendingContentTotal pending catalog/taxonomy edit(s)",
-                                                    color = MovizColors.Amber,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Button(
-                                                    onClick = onSyncPendingContent,
-                                                    enabled = !state.isSyncingContent,
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                ) {
-                                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                    Text(if (state.isSyncingContent) " Syncing..." else " Sync Now", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                                }
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(onClick = onOpenPendingReview, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
-                                                    Text("Review Queue", fontSize = 11.sp, color = MovizColors.TextPrimary)
-                                                }
-                                                TextButton(onClick = onDiscardPendingContent, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                                    Text("Discard All", fontSize = 11.sp, color = MovizColors.Red)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        placeholder = { Text("Search movies, series, alt title, year...") },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                        trailingIcon = {
-                                            if (searchQuery.isNotEmpty()) {
-                                                IconButton(onClick = { searchQuery = "" }) {
-                                                    Icon(Icons.Default.Close, contentDescription = null)
-                                                }
-                                            }
-                                        },
-                                        singleLine = true,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = MovizColors.Emerald,
-                                            unfocusedBorderColor = MovizColors.Border,
-                                            focusedContainerColor = MovizColors.BgSurface,
-                                            unfocusedContainerColor = MovizColors.BgSurface,
-                                            focusedTextColor = MovizColors.TextPrimary,
-                                            unfocusedTextColor = MovizColors.TextPrimary
-                                        ),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            selectionMode = !selectionMode
-                                            if (!selectionMode) selectedIds = emptySet()
-                                        }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.CheckBox,
-                                            contentDescription = "Bulk Select",
-                                            tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary
-                                        )
-                                    }
-                                }
-
-                                if (liveSearchSuggestions.isNotEmpty()) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MovizColors.BgElevated,
-                                        border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f))
-                                    ) {
-                                        Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            liveSearchSuggestions.forEach { sug ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable {
-                                                            searchQuery = ""
-                                                            editingContent = sug
-                                                        }
-                                                        .padding(4.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (sug.posterUrl.isNotBlank()) {
-                                                        AsyncImage(
-                                                            model = sug.posterUrl,
-                                                            contentDescription = sug.title,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier
-                                                                .width(26.dp)
-                                                                .height(36.dp)
-                                                                .clip(RoundedCornerShape(4.dp))
-                                                        )
-                                                    }
-                                                    Text(
-                                                        "${sug.title} (${sug.year})",
-                                                        color = MovizColors.TextPrimary,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.weight(1f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    StatusBadge(text = sug.type.uppercase(), color = MovizColors.Sky)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${filteredCatalog.size} item(s) matching",
-                                        color = MovizColors.TextSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        "$pendingContentTotal pending catalog/taxonomy edit(s)",
+                                        color = MovizColors.Amber,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        FilterChip(
-                                            selected = showAdvancedFilters,
-                                            onClick = { showAdvancedFilters = !showAdvancedFilters },
-                                            label = { Text("Filters", fontSize = 10.sp) }
-                                        )
-                                        if (hasActiveFilters) {
-                                            TextButton(
-                                                onClick = {
-                                                    searchQuery = ""
-                                                    typeFilter = "all"
-                                                    missingFilter = "none"
-                                                    missingThisOneOnly = false
-                                                    showDuplicatesOnly = false
-                                                    yearFilter = ""
-                                                    genreFilter = ""
-                                                    languageFilter = ""
-                                                    qualityFilter = ""
-                                                    addedByFilter = ""
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(26.dp)
-                                            ) {
-                                                Text("Clear Filters", fontSize = 10.sp, color = MovizColors.Red)
-                                            }
-                                        }
+                                    Button(
+                                        onClick = onSyncPendingContent,
+                                        enabled = !state.isSyncingContent,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(if (state.isSyncingContent) " Syncing..." else " Sync Now", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = onOpenPendingReview, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                                        Text("Review Queue", fontSize = 11.sp, color = MovizColors.TextPrimary)
+                                    }
+                                    TextButton(onClick = onDiscardPendingContent, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        Text("Discard All", fontSize = 11.sp, color = MovizColors.Red)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                                if (showAdvancedFilters) {
-                                    Surface(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search movies, series, alt title, year...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = null)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MovizColors.Emerald,
+                                unfocusedBorderColor = MovizColors.Border,
+                                focusedContainerColor = MovizColors.BgSurface,
+                                unfocusedContainerColor = MovizColors.BgSurface,
+                                focusedTextColor = MovizColors.TextPrimary,
+                                unfocusedTextColor = MovizColors.TextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                selectionMode = !selectionMode
+                                if (!selectionMode) selectedIds = emptySet()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.CheckBox,
+                                contentDescription = "Bulk Select",
+                                tint = if (selectionMode) MovizColors.Emerald else MovizColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    if (liveSearchSuggestions.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f))
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                liveSearchSuggestions.forEach { sug ->
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MovizColors.BgElevated,
-                                        border = BorderStroke(1.dp, MovizColors.Border)
+                                            .clickable {
+                                                searchQuery = ""
+                                                editingContent = sug
+                                            }
+                                            .padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (uniqueYears.isNotEmpty()) {
-                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Year:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                    FilterChip(selected = yearFilter.isBlank(), onClick = { yearFilter = "" }, label = { Text("All", fontSize = 10.sp) })
-                                                    uniqueYears.take(15).forEach { y ->
-                                                        val ys = y.toString()
-                                                        FilterChip(selected = yearFilter == ys, onClick = { yearFilter = if (yearFilter == ys) "" else ys }, label = { Text(ys, fontSize = 10.sp) })
-                                                    }
-                                                }
-                                            }
-                                            if (state.genres.isNotEmpty()) {
-                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Genre:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                    FilterChip(selected = genreFilter.isBlank(), onClick = { genreFilter = "" }, label = { Text("All", fontSize = 10.sp) })
-                                                    state.genres.forEach { g ->
-                                                        FilterChip(selected = genreFilter == g.id, onClick = { genreFilter = if (genreFilter == g.id) "" else g.id }, label = { Text(g.name, fontSize = 10.sp) })
-                                                    }
-                                                }
-                                            }
-                                            if (state.languages.isNotEmpty()) {
-                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Lang:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                    FilterChip(selected = languageFilter.isBlank(), onClick = { languageFilter = "" }, label = { Text("All", fontSize = 10.sp) })
-                                                    state.languages.forEach { l ->
-                                                        FilterChip(selected = languageFilter == l.id, onClick = { languageFilter = if (languageFilter == l.id) "" else l.id }, label = { Text(l.name, fontSize = 10.sp) })
-                                                    }
-                                                }
-                                            }
-                                            if (state.qualities.isNotEmpty()) {
-                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Quality:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                    FilterChip(selected = qualityFilter.isBlank(), onClick = { qualityFilter = "" }, label = { Text("All", fontSize = 10.sp) })
-                                                    state.qualities.forEach { q ->
-                                                        FilterChip(selected = qualityFilter == q.id, onClick = { qualityFilter = if (qualityFilter == q.id) "" else q.id }, label = { Text(q.name, fontSize = 10.sp) })
-                                                    }
-                                                }
-                                            }
-                                            if (isPrivilegedAdmin && uniqueAddedByNames.isNotEmpty()) {
-                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Added By:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                    FilterChip(selected = addedByFilter.isBlank(), onClick = { addedByFilter = "" }, label = { Text("All", fontSize = 10.sp) })
-                                                    uniqueAddedByNames.forEach { nm ->
-                                                        FilterChip(selected = addedByFilter == nm, onClick = { addedByFilter = if (addedByFilter == nm) "" else nm }, label = { Text(nm, fontSize = 10.sp) })
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (selectionMode) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MovizColors.BgElevated,
-                                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f))
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("${selectedIds.size} selected", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    TextButton(onClick = { selectedIds = filteredCatalog.map { it.id }.toSet() }) {
-                                                        Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald)
-                                                    }
-                                                    if (selectedIds.size >= 2) {
-                                                        TextButton(onClick = {
-                                                            val indices = filteredCatalog.mapIndexedNotNull { idx, it -> if (selectedIds.contains(it.id)) idx else null }
-                                                            if (indices.size >= 2) {
-                                                                val minIdx = indices.min()
-                                                                val maxIdx = indices.max()
-                                                                selectedIds = selectedIds + filteredCatalog.subList(minIdx, maxIdx + 1).map { it.id }
-                                                            }
-                                                        }) {
-                                                            Text("Select Between", fontSize = 11.sp, color = MovizColors.Sky)
-                                                        }
-                                                    }
-                                                    TextButton(onClick = { selectedIds = emptySet() }) {
-                                                        Text("Clear", fontSize = 11.sp, color = MovizColors.TextSecondary)
-                                                    }
-                                                }
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                OutlinedTextField(
-                                                    value = rangeFromInput,
-                                                    onValueChange = { rangeFromInput = it.filter { ch -> ch.isDigit() } },
-                                                    label = { Text("From #") },
-                                                    singleLine = true,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    modifier = Modifier.width(74.dp)
-                                                )
-                                                OutlinedTextField(
-                                                    value = rangeToInput,
-                                                    onValueChange = { rangeToInput = it.filter { ch -> ch.isDigit() } },
-                                                    label = { Text("To #") },
-                                                    singleLine = true,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    modifier = Modifier.width(74.dp)
-                                                )
-                                                OutlinedButton(onClick = {
-                                                    val start = ((rangeFromInput.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
-                                                    val end = ((rangeToInput.toIntOrNull() ?: filteredCatalog.size) - 1).coerceAtMost(filteredCatalog.lastIndex)
-                                                    if (start <= end && filteredCatalog.isNotEmpty()) {
-                                                        selectedIds = selectedIds + filteredCatalog.subList(start, end + 1).map { it.id }
-                                                    }
-                                                }) { Text("Select Range", fontSize = 11.sp, color = MovizColors.Sky) }
-                                            }
-                                            if (selectedIds.isNotEmpty()) {
-                                                Row(
-                                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "published") }) {
-                                                        Text("Publish", fontSize = 11.sp, color = MovizColors.Emerald)
-                                                    }
-                                                    OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "draft") }) {
-                                                        Text("Draft", fontSize = 11.sp, color = MovizColors.Amber)
-                                                    }
-                                                    OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "selected_content") }) {
-                                                        Text("Selected", fontSize = 11.sp, color = MovizColors.Sky)
-                                                    }
-                                                    OutlinedButton(onClick = {
-                                                        batchPreselectedIds = selectedIds
-                                                        showBatchFetchModal = true
-                                                    }) {
-                                                        Text("Batch Fetch (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Emerald)
-                                                    }
-                                                    OutlinedButton(onClick = {
-                                                        val qLines = filteredCatalog.filter { selectedIds.contains(it.id) }
-                                                            .joinToString("\n") { "${it.title} (${it.year})" }
-                                                        linkCheckerTargetItem = null
-                                                        linkCheckerSeasonNum = null
-                                                        linkCheckerInitQuery = qLines
-                                                        linkCheckerInitMode = "waterfall"
-                                                        linkCheckerAutoWaterfall = true
-                                                        showLinkCheckerModal = true
-                                                    }) {
-                                                        Text("Waterfall Links", fontSize = 11.sp, color = MovizColors.Cyan)
-                                                    }
-                                                    if (selectedIds.size >= 2) {
-                                                        OutlinedButton(onClick = {
-                                                            onMergeContents(selectedIds, null, null)
-                                                            selectedIds = emptySet()
-                                                        }) {
-                                                            Text("Merge (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Purple)
-                                                        }
-                                                    }
-                                                    OutlinedButton(
-                                                        onClick = { showBulkDeleteConfirm = true },
-                                                        border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
-                                                    ) {
-                                                        Text("Delete (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Red)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Primary Type/Status + Duplicate + Sort Chips
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        "all" to "All",
-                                        "movie" to "Movies",
-                                        "series" to "Series",
-                                        "published" to "Published",
-                                        "draft" to "Drafts",
-                                        "selected_content" to "Selected",
-                                        "upcoming" to "Upcoming",
-                                        "missing_media" to "Missing Media"
-                                    ).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = typeFilter == key,
-                                            onClick = { typeFilter = key },
-                                            label = { Text(label, fontSize = 11.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
-                                                selectedLabelColor = MovizColors.Emerald,
-                                                containerColor = MovizColors.BgSurface,
-                                                labelColor = MovizColors.TextSecondary
+                                        if (sug.posterUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = sug.posterUrl,
+                                                contentDescription = sug.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .width(26.dp)
+                                                    .height(36.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
                                             )
+                                        }
+                                        Text(
+                                            "${sug.title} (${sug.year})",
+                                            color = MovizColors.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                    FilterChip(
-                                        selected = showDuplicatesOnly,
-                                        onClick = { showDuplicatesOnly = !showDuplicatesOnly },
-                                        label = { Text("Duplicates (${duplicateKeysSet.size})", fontSize = 11.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MovizColors.Purple.copy(alpha = 0.22f),
-                                            selectedLabelColor = MovizColors.Purple
-                                        )
-                                    )
-                                    listOf("default" to "Default", "reverse" to "Reverse", "newest" to "Newest", "oldest" to "Oldest").forEach { (k, lbl) ->
-                                        FilterChip(
-                                            selected = sortMode == k,
-                                            onClick = { sortMode = k },
-                                            label = { Text(lbl, fontSize = 11.sp) }
-                                        )
+                                        StatusBadge(text = sug.type.uppercase(), color = MovizColors.Sky)
                                     }
                                 }
+                            }
+                        }
+                    }
 
-                                // Missing Quality / Field Filter Strip + "This One Only"
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${filteredCatalog.size} item(s) matching",
+                            color = MovizColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = showAdvancedFilters,
+                                onClick = { showAdvancedFilters = !showAdvancedFilters },
+                                label = { Text("Filters", fontSize = 10.sp) }
+                            )
+                            if (hasActiveFilters) {
+                                TextButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        typeFilter = "all"
+                                        missingFilter = "none"
+                                        missingThisOneOnly = false
+                                        showDuplicatesOnly = false
+                                        yearFilter = ""
+                                        genreFilter = ""
+                                        languageFilter = ""
+                                        qualityFilter = ""
+                                        addedByFilter = ""
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
                                 ) {
-                                    listOf(
-                                        "none" to "Any Field",
-                                        "missing" to "Has Missing",
-                                        "complete" to "Complete",
-                                        "480p" to "No 480p",
-                                        "720p" to "No 720p",
-                                        "1080p" to "No 1080p",
-                                        "genre" to "No Genre",
-                                        "language" to "No Lang",
-                                        "quality" to "No Quality",
-                                        "poster" to "No Poster",
-                                        "year" to "No Year",
-                                        "disabled" to "Disabled"
-                                    ).forEach { (k, lbl) ->
-                                        FilterChip(
-                                            selected = missingFilter == k,
-                                            onClick = { missingFilter = k },
-                                            label = { Text(lbl, fontSize = 10.sp) }
-                                        )
+                                    Text("Clear Filters", fontSize = 10.sp, color = MovizColors.Red)
+                                }
+                            }
+                        }
+                    }
+
+                    if (showAdvancedFilters) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, MovizColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (uniqueYears.isNotEmpty()) {
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Year:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        FilterChip(selected = yearFilter.isBlank(), onClick = { yearFilter = "" }, label = { Text("All", fontSize = 10.sp) })
+                                        uniqueYears.take(15).forEach { y ->
+                                            val ys = y.toString()
+                                            FilterChip(selected = yearFilter == ys, onClick = { yearFilter = if (yearFilter == ys) "" else ys }, label = { Text(ys, fontSize = 10.sp) })
+                                        }
                                     }
-                                    if (missingFilter != "none" && missingFilter != "missing" && missingFilter != "complete" && missingFilter != "disabled") {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.clickable { missingThisOneOnly = !missingThisOneOnly }
-                                        ) {
-                                            Checkbox(checked = missingThisOneOnly, onCheckedChange = { missingThisOneOnly = it }, modifier = Modifier.size(26.dp))
-                                            Text("This One Only", color = MovizColors.Amber, fontSize = 11.sp)
+                                }
+                                if (state.genres.isNotEmpty()) {
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Genre:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        FilterChip(selected = genreFilter.isBlank(), onClick = { genreFilter = "" }, label = { Text("All", fontSize = 10.sp) })
+                                        state.genres.forEach { g ->
+                                            FilterChip(selected = genreFilter == g.id, onClick = { genreFilter = if (genreFilter == g.id) "" else g.id }, label = { Text(g.name, fontSize = 10.sp) })
+                                        }
+                                    }
+                                }
+                                if (state.languages.isNotEmpty()) {
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Lang:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        FilterChip(selected = languageFilter.isBlank(), onClick = { languageFilter = "" }, label = { Text("All", fontSize = 10.sp) })
+                                        state.languages.forEach { l ->
+                                            FilterChip(selected = languageFilter == l.id, onClick = { languageFilter = if (languageFilter == l.id) "" else l.id }, label = { Text(l.name, fontSize = 10.sp) })
+                                        }
+                                    }
+                                }
+                                if (state.qualities.isNotEmpty()) {
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Quality:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        FilterChip(selected = qualityFilter.isBlank(), onClick = { qualityFilter = "" }, label = { Text("All", fontSize = 10.sp) })
+                                        state.qualities.forEach { q ->
+                                            FilterChip(selected = qualityFilter == q.id, onClick = { qualityFilter = if (qualityFilter == q.id) "" else q.id }, label = { Text(q.name, fontSize = 10.sp) })
+                                        }
+                                    }
+                                }
+                                if (isPrivilegedAdmin && uniqueAddedByNames.isNotEmpty()) {
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Added By:", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        FilterChip(selected = addedByFilter.isBlank(), onClick = { addedByFilter = "" }, label = { Text("All", fontSize = 10.sp) })
+                                        uniqueAddedByNames.forEach { nm ->
+                                            FilterChip(selected = addedByFilter == nm, onClick = { addedByFilter = if (addedByFilter == nm) "" else nm }, label = { Text(nm, fontSize = 10.sp) })
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
+                    if (selectionMode) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${selectedIds.size} selected", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton(onClick = { selectedIds = filteredCatalog.map { it.id }.toSet() }) {
+                                            Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald)
+                                        }
+                                        if (selectedIds.size >= 2) {
+                                            TextButton(onClick = {
+                                                val indices = filteredCatalog.mapIndexedNotNull { idx, it -> if (selectedIds.contains(it.id)) idx else null }
+                                                if (indices.size >= 2) {
+                                                    val minIdx = indices.min()
+                                                    val maxIdx = indices.max()
+                                                    selectedIds = selectedIds + filteredCatalog.subList(minIdx, maxIdx + 1).map { it.id }
+                                                }
+                                            }) {
+                                                Text("Select Between", fontSize = 11.sp, color = MovizColors.Sky)
+                                            }
+                                        }
+                                        TextButton(onClick = { selectedIds = emptySet() }) {
+                                            Text("Clear", fontSize = 11.sp, color = MovizColors.TextSecondary)
+                                        }
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = rangeFromInput,
+                                        onValueChange = { rangeFromInput = it.filter { ch -> ch.isDigit() } },
+                                        label = { Text("From #") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(74.dp)
+                                    )
+                                    OutlinedTextField(
+                                        value = rangeToInput,
+                                        onValueChange = { rangeToInput = it.filter { ch -> ch.isDigit() } },
+                                        label = { Text("To #") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(74.dp)
+                                    )
+                                    OutlinedButton(onClick = {
+                                        val start = ((rangeFromInput.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
+                                        val end = ((rangeToInput.toIntOrNull() ?: filteredCatalog.size) - 1).coerceAtMost(filteredCatalog.lastIndex)
+                                        if (start <= end && filteredCatalog.isNotEmpty()) {
+                                            selectedIds = selectedIds + filteredCatalog.subList(start, end + 1).map { it.id }
+                                        }
+                                    }) { Text("Select Range", fontSize = 11.sp, color = MovizColors.Sky) }
+                                }
+                                if (selectedIds.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "published") }) {
+                                            Text("Publish", fontSize = 11.sp, color = MovizColors.Emerald)
+                                        }
+                                        OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "draft") }) {
+                                            Text("Draft", fontSize = 11.sp, color = MovizColors.Amber)
+                                        }
+                                        OutlinedButton(onClick = { onBulkUpdateStatus(selectedIds, "selected_content") }) {
+                                            Text("Selected", fontSize = 11.sp, color = MovizColors.Sky)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            batchPreselectedIds = selectedIds
+                                            showBatchFetchModal = true
+                                        }) {
+                                            Text("Batch Fetch (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Emerald)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val qLines = filteredCatalog.filter { selectedIds.contains(it.id) }
+                                                .joinToString("\n") { "${it.title} (${it.year})" }
+                                            linkCheckerTargetItem = null
+                                            linkCheckerSeasonNum = null
+                                            linkCheckerInitQuery = qLines
+                                            linkCheckerInitMode = "waterfall"
+                                            linkCheckerAutoWaterfall = true
+                                            showLinkCheckerModal = true
+                                        }) {
+                                            Text("Waterfall Links", fontSize = 11.sp, color = MovizColors.Cyan)
+                                        }
+                                        if (selectedIds.size >= 2) {
+                                            OutlinedButton(onClick = {
+                                                onMergeContents(selectedIds, null, null)
+                                                selectedIds = emptySet()
+                                            }) {
+                                                Text("Merge (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Purple)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showBulkDeleteConfirm = true },
+                                            border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
+                                        ) {
+                                            Text("Delete (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Red)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Primary Type/Status + Duplicate + Sort Chips
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "all" to "All",
+                            "movie" to "Movies",
+                            "series" to "Series",
+                            "published" to "Published",
+                            "draft" to "Drafts",
+                            "selected_content" to "Selected",
+                            "upcoming" to "Upcoming",
+                            "missing_media" to "Missing Media"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = typeFilter == key,
+                                onClick = { typeFilter = key },
+                                label = { Text(label, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                                    selectedLabelColor = MovizColors.Emerald,
+                                    containerColor = MovizColors.BgSurface,
+                                    labelColor = MovizColors.TextSecondary
+                                )
+                            )
+                        }
+                        FilterChip(
+                            selected = showDuplicatesOnly,
+                            onClick = { showDuplicatesOnly = !showDuplicatesOnly },
+                            label = { Text("Duplicates (${duplicateKeysSet.size})", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MovizColors.Purple.copy(alpha = 0.22f),
+                                selectedLabelColor = MovizColors.Purple
+                            )
+                        )
+                        listOf("default" to "Default", "reverse" to "Reverse", "newest" to "Newest", "oldest" to "Oldest").forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = sortMode == k,
+                                onClick = { sortMode = k },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Missing Quality / Field Filter Strip + "This One Only"
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            "none" to "Any Field",
+                            "missing" to "Has Missing",
+                            "complete" to "Complete",
+                            "480p" to "No 480p",
+                            "720p" to "No 720p",
+                            "1080p" to "No 1080p",
+                            "genre" to "No Genre",
+                            "language" to "No Lang",
+                            "quality" to "No Quality",
+                            "poster" to "No Poster",
+                            "year" to "No Year",
+                            "disabled" to "Disabled"
+                        ).forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = missingFilter == k,
+                                onClick = { missingFilter = k },
+                                label = { Text(lbl, fontSize = 10.sp) }
+                            )
+                        }
+                        if (missingFilter != "none" && missingFilter != "missing" && missingFilter != "complete" && missingFilter != "disabled") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { missingThisOneOnly = !missingThisOneOnly }
+                            ) {
+                                Checkbox(checked = missingThisOneOnly, onCheckedChange = { missingThisOneOnly = it }, modifier = Modifier.size(26.dp))
+                                Text("This One Only", color = MovizColors.Amber, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         items(filteredCatalog.take(visibleLimit), key = { it.id }) { item ->
                             val isSelected = selectedIds.contains(item.id)
                             val missingLabels = remember(item) {
@@ -946,7 +938,6 @@ fun ContentScreen(
                                 border = BorderStroke(1.dp, if (isSelected) MovizColors.Emerald else MovizColors.Border),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
                                     .clickable {
                                         if (selectionMode) {
                                             selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
@@ -1187,12 +1178,10 @@ fun ContentScreen(
                             }
                         }
                         if (filteredCatalog.size > visibleLimit) {
-                            item(key = "load_more_btn") {
+                            item {
                                 OutlinedButton(
                                     onClick = { visibleLimit += 50 },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp)
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         "Load More (+50) • Showing $visibleLimit of ${filteredCatalog.size}",
@@ -1207,7 +1196,6 @@ fun ContentScreen(
                 }
 
                 1 -> CollectionsSubTab(
-                    header = tabsBar,
                     collections = state.collections,
                     catalog = state.contentList,
                     onSaveCollection = onSaveCollection,
@@ -1216,7 +1204,6 @@ fun ContentScreen(
                 )
 
                 2 -> TaxonomySubTab(
-                    header = tabsBar,
                     state = state,
                     onOpenManageDialog = { showManageTaxonomyModal = true },
                     onSaveGenre = onSaveGenre,
@@ -1627,7 +1614,6 @@ fun ContentScreen(
 
 @Composable
 private fun CollectionsSubTab(
-    header: @Composable () -> Unit = {},
     collections: List<AppCollection>,
     catalog: List<ContentItem>,
     onSaveCollection: (AppCollection) -> Unit,
@@ -1641,42 +1627,37 @@ private fun CollectionsSubTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "collections_header") {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                header()
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Create Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Collection Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Button(
-                            onClick = {
-                                if (title.isNotBlank()) {
-                                    onSaveCollection(
-                                        AppCollection(
-                                            title = title.trim(),
-                                            description = description.trim().ifBlank { null },
-                                            order = collections.size + 1
-                                        )
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MovizColors.BgSurface,
+                border = BorderStroke(1.dp, MovizColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Create Collection", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Collection Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            if (title.isNotBlank()) {
+                                onSaveCollection(
+                                    AppCollection(
+                                        title = title.trim(),
+                                        description = description.trim().ifBlank { null },
+                                        order = collections.size + 1
                                     )
-                                    title = ""
-                                    description = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Add Collection", fontWeight = FontWeight.Bold) }
-                    }
+                                )
+                                title = ""
+                                description = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add Collection", fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -1685,9 +1666,7 @@ private fun CollectionsSubTab(
                 shape = RoundedCornerShape(12.dp),
                 color = MovizColors.BgSurface,
                 border = BorderStroke(1.dp, MovizColors.Border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
@@ -1764,7 +1743,6 @@ private fun CollectionsSubTab(
 
 @Composable
 private fun TaxonomySubTab(
-    header: @Composable () -> Unit = {},
     state: AdminUiState,
     onOpenManageDialog: () -> Unit,
     onSaveGenre: (String?, String) -> Unit,
@@ -1783,61 +1761,55 @@ private fun TaxonomySubTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        header()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            OutlinedButton(onClick = onOpenManageDialog, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text(" Open Full Taxonomy Modal (Edit / Rename)", fontSize = 12.sp)
-            }
+        OutlinedButton(onClick = onOpenManageDialog, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(" Open Full Taxonomy Modal (Edit / Rename)", fontSize = 12.sp)
+        }
 
-            Text("Genres (${state.genres.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = genreInput, onValueChange = { genreInput = it }, label = { Text("Add Genre") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button(onClick = { if (genreInput.isNotBlank()) { onSaveGenre(null, genreInput.trim()); genreInput = "" } }) { Text("Add") }
+        Text("Genres (${state.genres.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = genreInput, onValueChange = { genreInput = it }, label = { Text("Add Genre") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = { if (genreInput.isNotBlank()) { onSaveGenre(null, genreInput.trim()); genreInput = "" } }) { Text("Add") }
+        }
+        state.genres.forEach { g ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(g.name, color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteGenre(g.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
-            state.genres.forEach { g ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(g.name, color = MovizColors.TextSecondary)
-                    IconButton(onClick = { onDeleteGenre(g.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
-                }
-            }
+        }
 
-            HorizontalDivider(color = MovizColors.Border)
-            Text("Languages (${state.languages.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = langInput, onValueChange = { langInput = it }, label = { Text("Add Language") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button(onClick = { if (langInput.isNotBlank()) { onSaveLanguage(null, langInput.trim()); langInput = "" } }) { Text("Add") }
+        HorizontalDivider(color = MovizColors.Border)
+        Text("Languages (${state.languages.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = langInput, onValueChange = { langInput = it }, label = { Text("Add Language") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = { if (langInput.isNotBlank()) { onSaveLanguage(null, langInput.trim()); langInput = "" } }) { Text("Add") }
+        }
+        state.languages.forEach { l ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(l.name, color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteLanguage(l.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
-            state.languages.forEach { l ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(l.name, color = MovizColors.TextSecondary)
-                    IconButton(onClick = { onDeleteLanguage(l.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
-                }
-            }
+        }
 
-            HorizontalDivider(color = MovizColors.Border)
-            Text("Qualities (${state.qualities.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = qualInput, onValueChange = { qualInput = it }, label = { Text("Quality (4K HDR)") }, singleLine = true, modifier = Modifier.weight(1.3f))
-                OutlinedTextField(value = qualColor, onValueChange = { qualColor = it }, label = { Text("Color Hex") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button(onClick = {
-                    if (qualInput.isNotBlank()) {
-                        onSaveQuality(null, qualInput.trim(), qualColor.trim().ifBlank { "#10B981" })
-                        qualInput = ""
-                    }
-                }) { Text("Add") }
-            }
-            state.qualities.forEach { q ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${q.name}${q.color?.let { " ($it)" } ?: ""}", color = MovizColors.TextSecondary)
-                    IconButton(onClick = { onDeleteQuality(q.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
+        HorizontalDivider(color = MovizColors.Border)
+        Text("Qualities (${state.qualities.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = qualInput, onValueChange = { qualInput = it }, label = { Text("Quality (4K HDR)") }, singleLine = true, modifier = Modifier.weight(1.3f))
+            OutlinedTextField(value = qualColor, onValueChange = { qualColor = it }, label = { Text("Color Hex") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = {
+                if (qualInput.isNotBlank()) {
+                    onSaveQuality(null, qualInput.trim(), qualColor.trim().ifBlank { "#10B981" })
+                    qualInput = ""
                 }
+            }) { Text("Add") }
+        }
+        state.qualities.forEach { q ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${q.name}${q.color?.let { " ($it)" } ?: ""}", color = MovizColors.TextSecondary)
+                IconButton(onClick = { onDeleteQuality(q.id) }) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red) }
             }
         }
     }

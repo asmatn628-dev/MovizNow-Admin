@@ -50,7 +50,6 @@ import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -64,7 +63,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -325,50 +323,40 @@ class AdminViewModel(
 
     private fun checkExistingSession() {
         viewModelScope.launch {
+            MovizNowFirebase.verifyConnection()
+            val settingsPair = runCatching { repo.fetchAppSettings() }.getOrNull()
             val current = repo.getCurrentFirebaseUser()
             if (current == null) {
-                val (settingsPair, cachedGmail) = withContext(Dispatchers.IO) {
-                    val sp = runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
-                    val gm = LocalAdminCache.loadGmailStatus()
-                    sp to gm
-                }
                 _uiState.update {
                     it.copy(
                         isCheckingAuth = false,
                         currentAdmin = null,
-                        appSettings = settingsPair?.first ?: it.appSettings,
-                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData,
-                        gmailStatus = cachedGmail ?: it.gmailStatus
+                        appSettings = settingsPair?.first ?: it.appSettings
                     )
                 }
                 return@launch
             }
-            val profile = withContext(Dispatchers.IO) {
-                repo.buildLocalFallbackAdminProfile(
-                    current.uid,
-                    current.email.orEmpty(),
-                    current.displayName.orEmpty()
-                )
-            } ?: repo.fetchOrBuildAdminProfile(
+            val profile = repo.fetchOrBuildAdminProfile(
                 current.uid,
                 current.email.orEmpty(),
                 current.displayName.orEmpty()
             )
             if (profile != null) {
                 _uiState.update {
-                    it.copy(currentAdmin = profile)
+                    it.copy(
+                        isCheckingAuth = false,
+                        currentAdmin = profile,
+                        appSettings = settingsPair?.first ?: it.appSettings
+                    )
                 }
-                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = true)
+                loadAllAdminData()
             } else {
                 repo.signOut()
-                withContext(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
-                val settingsPair = runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
                 _uiState.update {
                     it.copy(
                         isCheckingAuth = false,
                         currentAdmin = null,
                         appSettings = settingsPair?.first ?: it.appSettings,
-                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData,
                         authError = "Account lacks admin access."
                     )
                 }
@@ -385,9 +373,8 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithEmail(email, password)
             res.onSuccess { adminProfile ->
-                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                loadAllAdminData()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Sign in failed") }
             }
@@ -399,9 +386,8 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithGoogleIdToken(idToken)
             res.onSuccess { adminProfile ->
-                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                loadAllAdminData()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -413,9 +399,8 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithGoogleOAuth(activity)
             res.onSuccess { adminProfile ->
-                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                loadAllAdminData()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -451,7 +436,6 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password)
             res.onSuccess { adminProfile ->
-                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update {
                     it.copy(
                         isLoggingIn = false,
@@ -461,7 +445,7 @@ class AdminViewModel(
                         whatsappLookup = null
                     )
                 }
-                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                loadAllAdminData()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Incorrect password.") }
             }
@@ -488,21 +472,19 @@ class AdminViewModel(
                 val customToken = json.optString("customToken").takeIf { it.isNotBlank() && it != "null" }
                 if (customToken != null) {
                     repo.signInWithCustomToken(customToken).onSuccess { profile ->
-                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                        loadAllAdminData()
                     }.onFailure { err ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = err.message) }
                     }
                 } else {
                     repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password).onSuccess { profile ->
-                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                        loadAllAdminData()
                     }.onFailure { err ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = err.message) }
                     }
@@ -555,11 +537,10 @@ class AdminViewModel(
                     val authRes = if (customToken != null) repo.signInWithCustomToken(customToken)
                     else repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, newPassword)
                     authRes.onSuccess { profile ->
-                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                        loadAllAdminData()
                     }.onFailure { e ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
                     }
@@ -596,7 +577,6 @@ class AdminViewModel(
         scanJob?.cancel()
         linkCheckerJob?.cancel()
         repo.signOut()
-        viewModelScope.launch(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
         _uiState.value = AdminUiState(isCheckingAuth = false)
     }
 
@@ -715,110 +695,62 @@ class AdminViewModel(
         }
     }
 
-    fun loadAllAdminData(
-        isManualRefresh: Boolean = false,
-        forceFull: Boolean = false,
-        cacheOnly: Boolean = !isManualRefresh
-    ) {
+    fun loadAllAdminData(isManualRefresh: Boolean = false, forceFull: Boolean = false) {
         viewModelScope.launch {
-            val (savedBundle, savedUserPending, savedBatchPrefs, cachedGmail) = withContext(Dispatchers.IO) {
-                listOf(
-                    LocalAdminCache.loadPendingContentBundle(),
-                    LocalAdminCache.loadPendingUserUpdates(),
-                    LocalAdminCache.loadBatchMediaPrefs(),
-                    LocalAdminCache.loadGmailStatus()
-                )
-            }.let { list ->
-                @Suppress("UNCHECKED_CAST")
-                QuadrupleLocalCache(
-                    list[0] as LocalAdminCache.PendingContentBundle,
-                    list[1] as Map<String, Map<String, Any?>>,
-                    list[2] as BatchMediaPreferences?,
-                    list[3] as GmailStatusResult?
-                )
-            }
-
-            if (isManualRefresh || !cacheOnly) {
-                _uiState.update {
-                    if (isManualRefresh) {
-                        it.copy(
-                            isRefreshing = true,
-                            pendingContentBundle = savedBundle,
-                            pendingUserUpdates = savedUserPending,
-                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
-                            gmailStatus = cachedGmail ?: it.gmailStatus
-                        )
-                    } else {
-                        it.copy(
-                            isLoading = true,
-                            pendingContentBundle = savedBundle,
-                            pendingUserUpdates = savedUserPending,
-                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
-                            gmailStatus = cachedGmail ?: it.gmailStatus
-                        )
-                    }
+            val savedBundle = LocalAdminCache.loadPendingContentBundle()
+            val savedUserPending = LocalAdminCache.loadPendingUserUpdates()
+            val savedBatchPrefs = LocalAdminCache.loadBatchMediaPrefs()
+            _uiState.update {
+                if (isManualRefresh) {
+                    it.copy(
+                        isRefreshing = true,
+                        pendingContentBundle = savedBundle,
+                        pendingUserUpdates = savedUserPending,
+                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
+                    )
+                } else {
+                    it.copy(
+                        isLoading = true,
+                        pendingContentBundle = savedBundle,
+                        pendingUserUpdates = savedUserPending,
+                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
+                    )
                 }
             }
-
             try {
-                val fbUser = if (isManualRefresh) repo.getCurrentFirebaseUser() else null
-                val adminDef = if (isManualRefresh && fbUser != null) {
-                    async {
-                        runCatching {
-                            repo.fetchOrBuildAdminProfile(
-                                fbUser.uid,
-                                fbUser.email.orEmpty(),
-                                fbUser.displayName.orEmpty()
-                            )
-                        }.getOrNull()
-                    }
-                } else null
                 val usersDef = async {
-                    runCatching {
-                        repo.deltaRefreshUsers(
-                            manual = isManualRefresh,
-                            forceFull = forceFull,
-                            cacheOnly = cacheOnly
-                        )
-                    }.getOrNull()
+                    runCatching { repo.deltaRefreshUsers(manual = isManualRefresh, forceFull = forceFull) }.getOrNull()
                 }
                 val catalogDef = async {
-                    runCatching {
-                        repo.deltaRefreshCatalog(
-                            manual = isManualRefresh,
-                            forceFull = forceFull,
-                            cacheOnly = cacheOnly
-                        )
-                    }.getOrNull()
+                    runCatching { repo.deltaRefreshCatalog(manual = isManualRefresh, forceFull = forceFull) }.getOrNull()
                 }
                 val incomeDef = async {
-                    runCatching { repo.fetchIncomeRecords(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadIncomeRecords() } }
+                    runCatching { repo.fetchIncomeRecords(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadIncomeRecords())
                 }
                 val notifHistDef = async {
-                    runCatching { repo.fetchNotificationHistory(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadNotificationHistory() } }
+                    runCatching { repo.fetchNotificationHistory(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadNotificationHistory())
                 }
                 val notifTplDef = async {
-                    runCatching { repo.fetchNotificationTemplates(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadNotificationTemplates() } }
+                    runCatching { repo.fetchNotificationTemplates(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadNotificationTemplates())
                 }
                 val settingsDef = async {
-                    runCatching { repo.fetchAppSettings(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }.getOrNull()
+                    runCatching { repo.fetchAppSettings(forceNetwork = isManualRefresh) }.getOrNull()
                 }
                 val domainsDef = async {
-                    runCatching { repo.fetchDomainSettings(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }.getOrNull()
+                    runCatching { repo.fetchDomainSettings(forceNetwork = isManualRefresh) }.getOrNull()
                 }
                 val wlDef = async {
-                    runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadWhitelistPhones() } }
+                    runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadWhitelistPhones())
                 }
                 val gcDef = async {
-                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap() } }
+                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh) }
+                        .getOrDefault(LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap())
                 }
 
-                val refreshedAdmin = adminDef?.await()
                 val usersDelta = usersDef.await()
                 val catalogDelta = catalogDef.await()
                 val incomes = incomeDef.await()
@@ -859,16 +791,10 @@ class AdminViewModel(
                     }
                 }.sortedByDescending { it.createdAt }
 
-                if (isManualRefresh) {
-                    LocalAdminCache.lastFullRefreshAt = System.currentTimeMillis()
-                }
-
                 _uiState.update { state ->
                     state.copy(
-                        isCheckingAuth = false,
                         isLoading = false,
                         isRefreshing = false,
-                        currentAdmin = refreshedAdmin ?: state.currentAdmin,
                         users = users,
                         contentList = overlayed.content,
                         genres = overlayed.genres,
@@ -877,9 +803,7 @@ class AdminViewModel(
                         collections = overlayed.collections,
                         pendingContentBundle = savedBundle,
                         pendingUserUpdates = savedUserPending,
-                        batchMediaPrefs = savedBatchPrefs ?: state.batchMediaPrefs,
                         orders = derivedOrders,
-                        gmailStatus = cachedGmail ?: state.gmailStatus,
                         movieRequests = derivedRequests,
                         reportedLinks = derivedReports,
                         incomeRecords = incomes,
@@ -900,20 +824,11 @@ class AdminViewModel(
                     showToast("Full refresh complete ($cChunks catalog chunk(s), $uUpd user(s))")
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(isCheckingAuth = false, isLoading = false, isRefreshing = false) }
-                if (isManualRefresh || !cacheOnly) {
-                    showToast("Refresh error: ${e.message}")
-                }
+                _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
+                showToast("Refresh error: ${e.message}")
             }
         }
     }
-
-    private data class QuadrupleLocalCache(
-        val bundle: LocalAdminCache.PendingContentBundle,
-        val userPending: Map<String, Map<String, Any?>>,
-        val batchPrefs: BatchMediaPreferences?,
-        val gmailStatus: GmailStatusResult?
-    )
 
     fun refreshCatalogDelta(forceFull: Boolean = false) {
         viewModelScope.launch {
@@ -1985,7 +1900,6 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingGmail = true) }
             ApiClient.getGmailStatus().onSuccess { st ->
-                withContext(Dispatchers.IO) { LocalAdminCache.saveGmailStatus(st) }
                 _uiState.update { it.copy(isCheckingGmail = false, gmailStatus = st) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isCheckingGmail = false) }

@@ -746,19 +746,3 @@ data class PendingChangeItem(
     val action: String, // Update / Add | Delete | Reorder
     val detail: String = ""
 )
-
-data class AdminUpdateInfo(
-    val latestVersionCode: Int,
-    val latestVersionName: String,
-    val minSupportedVersionCode: Int = 1,
-    val releaseNotes: String = "",
-    val apkUrl: String = "",
-    val fileName: String = "",
-    val sizeBytes: Long = 0L,
-    val size: String = "",
-    val productionBuildDateTime: String = "",
-    val mandatory: Boolean = false
-) {
-    val isUpdateAvailable: Boolean
-        get() = latestVersionCode > com.moviznow.admin.BuildConfig.VERSION_CODE
-}

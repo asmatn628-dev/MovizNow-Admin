@@ -118,187 +118,183 @@ fun ErrorLinksScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item(key = "error_links_header") {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border)
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Full Catalog Link Scanner", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    text = "Scans every movie, season ZIP, MKV, and episode link across ${state.contentList.size} catalog item(s).",
+                    color = MovizColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                if (state.isScanningCatalogLinks || state.linkScanTotal > 0) {
+                    val pct = if (state.linkScanTotal > 0) state.linkScanProgress.toFloat() / state.linkScanTotal.toFloat() else 0f
+                    LinearProgressIndicator(
+                        progress = { pct.coerceIn(0f, 1f) },
+                        color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.Emerald,
+                        trackColor = MovizColors.BgElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Checked ${state.linkScanProgress} / ${state.linkScanTotal} • ${state.catalogErrorLinks.size} issue(s)${if (state.isPausedLinkScan) " (PAUSED)" else ""}",
+                        color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Full Catalog Link Scanner", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            text = "Scans every movie, season ZIP, MKV, and episode link across ${state.contentList.size} catalog item(s).",
-                            color = MovizColors.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                        if (state.isScanningCatalogLinks || state.linkScanTotal > 0) {
-                            val pct = if (state.linkScanTotal > 0) state.linkScanProgress.toFloat() / state.linkScanTotal.toFloat() else 0f
-                            LinearProgressIndicator(
-                                progress = { pct.coerceIn(0f, 1f) },
-                                color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.Emerald,
-                                trackColor = MovizColors.BgElevated,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = "Checked ${state.linkScanProgress} / ${state.linkScanTotal} • ${state.catalogErrorLinks.size} issue(s)${if (state.isPausedLinkScan) " (PAUSED)" else ""}",
-                                color = if (state.isPausedLinkScan) MovizColors.Amber else MovizColors.TextMuted,
-                                fontSize = 11.sp
-                            )
+                    if (state.isScanningCatalogLinks) {
+                        if (state.isPausedLinkScan) {
+                            Button(
+                                onClick = onResumeScan,
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        } else {
+                            OutlinedButton(onClick = onPauseScan) {
+                                Icon(Icons.Default.Pause, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(16.dp))
+                                Text(" Pause", color = MovizColors.Amber, fontSize = 12.sp)
+                            }
                         }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = onStopScan,
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                         ) {
-                            if (state.isScanningCatalogLinks) {
-                                if (state.isPausedLinkScan) {
-                                    Button(
-                                        onClick = onResumeScan,
-                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Text(" Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                } else {
-                                    OutlinedButton(onClick = onPauseScan) {
-                                        Icon(Icons.Default.Pause, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(16.dp))
-                                        Text(" Pause", color = MovizColors.Amber, fontSize = 12.sp)
-                                    }
-                                }
-                                Button(
-                                    onClick = onStopScan,
-                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                                ) {
-                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text(" Stop", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            } else {
-                                Button(
-                                    onClick = { onStartScan(false) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text(" Deep Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                                OutlinedButton(onClick = { onStartScan(true) }) {
-                                    Text("Force Scan", fontSize = 12.sp)
-                                }
-                            }
-
-                            if (filtered.isNotEmpty() && !state.isScanningCatalogLinks) {
-                                OutlinedButton(onClick = { onRecheckFiltered(filtered) }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                                    Text(" Re-check (${filtered.size})", fontSize = 12.sp, color = MovizColors.Sky)
-                                }
-                            }
-
-                            OutlinedButton(onClick = {
-                                checkerTargetContent = null
-                                showLinkCheckerModal = true
-                            }) {
-                                Icon(Icons.Default.Link, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
-                                Text(" LinkChecker", fontSize = 12.sp)
-                            }
-
-                            OutlinedButton(onClick = { showAddManualDialog = true }) {
-                                Icon(Icons.Default.AddLink, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
-                                Text(" Add Manual Link", fontSize = 12.sp)
-                            }
+                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Stop", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onStartScan(false) },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Deep Scan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { onStartScan(true) }) {
+                            Text("Force Scan", fontSize = 12.sp)
                         }
                     }
-                }
 
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    placeholder = { Text("Filter flagged links...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MovizColors.Emerald,
-                        unfocusedBorderColor = MovizColors.Border,
-                        focusedContainerColor = MovizColors.BgSurface,
-                        unfocusedContainerColor = MovizColors.BgSurface,
-                        focusedTextColor = MovizColors.TextPrimary,
-                        unfocusedTextColor = MovizColors.TextPrimary
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-
-                if (categories.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        categories.forEach { cat ->
-                            FilterChip(
-                                selected = categoryFilter == cat,
-                                onClick = { categoryFilter = cat },
-                                label = { Text(cat, fontSize = 11.sp) }
-                            )
+                    if (filtered.isNotEmpty() && !state.isScanningCatalogLinks) {
+                        OutlinedButton(onClick = { onRecheckFiltered(filtered) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
+                            Text(" Re-check (${filtered.size})", fontSize = 12.sp, color = MovizColors.Sky)
                         }
+                    }
+
+                    OutlinedButton(onClick = {
+                        checkerTargetContent = null
+                        showLinkCheckerModal = true
+                    }) {
+                        Icon(Icons.Default.Link, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                        Text(" LinkChecker", fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(onClick = { showAddManualDialog = true }) {
+                        Icon(Icons.Default.AddLink, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
+                        Text(" Add Manual Link", fontSize = 12.sp)
                     }
                 }
             }
         }
 
-        items(filtered, key = { it.uid }) { err ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MovizColors.BgSurface,
-                border = BorderStroke(1.dp, MovizColors.Border),
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text("Filter flagged links...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MovizColors.Emerald,
+                unfocusedBorderColor = MovizColors.Border,
+                focusedContainerColor = MovizColors.BgSurface,
+                unfocusedContainerColor = MovizColors.BgSurface,
+                focusedTextColor = MovizColors.TextPrimary,
+                unfocusedTextColor = MovizColors.TextPrimary
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+
+        if (categories.size > 1) {
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(err.contentTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("${err.location} • ${err.link.name.ifBlank { "Unnamed Link" }}", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                        }
-                        StatusBadge(text = err.category.uppercase(), color = MovizColors.Red)
-                    }
-                    Text(err.errorDetail, color = MovizColors.Amber, fontSize = 11.sp)
-                    Text(
-                        text = err.link.url.ifBlank { "(empty URL)" },
-                        color = MovizColors.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = categoryFilter == cat,
+                        onClick = { categoryFilter = cat },
+                        label = { Text(cat, fontSize = 11.sp) }
                     )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = {
-                            checkerTargetContent = state.contentList.find { it.id == err.contentId }
-                            showLinkCheckerModal = true
-                        }) {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
-                            Text(" Find Replacement", fontSize = 11.sp)
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(filtered, key = { it.uid }) { err ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MovizColors.BgSurface,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(err.contentTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("${err.location} • ${err.link.name.ifBlank { "Unnamed Link" }}", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                            }
+                            StatusBadge(text = err.category.uppercase(), color = MovizColors.Red)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        OutlinedButton(onClick = { editingError = err }) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text(" Fix", fontSize = 11.sp)
-                        }
-                        IconButton(onClick = { onDeleteLink(err) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove Link", tint = MovizColors.Red)
+                        Text(err.errorDetail, color = MovizColors.Amber, fontSize = 11.sp)
+                        Text(
+                            text = err.link.url.ifBlank { "(empty URL)" },
+                            color = MovizColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = {
+                                checkerTargetContent = state.contentList.find { it.id == err.contentId }
+                                showLinkCheckerModal = true
+                            }) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
+                                Text(" Find Replacement", fontSize = 11.sp)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            OutlinedButton(onClick = { editingError = err }) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text(" Fix", fontSize = 11.sp)
+                            }
+                            IconButton(onClick = { onDeleteLink(err) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove Link", tint = MovizColors.Red)
+                            }
                         }
                     }
                 }

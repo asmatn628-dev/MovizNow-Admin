@@ -183,125 +183,121 @@ fun RequestsAndReportsScreen(
         }
 
         if (selectedTab == 0) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            // KPI Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item(key = "requests_header") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // KPI Strip
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                val totalReqs = state.movieRequests.size
+                val pendingReqs = state.movieRequests.count { it.status == "pending" }
+                val addedReqs = state.movieRequests.count { it.status == "added" }
+                listOf(
+                    Triple("TOTAL", "$totalReqs", MovizColors.TextPrimary),
+                    Triple("PENDING", "$pendingReqs", MovizColors.Amber),
+                    Triple("ADDED", "$addedReqs", MovizColors.Emerald)
+                ).forEach { (lbl, value, color) ->
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.BgSurface,
+                        border = BorderStroke(1.dp, MovizColors.Border)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            val totalReqs = state.movieRequests.size
-                            val pendingReqs = state.movieRequests.count { it.status == "pending" }
-                            val addedReqs = state.movieRequests.count { it.status == "added" }
-                            listOf(
-                                Triple("TOTAL", "$totalReqs", MovizColors.TextPrimary),
-                                Triple("PENDING", "$pendingReqs", MovizColors.Amber),
-                                Triple("ADDED", "$addedReqs", MovizColors.Emerald)
-                            ).forEach { (lbl, value, color) ->
-                                Surface(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MovizColors.BgSurface,
-                                    border = BorderStroke(1.dp, MovizColors.Border)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 8.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(lbl, color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                        Text(value, color = color, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                                    }
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = reqSearch,
-                            onValueChange = { reqSearch = it },
-                            placeholder = { Text("Search requested title, user, email...") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MovizColors.Emerald,
-                                unfocusedBorderColor = MovizColors.Border,
-                                focusedContainerColor = MovizColors.BgSurface,
-                                unfocusedContainerColor = MovizColors.BgSurface
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 2.dp)
-                        )
-
-                        // Status filter chips
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("pending" to "Pending", "added" to "Added", "rejected" to "Rejected", "all" to "All")
-                                .forEach { (k, lbl) ->
-                                    FilterChip(
-                                        selected = reqStatusFilter == k,
-                                        onClick = { reqStatusFilter = k },
-                                        label = { Text(lbl, fontSize = 11.sp) }
-                                    )
-                                }
-                        }
-
-                        // Type + Sort chips
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf("all" to "All Types", "movie" to "Movies", "series" to "Series").forEach { (k, lbl) ->
-                                FilterChip(
-                                    selected = reqTypeFilter == k,
-                                    onClick = { reqTypeFilter = k },
-                                    label = { Text(lbl, fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
-                                        selectedLabelColor = MovizColors.Sky
-                                    )
-                                )
-                            }
-                            listOf("count" to "Popularity", "date" to "Date").forEach { (k, lbl) ->
-                                FilterChip(
-                                    selected = reqSortBy == k,
-                                    onClick = { reqSortBy = k },
-                                    label = { Text("Sort: $lbl", fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MovizColors.Purple.copy(alpha = 0.2f),
-                                        selectedLabelColor = MovizColors.Purple
-                                    )
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { reqSortDesc = !reqSortDesc },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    if (reqSortDesc) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
-                                    contentDescription = "Sort Order",
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(if (reqSortDesc) " Desc" else " Asc", fontSize = 11.sp)
-                            }
+                            Text(lbl, color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(value, color = color, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }
+            }
 
+            OutlinedTextField(
+                value = reqSearch,
+                onValueChange = { reqSearch = it },
+                placeholder = { Text("Search requested title, user, email...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MovizColors.Emerald,
+                    unfocusedBorderColor = MovizColors.Border,
+                    focusedContainerColor = MovizColors.BgSurface,
+                    unfocusedContainerColor = MovizColors.BgSurface
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+
+            // Status filter chips
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("pending" to "Pending", "added" to "Added", "rejected" to "Rejected", "all" to "All")
+                    .forEach { (k, lbl) ->
+                        FilterChip(
+                            selected = reqStatusFilter == k,
+                            onClick = { reqStatusFilter = k },
+                            label = { Text(lbl, fontSize = 11.sp) }
+                        )
+                    }
+            }
+
+            // Type + Sort chips
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("all" to "All Types", "movie" to "Movies", "series" to "Series").forEach { (k, lbl) ->
+                    FilterChip(
+                        selected = reqTypeFilter == k,
+                        onClick = { reqTypeFilter = k },
+                        label = { Text(lbl, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
+                            selectedLabelColor = MovizColors.Sky
+                        )
+                    )
+                }
+                listOf("count" to "Popularity", "date" to "Date").forEach { (k, lbl) ->
+                    FilterChip(
+                        selected = reqSortBy == k,
+                        onClick = { reqSortBy = k },
+                        label = { Text("Sort: $lbl", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MovizColors.Purple.copy(alpha = 0.2f),
+                            selectedLabelColor = MovizColors.Purple
+                        )
+                    )
+                }
+                OutlinedButton(
+                    onClick = { reqSortDesc = !reqSortDesc },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        if (reqSortDesc) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
+                        contentDescription = "Sort Order",
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(if (reqSortDesc) " Desc" else " Asc", fontSize = 11.sp)
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (filteredRequests.isEmpty()) {
                     item {
                         Box(
@@ -320,9 +316,7 @@ fun RequestsAndReportsScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = MovizColors.BgSurface,
                             border = BorderStroke(1.dp, MovizColors.Border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
@@ -415,40 +409,39 @@ fun RequestsAndReportsScreen(
                 }
             }
         } else {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("pending" to "Pending", "resolved" to "Resolved", "all" to "All")
+                    .forEach { (k, lbl) ->
+                        FilterChip(selected = reportStatusFilter == k, onClick = { reportStatusFilter = k }, label = { Text(lbl, fontSize = 12.sp) })
+                    }
+                OutlinedButton(onClick = onOpenErrorLinksScanner, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                    Icon(Icons.Default.Scanner, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
+                    Text(" Deep Catalog Scan", fontSize = 11.sp, color = MovizColors.Emerald)
+                }
+                OutlinedButton(
+                    onClick = {
+                        linkCheckerInitialQuery = ""
+                        linkCheckerTargetContent = null
+                        fixApplyCallback = null
+                        showLinkCheckerForReport = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
+                    Text(" Link Checker", fontSize = 11.sp, color = MovizColors.Sky)
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item(key = "reports_header") {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("pending" to "Pending", "resolved" to "Resolved", "all" to "All")
-                            .forEach { (k, lbl) ->
-                                FilterChip(selected = reportStatusFilter == k, onClick = { reportStatusFilter = k }, label = { Text(lbl, fontSize = 12.sp) })
-                            }
-                        OutlinedButton(onClick = onOpenErrorLinksScanner, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                            Icon(Icons.Default.Scanner, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
-                            Text(" Deep Catalog Scan", fontSize = 11.sp, color = MovizColors.Emerald)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                linkCheckerInitialQuery = ""
-                                linkCheckerTargetContent = null
-                                fixApplyCallback = null
-                                showLinkCheckerForReport = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
-                            Text(" Link Checker", fontSize = 11.sp, color = MovizColors.Sky)
-                        }
-                    }
-                }
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
