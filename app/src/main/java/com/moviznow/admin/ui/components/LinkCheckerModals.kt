@@ -120,7 +120,8 @@ fun LinkCheckerModalDialog(
     onRetryUrls: (List<String>, ContentItem?) -> Unit = { _, _ -> },
     onClearResults: () -> Unit = {},
     initialInputMode: String = "urls",
-    initialAutoStartWaterfall: Boolean = false
+    initialAutoStartWaterfall: Boolean = false,
+    initialAutoStartInspect: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -132,7 +133,9 @@ fun LinkCheckerModalDialog(
     var inputText by remember(initialQuery) { mutableStateOf(initialQuery) }
     var activeSection by remember(initialSection) { mutableIntStateOf(initialSection) } // 0 = Checker/Waterfall, 1 = Provider Explorer
     var selectedResultFilter by remember { mutableStateOf("all") } // all | working | broken | recovery | non_hubcloud | sample | hevc | dual | no_pd | 480p | 720p | 1080p | 4k | warnings
-    var resultGroupBy by remember { mutableStateOf("flat") } // flat | quality | episode
+    var resultGroupBy by remember(targetContent?.id, seasonNumberFilter) {
+        mutableStateOf(if (targetContent?.type == "series" || seasonNumberFilter != null) "series" else "flat")
+    } // flat | series | quality | episode
     var selectedUrls by remember { mutableStateOf(setOf<String>()) }
     var showLogs by remember { mutableStateOf(false) }
     var showDomainDialog by remember { mutableStateOf(false) }
@@ -155,8 +158,11 @@ fun LinkCheckerModalDialog(
     var expandedMDriveUrls by remember { mutableStateOf(setOf<String>()) }
     var collapsedSeasons by remember { mutableStateOf(setOf<Int?>()) }
 
-    LaunchedEffect(initialAutoStartWaterfall, initialQuery, initialInputMode) {
-        if (initialAutoStartWaterfall && initialQuery.isNotBlank() && !state.isRunningLinkChecker) {
+    LaunchedEffect(initialAutoStartWaterfall, initialAutoStartInspect, initialQuery, initialInputMode) {
+        if (initialAutoStartInspect && initialQuery.contains("http", true) && !state.isRunningLinkChecker) {
+            inputMode = "urls"
+            onInspectLinks(initialQuery, targetContent)
+        } else if (initialAutoStartWaterfall && initialQuery.isNotBlank() && !state.isRunningLinkChecker) {
             inputMode = "waterfall"
             onRunWaterfall(initialQuery)
         }
@@ -595,7 +601,7 @@ fun LinkCheckerModalDialog(
                                         label = { Text("Warnings ($warningsCount)", fontSize = 10.sp, color = MovizColors.Amber) }
                                     )
                                 }
-                                listOf("flat" to "Flat", "quality" to "By Quality", "episode" to "By Episode").forEach { (gKey, gLbl) ->
+                                listOf("series" to "Series Tree", "flat" to "Flat", "quality" to "By Quality", "episode" to "By Episode").forEach { (gKey, gLbl) ->
                                     FilterChip(
                                         selected = resultGroupBy == gKey,
                                         onClick = { resultGroupBy = gKey },
@@ -636,13 +642,24 @@ fun LinkCheckerModalDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TextButton(onClick = {
+                                    selectedUrls = filteredResults.filter { r ->
+                                        r.ok && (!ChunkCodec.isHubcloudLibraryLink(r.url) || r.hasPixeldrain || r.candidates.any { c -> c.text.contains("pixel", true) })
+                                    }.map { it.url }.toSet()
+                                }) { Text("Eligible PD", fontSize = 10.sp, color = MovizColors.Cyan) }
+                                TextButton(onClick = {
                                     selectedUrls = filteredResults.filter { it.ok }.map { it.url }.toSet()
                                 }) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
                                 TextButton(onClick = {
-                                    selectedUrls = filteredResults.filter { it.ok && it.episode != null }.map { it.url }.toSet()
+                                    selectedUrls = filteredResults.filter { r ->
+                                        val isPack = r.isFullSeasonZip || r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}")
+                                        r.ok && (r.episode != null && !isPack)
+                                    }.map { it.url }.toSet()
                                 }) { Text("Episodes", fontSize = 10.sp, color = MovizColors.Sky) }
                                 TextButton(onClick = {
-                                    selectedUrls = filteredResults.filter { it.ok && (it.isFullSeasonZip || it.isFullSeasonMkv) }.map { it.url }.toSet()
+                                    selectedUrls = filteredResults.filter { r ->
+                                        val isPack = r.isFullSeasonZip || r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}")
+                                        r.ok && isPack
+                                    }.map { it.url }.toSet()
                                 }) { Text("Packs", fontSize = 10.sp, color = MovizColors.Purple) }
                                 listOf("480p", "720p", "1080p", "4K").forEach { qLbl ->
                                     TextButton(onClick = {
@@ -689,10 +706,153 @@ fun LinkCheckerModalDialog(
                             }
 
                             when (resultGroupBy) {
+                                "series" -> {
+                                    val isPackCheck: (LinkCheckResult) -> Boolean = { r ->
+                                        r.isFullSeasonZip || r.isFullSeasonMkv ||
+                                            r.url.contains(".zip", true) ||
+                                            (r.fileName?.contains(".zip", true) == true) ||
+                                            ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}")
+                                    }
+                                    val packsList = filteredResults.filter { isPackCheck(it) }
+                                    val episodesList = filteredResults.filter { !isPackCheck(it) && (it.episode != null || it.season != null) }
+                                    val otherList = filteredResults.filter { !isPackCheck(it) && it.episode == null && it.season == null }
+
+                                    if (packsList.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MovizColors.Purple.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, MovizColors.Purple.copy(alpha = 0.4f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Complete Season Packs (${packsList.size})", color = MovizColors.Purple, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                TextButton(
+                                                    onClick = {
+                                                        selectedUrls = selectedUrls + packsList.filter { it.ok }.map { it.url }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(24.dp)
+                                                ) { Text("+ Select Working Packs", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                            }
+                                        }
+                                        val packsBySeason = packsList.groupBy { it.season ?: seasonNumberFilter ?: 1 }.toSortedMap()
+                                        packsBySeason.forEach { (sNum, sPacks) ->
+                                            StatusBadge(text = "Season $sNum Packs (${sPacks.size})", color = MovizColors.Amber)
+                                            sPacks.forEach { res ->
+                                                LinkCheckResultRow(
+                                                    res = res,
+                                                    isChecked = selectedUrls.contains(res.url),
+                                                    onToggle = { selectedUrls = if (selectedUrls.contains(res.url)) selectedUrls - res.url else selectedUrls + res.url },
+                                                    onCopy = {
+                                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                        cb.setPrimaryClip(ClipData.newPlainText("url", res.url))
+                                                    },
+                                                    onAddSingle = {
+                                                        onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
+                                                    },
+                                                    onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (episodesList.isNotEmpty()) {
+                                        val epsBySeason = episodesList.groupBy { it.season ?: seasonNumberFilter ?: 1 }.toSortedMap()
+                                        epsBySeason.forEach { (sNum, sEps) ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MovizColors.Sky.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text("Season $sNum Episodes (${sEps.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    TextButton(
+                                                        onClick = {
+                                                            selectedUrls = selectedUrls + sEps.filter { it.ok }.map { it.url }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                        modifier = Modifier.height(24.dp)
+                                                    ) { Text("+ Select S$sNum Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                                }
+                                            }
+                                            val epsByQuality = sEps.groupBy { ChunkCodec.getItemQualityCategory(it) }
+                                            epsByQuality.forEach { (qCat, qEps) ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    StatusBadge(text = "S$sNum • $qCat (${qEps.size})", color = MovizColors.Emerald)
+                                                    TextButton(
+                                                        onClick = {
+                                                            selectedUrls = selectedUrls + qEps.filter { it.ok }.map { it.url }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                        modifier = Modifier.height(24.dp)
+                                                    ) { Text("Select $qCat", fontSize = 10.sp, color = MovizColors.Amber) }
+                                                }
+                                                qEps.sortedBy { it.episode ?: Int.MAX_VALUE }.forEach { res ->
+                                                    LinkCheckResultRow(
+                                                        res = res,
+                                                        isChecked = selectedUrls.contains(res.url),
+                                                        onToggle = { selectedUrls = if (selectedUrls.contains(res.url)) selectedUrls - res.url else selectedUrls + res.url },
+                                                        onCopy = {
+                                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                            cb.setPrimaryClip(ClipData.newPlainText("url", res.url))
+                                                        },
+                                                        onAddSingle = {
+                                                            onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
+                                                        },
+                                                        onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (otherList.isNotEmpty()) {
+                                        StatusBadge(text = "General / Unparsed (${otherList.size})", color = MovizColors.TextSecondary)
+                                        otherList.forEach { res ->
+                                            LinkCheckResultRow(
+                                                res = res,
+                                                isChecked = selectedUrls.contains(res.url),
+                                                onToggle = { selectedUrls = if (selectedUrls.contains(res.url)) selectedUrls - res.url else selectedUrls + res.url },
+                                                onCopy = {
+                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cb.setPrimaryClip(ClipData.newPlainText("url", res.url))
+                                                },
+                                                onAddSingle = {
+                                                    onAddLinksToContent(listOf(buildLinkDefFromCheck(res, state.domainSettings.hubcloud, 0, seasonNumberFilter)))
+                                                },
+                                                onRetrySingle = { onRetryUrls(listOf(res.url), targetContent) }
+                                            )
+                                        }
+                                    }
+                                }
                                 "quality" -> {
                                     val byQuality = filteredResults.groupBy { ChunkCodec.getItemQualityCategory(it) }
                                     byQuality.forEach { (qLabel, groupList) ->
-                                        StatusBadge(text = "$qLabel (${groupList.size})", color = MovizColors.Sky)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            StatusBadge(text = "$qLabel (${groupList.size})", color = MovizColors.Sky)
+                                            TextButton(
+                                                onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(24.dp)
+                                            ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                        }
                                         groupList.forEach { res ->
                                             LinkCheckResultRow(
                                                 res = res,
@@ -720,7 +880,18 @@ fun LinkCheckerModalDialog(
                                         }
                                     }
                                     byEp.forEach { (epLabel, groupList) ->
-                                        StatusBadge(text = "$epLabel (${groupList.size})", color = MovizColors.Amber)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            StatusBadge(text = "$epLabel (${groupList.size})", color = MovizColors.Amber)
+                                            TextButton(
+                                                onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(24.dp)
+                                            ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                        }
                                         groupList.forEach { res ->
                                             LinkCheckResultRow(
                                                 res = res,
@@ -1362,13 +1533,16 @@ private fun LinkCheckResultRow(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val isRangeMkv = res.isFullSeasonMkv || (!res.isFullSeasonZip && ChunkCodec.isEpisodeRangeText("${res.fileName.orEmpty()} ${res.url}"))
                         StatusBadge(text = res.statusLabel, color = if (res.ok) MovizColors.Emerald else MovizColors.Red)
                         res.qualityLabel?.let { StatusBadge(text = it, color = MovizColors.Sky) }
+                        if (res.isFullSeasonZip) StatusBadge(text = "ZIP PACK", color = MovizColors.Purple)
+                        if (isRangeMkv) StatusBadge(text = "FULL MKV", color = MovizColors.Cyan)
                         if (res.isHevc) StatusBadge(text = "HEVC", color = MovizColors.Purple)
                         if (res.isDual) StatusBadge(text = "Dual", color = MovizColors.Cyan)
                         if (res.hasPixeldrain) StatusBadge(text = "PD", color = MovizColors.Cyan)
                         if (res.isSample) StatusBadge(text = "SAMPLE", color = MovizColors.Pink)
-                        if (res.season != null) StatusBadge(text = "S${res.season}${res.episode?.let { e -> "E$e" } ?: ""}", color = MovizColors.Amber)
+                        if (res.season != null) StatusBadge(text = "S${res.season}${if (!isRangeMkv && res.episode != null) "E${res.episode}" else ""}", color = MovizColors.Amber)
                         StatusBadge(text = "${res.confidenceScore}%", color = if (res.confidenceScore >= 70) MovizColors.Emerald else MovizColors.Amber)
                     }
                     Text(
@@ -1472,6 +1646,8 @@ private fun buildLinkDefFromCheck(r: LinkCheckResult, hubDomain: String, idx: In
     val cleanUrl = ChunkCodec.getHubcloudLibraryUrl(r.url, r.finalUrl, hubDomain).ifBlank {
         ChunkCodec.normalizeHubcloudDomain(r.url, hubDomain)
     }
+    val isZipPack = r.isFullSeasonZip || cleanUrl.contains(".zip", true) || (r.fileName?.contains(".zip", true) == true)
+    val isRangeMkv = !isZipPack && (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} $cleanUrl"))
     return LinkDef(
         id = "lc_${System.currentTimeMillis()}_$idx",
         name = buildString {
@@ -1483,9 +1659,9 @@ private fun buildLinkDefFromCheck(r: LinkCheckResult, hubDomain: String, idx: In
         size = num,
         unit = unit,
         season = r.season ?: seasonOverride,
-        episode = r.episode,
-        isFullSeasonZip = r.isFullSeasonZip,
-        isFullSeasonMkv = r.isFullSeasonMkv,
+        episode = if (isZipPack || isRangeMkv) null else r.episode,
+        isFullSeasonZip = isZipPack,
+        isFullSeasonMkv = isRangeMkv,
         isSample = r.isSample
     )
 }

@@ -121,12 +121,21 @@ fun BatchFetchDialog(
     progress: Pair<Int, Int>?,
     statusMap: Map<String, String> = emptyMap(),
     preselectedIds: Set<String> = emptySet(),
+    initialMode: String = "media",
     onDismiss: () -> Unit,
     onUpdatePrefs: (BatchMediaPreferences, () -> Unit) -> Unit,
-    onStartBatchFetch: (List<ContentItem>) -> Unit
+    onStartBatchFetch: (List<ContentItem>) -> Unit,
+    onStartBatchFetchLinks: ((List<ContentItem>) -> Unit)? = null
 ) {
-    var scopeFilter by remember(preselectedIds) {
-        mutableStateOf(if (preselectedIds.isNotEmpty()) "selected" else "missing_media")
+    var fetchMode by remember(initialMode) { mutableStateOf(initialMode) }
+    var scopeFilter by remember(preselectedIds, fetchMode) {
+        mutableStateOf(
+            when {
+                preselectedIds.isNotEmpty() -> "selected"
+                fetchMode == "links" -> "missing_links"
+                else -> "missing_media"
+            }
+        )
     }
     var draftPrefs by remember(prefs) { mutableStateOf(prefs) }
     val hasPrefChanges = draftPrefs != prefs
@@ -136,6 +145,10 @@ fun BatchFetchDialog(
             "selected" -> contentList.filter { preselectedIds.contains(it.id) }
             "missing_media" -> contentList.filter {
                 it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank()
+            }
+            "missing_links" -> contentList.filter {
+                if (it.type == "movie") it.movieLinks.none { l -> l.url.isNotBlank() }
+                else it.seasons.isEmpty() || it.seasons.all { s -> s.zipLinks.isEmpty() && s.mkvLinks.isEmpty() && s.episodes.isEmpty() }
             }
             "movies" -> contentList.filter { it.type == "movie" }
             "series" -> contentList.filter { it.type == "series" }
@@ -162,17 +175,29 @@ fun BatchFetchDialog(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Emerald)
                         Column {
-                            Text("Batch Fetch Missing Media", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                text = if (fetchMode == "links") "Batch Fetch Missing Links" else "Batch Fetch Missing Media",
+                                color = MovizColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
                             Text("Target items: ${targets.size}", color = MovizColors.TextSecondary, fontSize = 11.sp)
                         }
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
+                if (onStartBatchFetchLinks != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = fetchMode == "media", onClick = { fetchMode = "media" }, label = { Text("Missing Media (TMDB)", fontSize = 11.sp) })
+                        FilterChip(selected = fetchMode == "links", onClick = { fetchMode = "links" }, label = { Text("Batch Fetch Links", fontSize = 11.sp) })
+                    }
+                }
+
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val chips = buildList {
                         if (preselectedIds.isNotEmpty()) add("selected" to "Selected (${preselectedIds.size})")
-                        add("missing_media" to "Missing Media Only")
+                        if (fetchMode == "links") add("missing_links" to "Missing Links") else add("missing_media" to "Missing Media Only")
                         add("movies" to "All Movies")
                         add("series" to "All Series")
                         add("all" to "Entire Catalog")
@@ -193,11 +218,12 @@ fun BatchFetchDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (fetchMode == "media") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     Text("Fields to Auto-Populate from TMDB:", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     OutlinedButton(
                         onClick = {
@@ -258,6 +284,16 @@ fun BatchFetchDialog(
                         }
                     }
                 }
+                } else {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Runs the 5-stage scraper waterfall across selected or missing-links items and opens Batch Review so you can verify & commit new links safely.",
+                            color = MovizColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
 
                 if (statusMap.isNotEmpty()) {
                     HorizontalDivider(color = MovizColors.Border)
@@ -289,7 +325,9 @@ fun BatchFetchDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            if (hasPrefChanges) {
+                            if (fetchMode == "links" && onStartBatchFetchLinks != null) {
+                                onStartBatchFetchLinks(targets)
+                            } else if (hasPrefChanges) {
                                 onUpdatePrefs(draftPrefs) {
                                     onStartBatchFetch(targets)
                                 }
@@ -304,7 +342,12 @@ fun BatchFetchDialog(
                             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
                             Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Text(if (isBatchFetching) "Running..." else "Run Batch Fetch (${targets.size})", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isBatchFetching) "Running..."
+                            else if (fetchMode == "links") "Fetch Links (${targets.size})"
+                            else "Run Batch Fetch (${targets.size})",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -326,6 +369,7 @@ fun AdjustContentsDialog(
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var moveIndexInput by remember { mutableStateOf("1") }
 
+    val isSearchActive = search.isNotBlank()
     val visible = remember(ordered, search) {
         val q = search.trim().lowercase()
         ordered.mapIndexed { idx, item -> idx to item }
@@ -350,11 +394,27 @@ fun AdjustContentsDialog(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Search title to reorder...") },
+                    placeholder = { Text("Search title to inspect...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (isSearchActive) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MovizColors.Amber.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Reordering and Reset Sequential are disabled while searching so relative catalog order cannot be corrupted.",
+                            color = MovizColors.Amber,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
 
                 // Batch Move & Reset Controls
                 Row(
@@ -363,11 +423,12 @@ fun AdjustContentsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
+                        enabled = !isSearchActive,
                         onClick = {
                             ordered = ordered.mapIndexed { idx, c -> c.copy(order = ordered.size - idx) }
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) { Text("Reset Sequential", fontSize = 11.sp, color = MovizColors.Amber) }
+                    ) { Text("Reset Sequential", fontSize = 11.sp, color = if (isSearchActive) MovizColors.TextMuted else MovizColors.Amber) }
 
                     OutlinedButton(
                         onClick = {
@@ -378,6 +439,7 @@ fun AdjustContentsDialog(
 
                     if (selectedIds.isNotEmpty()) {
                         OutlinedButton(
+                            enabled = !isSearchActive,
                             onClick = {
                                 val picked = ordered.filter { selectedIds.contains(it.id) }
                                 val rest = ordered.filterNot { selectedIds.contains(it.id) }
@@ -386,18 +448,20 @@ fun AdjustContentsDialog(
                                 selectedIds = emptySet()
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) { Text("Move ${selectedIds.size} to Top", fontSize = 11.sp, color = MovizColors.Sky) }
+                        ) { Text("Move ${selectedIds.size} to Top", fontSize = 11.sp, color = if (isSearchActive) MovizColors.TextMuted else MovizColors.Sky) }
 
                         OutlinedTextField(
                             value = moveIndexInput,
                             onValueChange = { moveIndexInput = it.filter { ch -> ch.isDigit() } },
                             label = { Text("Pos #") },
+                            enabled = !isSearchActive,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.width(68.dp)
                         )
 
                         Button(
+                            enabled = !isSearchActive,
                             onClick = {
                                 val pos = ((moveIndexInput.toIntOrNull() ?: 1) - 1).coerceIn(0, ordered.size)
                                 val picked = ordered.filter { selectedIds.contains(it.id) }
@@ -453,6 +517,7 @@ fun AdjustContentsDialog(
                                 }
                                 OutlinedTextField(
                                     value = item.order.toString(),
+                                    enabled = !isSearchActive,
                                     onValueChange = { raw ->
                                         val nextOrd = raw.filter { it.isDigit() || it == '-' }.toIntOrNull() ?: 0
                                         ordered = ordered.mapIndexed { i, old -> if (i == idx) old.copy(order = nextOrd) else old }
@@ -470,7 +535,7 @@ fun AdjustContentsDialog(
                                             ordered = mut
                                         }
                                     },
-                                    enabled = idx > 0,
+                                    enabled = !isSearchActive && idx > 0,
                                     modifier = Modifier.size(26.dp)
                                 ) { Icon(Icons.Default.VerticalAlignTop, contentDescription = "Move Top", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
                                 IconButton(
@@ -483,7 +548,7 @@ fun AdjustContentsDialog(
                                             ordered = mut
                                         }
                                     },
-                                    enabled = idx > 0,
+                                    enabled = !isSearchActive && idx > 0,
                                     modifier = Modifier.size(26.dp)
                                 ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(15.dp)) }
                                 IconButton(
@@ -496,7 +561,7 @@ fun AdjustContentsDialog(
                                             ordered = mut
                                         }
                                     },
-                                    enabled = idx < ordered.lastIndex,
+                                    enabled = !isSearchActive && idx < ordered.lastIndex,
                                     modifier = Modifier.size(26.dp)
                                 ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(15.dp)) }
                             }
@@ -892,6 +957,10 @@ fun ContentShareDialog(
                 isResolving = false
             }
         }
+    }
+
+    LaunchedEffect(content.id, whatsappMode, selectedSeasons) {
+        runResolve(allowAutoEnrich = true)
     }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {

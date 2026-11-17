@@ -119,10 +119,6 @@ fun OrdersScreen(
     var deletingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var showBankEmailPreview by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (state.gmailStatus == null) onRefreshGmailStatus()
-    }
-
     val filtered = remember(state.orders, state.users, statusFilter, roleFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()
         state.orders.filter { o ->
@@ -145,179 +141,184 @@ fun OrdersScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Gmail AI Verification Status Card
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = MovizColors.BgSurface,
-            border = BorderStroke(
-                1.dp,
-                if (state.gmailStatus?.isValid == true) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Border
-            )
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Email,
-                        contentDescription = null,
-                        tint = if (state.gmailStatus?.isValid == true) MovizColors.Emerald else MovizColors.Amber,
-                        modifier = Modifier.size(18.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "orders_header") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Gmail AI Verification Status Card
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MovizColors.BgSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.gmailStatus?.isValid == true) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Border
                     )
-                    Column {
-                        Text(
-                            text = when {
-                                state.isCheckingGmail -> "Checking Gmail AI connection..."
-                                state.gmailStatus?.isValid == true -> "Gmail AI Active (${state.gmailStatus.connectedEmail ?: "Connected"})"
-                                state.gmailStatus?.connected == true -> "Gmail Token Needs Refresh"
-                                else -> "Gmail Not Connected"
-                            },
-                            color = MovizColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                        state.gmailStatus?.errorDetail?.let {
-                            Text(it, color = MovizColors.Amber, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Email,
+                                contentDescription = null,
+                                tint = if (state.gmailStatus?.isValid == true) MovizColors.Emerald else MovizColors.Amber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = when {
+                                        state.isCheckingGmail -> "Checking Gmail AI connection..."
+                                        state.gmailStatus == null -> "Gmail Status Not Checked (Tap Refresh)"
+                                        state.gmailStatus.isValid -> "Gmail AI Active (${state.gmailStatus.connectedEmail ?: "Connected"})"
+                                        state.gmailStatus.connected -> "Gmail Token Needs Refresh"
+                                        else -> "Gmail Not Connected"
+                                    },
+                                    color = MovizColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                state.gmailStatus?.errorDetail?.let {
+                                    Text(it, color = MovizColors.Amber, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onTestBankSearch(null)
+                                    showBankEmailPreview = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) { Text("Test Bank", fontSize = 11.sp) }
+                            IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Gmail", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            onTestBankSearch(null)
-                            showBankEmailPreview = true
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) { Text("Test Bank", fontSize = 11.sp) }
-                    IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Gmail", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search ID, name, email, Trx ID, sender title, last 4...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MovizColors.Emerald,
+                        unfocusedBorderColor = MovizColors.Border,
+                        focusedContainerColor = MovizColors.BgSurface,
+                        unfocusedContainerColor = MovizColors.BgSurface,
+                        focusedTextColor = MovizColors.TextPrimary,
+                        unfocusedTextColor = MovizColors.TextPrimary
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+
+                // Status filter chips
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "pending" to "Pending",
+                        "ai_approved" to "⚡ AI Approved",
+                        "approved" to "Approved",
+                        "declined" to "Declined",
+                        "cancelled" to "Cancelled",
+                        "all" to "All (${state.orders.size})"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = statusFilter == key,
+                            onClick = { statusFilter = key },
+                            label = { Text(label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (key == "ai_approved") MovizColors.Purple.copy(alpha = 0.22f) else MovizColors.Emerald.copy(alpha = 0.2f),
+                                selectedLabelColor = if (key == "ai_approved") MovizColors.Purple else MovizColors.Emerald,
+                                containerColor = MovizColors.BgSurface,
+                                labelColor = MovizColors.TextSecondary
+                            )
+                        )
+                    }
+                }
+
+                // Role filter chips
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "all" to "All Roles",
+                        "user" to "User",
+                        "trial" to "Trial",
+                        "selected_content" to "Selected Content",
+                        "basic" to "Basic",
+                        "vip" to "VIP"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = roleFilter == key,
+                            onClick = { roleFilter = key },
+                            label = { Text(label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
+                                selectedLabelColor = MovizColors.Sky,
+                                containerColor = MovizColors.BgSurface,
+                                labelColor = MovizColors.TextSecondary
+                            )
+                        )
                     }
                 }
             }
         }
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search ID, name, email, Trx ID, sender title, last 4...") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MovizColors.Emerald,
-                unfocusedBorderColor = MovizColors.Border,
-                focusedContainerColor = MovizColors.BgSurface,
-                unfocusedContainerColor = MovizColors.BgSurface,
-                focusedTextColor = MovizColors.TextPrimary,
-                unfocusedTextColor = MovizColors.TextPrimary
-            ),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-
-        // Status filter chips
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                "pending" to "Pending",
-                "ai_approved" to "⚡ AI Approved",
-                "approved" to "Approved",
-                "declined" to "Declined",
-                "cancelled" to "Cancelled",
-                "all" to "All (${state.orders.size})"
-            ).forEach { (key, label) ->
-                FilterChip(
-                    selected = statusFilter == key,
-                    onClick = { statusFilter = key },
-                    label = { Text(label, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = if (key == "ai_approved") MovizColors.Purple.copy(alpha = 0.22f) else MovizColors.Emerald.copy(alpha = 0.2f),
-                        selectedLabelColor = if (key == "ai_approved") MovizColors.Purple else MovizColors.Emerald,
-                        containerColor = MovizColors.BgSurface,
-                        labelColor = MovizColors.TextSecondary
-                    )
-                )
-            }
-        }
-
-        // Role filter chips
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                "all" to "All Roles",
-                "user" to "User",
-                "trial" to "Trial",
-                "selected_content" to "Selected Content",
-                "basic" to "Basic",
-                "vip" to "VIP"
-            ).forEach { (key, label) ->
-                FilterChip(
-                    selected = roleFilter == key,
-                    onClick = { roleFilter = key },
-                    label = { Text(label, fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f),
-                        selectedLabelColor = MovizColors.Sky,
-                        containerColor = MovizColors.BgSurface,
-                        labelColor = MovizColors.TextSecondary
-                    )
-                )
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (filtered.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("No orders matching current filters", color = MovizColors.TextMuted, fontSize = 13.sp)
-                    }
+        if (filtered.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("No orders matching current filters", color = MovizColors.TextMuted, fontSize = 13.sp)
                 }
-            } else {
-                items(filtered, key = { "${it.userId}_${it.id}" }) { order ->
-                    val isAiApproved = order.verifiedBy?.contains("AI", ignoreCase = true) == true
-                    val autoAllowed = isOrderAutoApprovalSupported(order, state.appSettings)
-                    val linkedUser = state.users.find { it.uid == order.userId }
-                    val displayContact = linkedUser?.phone?.takeIf { it.isNotBlank() } ?: order.userEmail.ifBlank { order.userId }
+            }
+        } else {
+            items(filtered, key = { "${it.userId}_${it.id}" }) { order ->
+                val isAiApproved = order.verifiedBy?.contains("AI", ignoreCase = true) == true
+                val autoAllowed = isOrderAutoApprovalSupported(order, state.appSettings)
+                val linkedUser = state.users.find { it.uid == order.userId }
+                val displayContact = linkedUser?.phone?.takeIf { it.isNotBlank() } ?: order.userEmail.ifBlank { order.userId }
 
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MovizColors.BgSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isAiApproved) MovizColors.Purple.copy(alpha = 0.4f) else MovizColors.Border
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedOrder = order }
-                    ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MovizColors.BgSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isAiApproved) MovizColors.Purple.copy(alpha = 0.4f) else MovizColors.Border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clickable { selectedOrder = order }
+                ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -481,7 +482,6 @@ fun OrdersScreen(
                                         Text(" Decline", color = MovizColors.Red, fontSize = 12.sp)
                                     }
                                 }
-                            }
                         }
                     }
                 }

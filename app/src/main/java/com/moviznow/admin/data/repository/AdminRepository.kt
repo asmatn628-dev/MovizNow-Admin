@@ -39,7 +39,9 @@ import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 
@@ -288,15 +290,59 @@ class AdminRepository {
         auth.signOut()
     }
 
-    suspend fun fetchOrBuildAdminProfile(uid: String, email: String, fallbackName: String): UserProfile? {
+    suspend fun buildLocalFallbackAdminProfile(
+        uid: String,
+        email: String,
+        fallbackName: String
+    ): UserProfile? = withContext(Dispatchers.IO) {
+        LocalAdminCache.loadAdminProfile()?.takeIf { it.uid == uid }?.let { cached ->
+            val normalized = ChunkCodec.normalizeUser(cached)
+            val emailLower = normalized.email.lowercase(Locale.US)
+            if (allowedAdminRoles.contains(normalized.role) || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+                return@withContext normalized
+            }
+        }
+        val cachedDoc = LocalAdminCache.loadUsersRawCache()[uid]
+        if (cachedDoc != null) {
+            val parsed = ChunkCodec.normalizeUser(parseUserMap(uid, cachedDoc, emptySet()))
+            val emailLower = parsed.email.lowercase(Locale.US)
+            if (allowedAdminRoles.contains(parsed.role) || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+                LocalAdminCache.saveAdminProfile(parsed)
+                return@withContext parsed
+            }
+        }
+        val emailLower = email.lowercase(Locale.US)
+        if (emailLower == MovizNowFirebase.OWNER_EMAIL || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+            val resolved = ChunkCodec.normalizeUser(
+                UserProfile(
+                    uid = uid,
+                    email = email,
+                    displayName = fallbackName.ifBlank { email.substringBefore("@") },
+                    role = if (emailLower == MovizNowFirebase.OWNER_EMAIL) "owner" else "admin",
+                    status = "active",
+                    expiryDate = "Lifetime"
+                )
+            )
+            LocalAdminCache.saveAdminProfile(resolved)
+            return@withContext resolved
+        }
+        null
+    }
+
+    suspend fun fetchOrBuildAdminProfile(
+        uid: String,
+        email: String,
+        fallbackName: String
+    ): UserProfile? = withContext(Dispatchers.IO) {
         val emailLower = email.lowercase(Locale.US)
         val snap = try {
             db.collection("users").document(uid).get().await()
         } catch (_: Exception) {
             null
         }
-        val docUser = snap?.data?.let { parseUserMap(uid, it, emptySet()) }
-        val resolved = docUser ?: UserProfile(
+        val cachedDoc = if (snap?.data == null) LocalAdminCache.loadUsersRawCache()[uid] else null
+        val docUser = (snap?.data ?: cachedDoc)?.let { parseUserMap(uid, it, emptySet()) }
+        val resolved = docUser ?: LocalAdminCache.loadAdminProfile()?.takeIf { it.uid == uid } ?: UserProfile(
             uid = uid,
             email = email,
             displayName = fallbackName.ifBlank { email.substringBefore("@") },
@@ -309,27 +355,34 @@ class AdminRepository {
             expiryDate = "Lifetime"
         )
         val normalized = ChunkCodec.normalizeUser(resolved)
-        return if (allowedAdminRoles.contains(normalized.role) || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+        if (allowedAdminRoles.contains(normalized.role) || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+            LocalAdminCache.saveAdminProfile(normalized)
             normalized
         } else {
             null
         }
     }
 
-    suspend fun fetchWhitelistedPhones(forceNetwork: Boolean = false): Set<String> {
-        return fetchWhitelistedPhoneEntries(forceNetwork).mapNotNull { entry ->
+    suspend fun fetchWhitelistedPhones(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): Set<String> {
+        return fetchWhitelistedPhoneEntries(forceNetwork = forceNetwork, cacheOnly = cacheOnly).mapNotNull { entry ->
             ChunkCodec.standardizePhone(entry).takeIf { it.isNotBlank() }
         }.toSet()
     }
 
-    suspend fun fetchWhitelistedPhoneEntries(forceNetwork: Boolean = false): List<String> {
-        if (!forceNetwork && LocalAdminCache.hasWhitelistCache()) {
-            return LocalAdminCache.loadWhitelistPhones()
+    suspend fun fetchWhitelistedPhoneEntries(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (!forceNetwork && (cacheOnly || LocalAdminCache.hasWhitelistCache())) {
+            return@withContext LocalAdminCache.loadWhitelistPhones()
         }
         val snap = db.collection("settings").document("whitelisted_phones").get().await()
         val data = snap.data ?: run {
             LocalAdminCache.saveWhitelistPhones(emptyList())
-            return emptyList()
+            return@withContext emptyList()
         }
         val rawNumbers = listOfNotNull(
             data["numbers"] as? List<*>,
@@ -347,7 +400,7 @@ class AdminRepository {
             }
         }.distinct()
         LocalAdminCache.saveWhitelistPhones(result)
-        return result
+        result
     }
 
     suspend fun saveWhitelistedPhoneEntries(entries: List<String>) {
@@ -367,9 +420,16 @@ class AdminRepository {
     )
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun deltaRefreshUsers(manual: Boolean = false, forceFull: Boolean = false): DeltaUsersResult {
+    suspend fun deltaRefreshUsers(
+        manual: Boolean = false,
+        forceFull: Boolean = false,
+        cacheOnly: Boolean = false
+    ): DeltaUsersResult = withContext(Dispatchers.IO) {
         val whitelistedPhones = try {
-            fetchWhitelistedPhones(forceNetwork = manual || forceFull)
+            fetchWhitelistedPhones(
+                forceNetwork = !cacheOnly && (manual || forceFull),
+                cacheOnly = cacheOnly
+            )
         } catch (_: Exception) {
             LocalAdminCache.loadWhitelistPhones()
                 .mapNotNull { ChunkCodec.standardizePhone(it).takeIf { p -> p.isNotBlank() } }
@@ -377,10 +437,10 @@ class AdminRepository {
         }
         val cachedRaw = LocalAdminCache.loadUsersRawCache()
         val now = System.currentTimeMillis()
-        if (!manual && !forceFull && cachedRaw.isNotEmpty()) {
+        if (cacheOnly || (!manual && !forceFull && cachedRaw.isNotEmpty())) {
             val cachedUsers = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones) }
                 .sortedByDescending { it.lastActive ?: it.createdAt }
-            return DeltaUsersResult(cachedUsers, fromCache = true, updatedCount = 0, deletedCount = 0)
+            return@withContext DeltaUsersResult(cachedUsers, fromCache = true, updatedCount = 0, deletedCount = 0)
         }
 
         val metaSnap = runCatching { db.collection("chunk_meta").document("versions").get().await() }.getOrNull()
@@ -484,7 +544,7 @@ class AdminRepository {
 
         val usersList = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones) }
             .sortedByDescending { it.lastActive ?: it.createdAt }
-        return DeltaUsersResult(usersList, fromCache = false, updatedCount = updatedCount, deletedCount = deletedUids.size)
+        DeltaUsersResult(usersList, fromCache = false, updatedCount = updatedCount, deletedCount = deletedUids.size)
     }
 
     suspend fun fetchAllUsers(): List<UserProfile> {
@@ -1023,14 +1083,18 @@ class AdminRepository {
 
     // ==================== GOOGLE CONTACTS TOKEN STORAGE ====================
 
-    suspend fun fetchGoogleContactsAuth(forceNetwork: Boolean = false): Map<String, Any?> {
+    suspend fun fetchGoogleContactsAuth(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): Map<String, Any?> = withContext(Dispatchers.IO) {
         if (!forceNetwork) {
-            LocalAdminCache.loadGoogleContactsAuth()?.let { return it }
+            LocalAdminCache.loadGoogleContactsAuth()?.let { return@withContext it }
+            if (cacheOnly) return@withContext emptyMap()
         }
         val snap = db.collection("settings").document("google_contacts").get().await()
         val data = snap.data ?: emptyMap()
         LocalAdminCache.saveGoogleContactsAuth(data)
-        return data
+        data
     }
 
     suspend fun saveGoogleContactsAuth(accessToken: String, expiry: Long, email: String) {
@@ -1237,7 +1301,11 @@ class AdminRepository {
     )
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun deltaRefreshCatalog(manual: Boolean = false, forceFull: Boolean = false): DeltaCatalogResult {
+    suspend fun deltaRefreshCatalog(
+        manual: Boolean = false,
+        forceFull: Boolean = false,
+        cacheOnly: Boolean = false
+    ): DeltaCatalogResult = withContext(Dispatchers.IO) {
         val cachedChunks = LocalAdminCache.loadCatalogChunks()
         val cachedGenres = LocalAdminCache.loadGenres()
         val cachedLangs = LocalAdminCache.loadLanguages()
@@ -1247,8 +1315,8 @@ class AdminRepository {
         val now = System.currentTimeMillis()
 
         val hasLocalData = cachedChunks.isNotEmpty()
-        if (!manual && !forceFull && hasLocalData) {
-            return DeltaCatalogResult(
+        if (cacheOnly || (!manual && !forceFull && hasLocalData)) {
+            return@withContext DeltaCatalogResult(
                 content = expandCachedChunks(cachedChunks),
                 genres = cachedGenres,
                 languages = cachedLangs,
@@ -1355,7 +1423,7 @@ class AdminRepository {
         LocalAdminCache.saveCatalogChunks(cachedChunks)
         LocalAdminCache.lastCatalogRefreshAt = now
 
-        return DeltaCatalogResult(
+        DeltaCatalogResult(
             content = expandCachedChunks(cachedChunks),
             genres = finalGenres,
             languages = finalLangs,
@@ -1996,14 +2064,17 @@ class AdminRepository {
     // ==================== INCOME, NOTIFICATIONS & SETTINGS ====================
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchIncomeRecords(forceNetwork: Boolean = false): List<IncomeRecord> {
-        if (!forceNetwork && LocalAdminCache.hasIncomeCache()) {
-            return LocalAdminCache.loadIncomeRecords()
+    suspend fun fetchIncomeRecords(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): List<IncomeRecord> = withContext(Dispatchers.IO) {
+        if (!forceNetwork && (cacheOnly || LocalAdminCache.hasIncomeCache())) {
+            return@withContext LocalAdminCache.loadIncomeRecords()
         }
         val snap = db.collection("income").document("data").get().await()
         val raw = snap.get("records") as? List<*> ?: run {
             LocalAdminCache.saveIncomeRecords(emptyList())
-            return emptyList()
+            return@withContext emptyList()
         }
         val list = raw.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
@@ -2017,7 +2088,7 @@ class AdminRepository {
             )
         }.sortedByDescending { it.date }
         LocalAdminCache.saveIncomeRecords(list)
-        return list
+        list
     }
 
     suspend fun saveIncomeRecords(records: List<IncomeRecord>) {
@@ -2038,9 +2109,12 @@ class AdminRepository {
     }
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchNotificationHistory(forceNetwork: Boolean = false): List<AppNotification> {
-        if (!forceNetwork && LocalAdminCache.hasNotificationHistoryCache()) {
-            return LocalAdminCache.loadNotificationHistory()
+    suspend fun fetchNotificationHistory(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): List<AppNotification> = withContext(Dispatchers.IO) {
+        if (!forceNetwork && (cacheOnly || LocalAdminCache.hasNotificationHistoryCache())) {
+            return@withContext LocalAdminCache.loadNotificationHistory()
         }
         val snap = db.collection("notification_chunks").get().await()
         val list = mutableListOf<AppNotification>()
@@ -2069,12 +2143,15 @@ class AdminRepository {
         }
         val sorted = list.sortedByDescending { it.createdAt }
         LocalAdminCache.saveNotificationHistory(sorted)
-        return sorted
+        sorted
     }
 
-    suspend fun fetchNotificationTemplates(forceNetwork: Boolean = false): List<NotificationTemplate> {
-        if (!forceNetwork && LocalAdminCache.hasNotificationTemplatesCache()) {
-            return LocalAdminCache.loadNotificationTemplates()
+    suspend fun fetchNotificationTemplates(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): List<NotificationTemplate> = withContext(Dispatchers.IO) {
+        if (!forceNetwork && (cacheOnly || LocalAdminCache.hasNotificationTemplatesCache())) {
+            return@withContext LocalAdminCache.loadNotificationTemplates()
         }
         val snap = db.collection("notification_templates").get().await()
         val sorted = snap.documents.map { doc ->
@@ -2089,7 +2166,7 @@ class AdminRepository {
             )
         }.sortedByDescending { it.createdAt }
         LocalAdminCache.saveNotificationTemplates(sorted)
-        return sorted
+        sorted
     }
 
     suspend fun saveNotificationTemplate(tpl: NotificationTemplate) {
@@ -2110,15 +2187,19 @@ class AdminRepository {
         db.collection("notification_templates").document(id).delete().await()
     }
 
-    suspend fun fetchDomainSettings(forceNetwork: Boolean = false): DomainSettings {
+    suspend fun fetchDomainSettings(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): DomainSettings = withContext(Dispatchers.IO) {
         if (!forceNetwork) {
-            LocalAdminCache.loadDomainSettings()?.let { return it }
+            LocalAdminCache.loadDomainSettings()?.let { return@withContext it }
+            if (cacheOnly) return@withContext DomainSettings()
         }
         val snap = db.collection("settings").document("scraper_domains").get().await()
         val data = snap.data ?: run {
             val def = DomainSettings()
             LocalAdminCache.saveDomainSettings(def)
-            return def
+            return@withContext def
         }
         val domains = DomainSettings(
             hubcloud = data["hubcloud"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN,
@@ -2129,7 +2210,7 @@ class AdminRepository {
             filmyfly = data["filmyfly"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYFLY_DOMAIN
         )
         LocalAdminCache.saveDomainSettings(domains)
-        return domains
+        domains
     }
 
     suspend fun saveDomainSettings(domains: DomainSettings) {
@@ -2243,16 +2324,22 @@ class AdminRepository {
         )
     }
 
-    suspend fun fetchAppSettings(forceNetwork: Boolean = false): Pair<AppSettings, Map<String, Any?>> {
+    suspend fun fetchAppSettings(
+        forceNetwork: Boolean = false,
+        cacheOnly: Boolean = false
+    ): Pair<AppSettings, Map<String, Any?>> = withContext(Dispatchers.IO) {
         if (!forceNetwork) {
             LocalAdminCache.loadAppSettingsRaw()?.let { cached ->
-                return parseAppSettingsFromData(cached) to cached
+                return@withContext parseAppSettingsFromData(cached) to cached
+            }
+            if (cacheOnly) {
+                return@withContext AppSettings() to emptyMap()
             }
         }
         val snap = db.collection("settings").document("app_settings").get().await()
         val data = snap.data ?: emptyMap()
         LocalAdminCache.saveAppSettingsRaw(data)
-        return parseAppSettingsFromData(data) to data
+        parseAppSettingsFromData(data) to data
     }
 
     suspend fun saveAppSettings(settings: AppSettings) {

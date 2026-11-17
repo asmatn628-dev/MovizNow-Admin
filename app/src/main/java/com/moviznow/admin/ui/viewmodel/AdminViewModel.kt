@@ -50,6 +50,7 @@ import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -198,7 +200,7 @@ data class AdminUiState(
         get() {
             val out = mutableListOf<PendingChangeItem>()
             pendingContentBundle.contentUpdates.values.forEach { c ->
-                val isNew = c.createdAt == c.updatedAt || c.id.startsWith("mov_") && !c.chunkId.isNullOrBlank().not()
+                val isNew = c.createdAt == c.updatedAt || (c.id.startsWith("mov_") && c.chunkId.isNullOrBlank())
                 out.add(PendingChangeItem("content", c.id, c.title, if (isNew) "Add / Update" else "Update", "${c.type.uppercase()} (${c.year})"))
             }
             pendingContentBundle.deletedContentIds.forEach { id ->
@@ -323,40 +325,50 @@ class AdminViewModel(
 
     private fun checkExistingSession() {
         viewModelScope.launch {
-            MovizNowFirebase.verifyConnection()
-            val settingsPair = runCatching { repo.fetchAppSettings() }.getOrNull()
             val current = repo.getCurrentFirebaseUser()
             if (current == null) {
+                val (settingsPair, cachedGmail) = withContext(Dispatchers.IO) {
+                    val sp = runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
+                    val gm = LocalAdminCache.loadGmailStatus()
+                    sp to gm
+                }
                 _uiState.update {
                     it.copy(
                         isCheckingAuth = false,
                         currentAdmin = null,
-                        appSettings = settingsPair?.first ?: it.appSettings
+                        appSettings = settingsPair?.first ?: it.appSettings,
+                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData,
+                        gmailStatus = cachedGmail ?: it.gmailStatus
                     )
                 }
                 return@launch
             }
-            val profile = repo.fetchOrBuildAdminProfile(
+            val profile = withContext(Dispatchers.IO) {
+                repo.buildLocalFallbackAdminProfile(
+                    current.uid,
+                    current.email.orEmpty(),
+                    current.displayName.orEmpty()
+                )
+            } ?: repo.fetchOrBuildAdminProfile(
                 current.uid,
                 current.email.orEmpty(),
                 current.displayName.orEmpty()
             )
             if (profile != null) {
                 _uiState.update {
-                    it.copy(
-                        isCheckingAuth = false,
-                        currentAdmin = profile,
-                        appSettings = settingsPair?.first ?: it.appSettings
-                    )
+                    it.copy(currentAdmin = profile)
                 }
-                loadAllAdminData()
+                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = true)
             } else {
                 repo.signOut()
+                withContext(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
+                val settingsPair = runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
                 _uiState.update {
                     it.copy(
                         isCheckingAuth = false,
                         currentAdmin = null,
                         appSettings = settingsPair?.first ?: it.appSettings,
+                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData,
                         authError = "Account lacks admin access."
                     )
                 }
@@ -373,8 +385,9 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithEmail(email, password)
             res.onSuccess { adminProfile ->
+                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData()
+                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Sign in failed") }
             }
@@ -386,8 +399,9 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithGoogleIdToken(idToken)
             res.onSuccess { adminProfile ->
+                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData()
+                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -399,8 +413,9 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithGoogleOAuth(activity)
             res.onSuccess { adminProfile ->
+                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
-                loadAllAdminData()
+                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -436,6 +451,7 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoggingIn = true, authError = null, authInfoMessage = null) }
             val res = repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password)
             res.onSuccess { adminProfile ->
+                val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update {
                     it.copy(
                         isLoggingIn = false,
@@ -445,7 +461,7 @@ class AdminViewModel(
                         whatsappLookup = null
                     )
                 }
-                loadAllAdminData()
+                loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Incorrect password.") }
             }
@@ -472,19 +488,21 @@ class AdminViewModel(
                 val customToken = json.optString("customToken").takeIf { it.isNotBlank() && it != "null" }
                 if (customToken != null) {
                     repo.signInWithCustomToken(customToken).onSuccess { profile ->
+                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData()
+                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
                     }.onFailure { err ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = err.message) }
                     }
                 } else {
                     repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, password).onSuccess { profile ->
+                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, authError = null, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData()
+                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
                     }.onFailure { err ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = err.message) }
                     }
@@ -537,10 +555,11 @@ class AdminViewModel(
                     val authRes = if (customToken != null) repo.signInWithCustomToken(customToken)
                     else repo.signInWithWhatsAppPassword(lookup.standardizedPhone, lookup.email, newPassword)
                     authRes.onSuccess { profile ->
+                        val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                         _uiState.update {
                             it.copy(isLoggingIn = false, currentAdmin = profile, whatsappStep = WhatsAppAuthStep.PHONE_INPUT, whatsappLookup = null)
                         }
-                        loadAllAdminData()
+                        loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
                     }.onFailure { e ->
                         _uiState.update { it.copy(isLoggingIn = false, authError = e.message) }
                     }
@@ -577,6 +596,7 @@ class AdminViewModel(
         scanJob?.cancel()
         linkCheckerJob?.cancel()
         repo.signOut()
+        viewModelScope.launch(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
         _uiState.value = AdminUiState(isCheckingAuth = false)
     }
 
@@ -695,62 +715,110 @@ class AdminViewModel(
         }
     }
 
-    fun loadAllAdminData(isManualRefresh: Boolean = false, forceFull: Boolean = false) {
+    fun loadAllAdminData(
+        isManualRefresh: Boolean = false,
+        forceFull: Boolean = false,
+        cacheOnly: Boolean = !isManualRefresh
+    ) {
         viewModelScope.launch {
-            val savedBundle = LocalAdminCache.loadPendingContentBundle()
-            val savedUserPending = LocalAdminCache.loadPendingUserUpdates()
-            val savedBatchPrefs = LocalAdminCache.loadBatchMediaPrefs()
-            _uiState.update {
-                if (isManualRefresh) {
-                    it.copy(
-                        isRefreshing = true,
-                        pendingContentBundle = savedBundle,
-                        pendingUserUpdates = savedUserPending,
-                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
-                    )
-                } else {
-                    it.copy(
-                        isLoading = true,
-                        pendingContentBundle = savedBundle,
-                        pendingUserUpdates = savedUserPending,
-                        batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
-                    )
+            val (savedBundle, savedUserPending, savedBatchPrefs, cachedGmail) = withContext(Dispatchers.IO) {
+                listOf(
+                    LocalAdminCache.loadPendingContentBundle(),
+                    LocalAdminCache.loadPendingUserUpdates(),
+                    LocalAdminCache.loadBatchMediaPrefs(),
+                    LocalAdminCache.loadGmailStatus()
+                )
+            }.let { list ->
+                @Suppress("UNCHECKED_CAST")
+                QuadrupleLocalCache(
+                    list[0] as LocalAdminCache.PendingContentBundle,
+                    list[1] as Map<String, Map<String, Any?>>,
+                    list[2] as BatchMediaPreferences?,
+                    list[3] as GmailStatusResult?
+                )
+            }
+
+            if (isManualRefresh || !cacheOnly) {
+                _uiState.update {
+                    if (isManualRefresh) {
+                        it.copy(
+                            isRefreshing = true,
+                            pendingContentBundle = savedBundle,
+                            pendingUserUpdates = savedUserPending,
+                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
+                            gmailStatus = cachedGmail ?: it.gmailStatus
+                        )
+                    } else {
+                        it.copy(
+                            isLoading = true,
+                            pendingContentBundle = savedBundle,
+                            pendingUserUpdates = savedUserPending,
+                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
+                            gmailStatus = cachedGmail ?: it.gmailStatus
+                        )
+                    }
                 }
             }
+
             try {
+                val fbUser = if (isManualRefresh) repo.getCurrentFirebaseUser() else null
+                val adminDef = if (isManualRefresh && fbUser != null) {
+                    async {
+                        runCatching {
+                            repo.fetchOrBuildAdminProfile(
+                                fbUser.uid,
+                                fbUser.email.orEmpty(),
+                                fbUser.displayName.orEmpty()
+                            )
+                        }.getOrNull()
+                    }
+                } else null
                 val usersDef = async {
-                    runCatching { repo.deltaRefreshUsers(manual = isManualRefresh, forceFull = forceFull) }.getOrNull()
+                    runCatching {
+                        repo.deltaRefreshUsers(
+                            manual = isManualRefresh,
+                            forceFull = forceFull,
+                            cacheOnly = cacheOnly
+                        )
+                    }.getOrNull()
                 }
                 val catalogDef = async {
-                    runCatching { repo.deltaRefreshCatalog(manual = isManualRefresh, forceFull = forceFull) }.getOrNull()
+                    runCatching {
+                        repo.deltaRefreshCatalog(
+                            manual = isManualRefresh,
+                            forceFull = forceFull,
+                            cacheOnly = cacheOnly
+                        )
+                    }.getOrNull()
                 }
                 val incomeDef = async {
-                    runCatching { repo.fetchIncomeRecords(forceNetwork = isManualRefresh) }
-                        .getOrDefault(LocalAdminCache.loadIncomeRecords())
+                    runCatching { repo.fetchIncomeRecords(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
+                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadIncomeRecords() } }
                 }
                 val notifHistDef = async {
-                    runCatching { repo.fetchNotificationHistory(forceNetwork = isManualRefresh) }
-                        .getOrDefault(LocalAdminCache.loadNotificationHistory())
+                    runCatching { repo.fetchNotificationHistory(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
+                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadNotificationHistory() } }
                 }
                 val notifTplDef = async {
-                    runCatching { repo.fetchNotificationTemplates(forceNetwork = isManualRefresh) }
-                        .getOrDefault(LocalAdminCache.loadNotificationTemplates())
+                    runCatching { repo.fetchNotificationTemplates(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
+                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadNotificationTemplates() } }
                 }
                 val settingsDef = async {
-                    runCatching { repo.fetchAppSettings(forceNetwork = isManualRefresh) }.getOrNull()
+                    runCatching { repo.fetchAppSettings(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }.getOrNull()
                 }
                 val domainsDef = async {
-                    runCatching { repo.fetchDomainSettings(forceNetwork = isManualRefresh) }.getOrNull()
+                    runCatching { repo.fetchDomainSettings(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }.getOrNull()
                 }
                 val wlDef = async {
-                    runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh) }
-                        .getOrDefault(LocalAdminCache.loadWhitelistPhones())
+                    runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
+                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadWhitelistPhones() } }
                 }
                 val gcDef = async {
-                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh) }
-                        .getOrDefault(LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap())
+                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
+                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap() } }
                 }
 
+                val refreshedAdmin = adminDef?.await()
                 val usersDelta = usersDef.await()
                 val catalogDelta = catalogDef.await()
                 val incomes = incomeDef.await()
@@ -791,10 +859,16 @@ class AdminViewModel(
                     }
                 }.sortedByDescending { it.createdAt }
 
+                if (isManualRefresh) {
+                    LocalAdminCache.lastFullRefreshAt = System.currentTimeMillis()
+                }
+
                 _uiState.update { state ->
                     state.copy(
+                        isCheckingAuth = false,
                         isLoading = false,
                         isRefreshing = false,
+                        currentAdmin = refreshedAdmin ?: state.currentAdmin,
                         users = users,
                         contentList = overlayed.content,
                         genres = overlayed.genres,
@@ -803,7 +877,9 @@ class AdminViewModel(
                         collections = overlayed.collections,
                         pendingContentBundle = savedBundle,
                         pendingUserUpdates = savedUserPending,
+                        batchMediaPrefs = savedBatchPrefs ?: state.batchMediaPrefs,
                         orders = derivedOrders,
+                        gmailStatus = cachedGmail ?: state.gmailStatus,
                         movieRequests = derivedRequests,
                         reportedLinks = derivedReports,
                         incomeRecords = incomes,
@@ -824,11 +900,20 @@ class AdminViewModel(
                     showToast("Full refresh complete ($cChunks catalog chunk(s), $uUpd user(s))")
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
-                showToast("Refresh error: ${e.message}")
+                _uiState.update { it.copy(isCheckingAuth = false, isLoading = false, isRefreshing = false) }
+                if (isManualRefresh || !cacheOnly) {
+                    showToast("Refresh error: ${e.message}")
+                }
             }
         }
     }
+
+    private data class QuadrupleLocalCache(
+        val bundle: LocalAdminCache.PendingContentBundle,
+        val userPending: Map<String, Map<String, Any?>>,
+        val batchPrefs: BatchMediaPreferences?,
+        val gmailStatus: GmailStatusResult?
+    )
 
     fun refreshCatalogDelta(forceFull: Boolean = false) {
         viewModelScope.launch {
@@ -1900,6 +1985,7 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingGmail = true) }
             ApiClient.getGmailStatus().onSuccess { st ->
+                withContext(Dispatchers.IO) { LocalAdminCache.saveGmailStatus(st) }
                 _uiState.update { it.copy(isCheckingGmail = false, gmailStatus = st) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isCheckingGmail = false) }
@@ -2146,12 +2232,17 @@ class AdminViewModel(
     ) {
         val st = _uiState.value
         val maxOrder = st.contentList.maxOfOrNull { it.order } ?: 0
+        val existingItem = st.contentList.find { it.id == item.id }
         val admin = st.currentAdmin
         val isNew = item.id.isBlank()
         val assignedId = item.id.ifBlank {
             "${if (item.type == "series") "ser" else "mov"}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
         }
-        val computed = ChunkCodec.computeUnifiedSaveState(item.copy(id = assignedId), maxOrder).let {
+        val computed = ChunkCodec.computeUnifiedSaveState(
+            item = item.copy(id = assignedId),
+            existingMaxOrder = maxOrder,
+            previousStatus = existingItem?.status
+        ).let {
             if (it.addedBy.isNullOrBlank() && admin != null) {
                 it.copy(addedBy = admin.uid, addedByRole = admin.role, addedByName = admin.effectiveName)
             } else it
@@ -2184,12 +2275,18 @@ class AdminViewModel(
 
     fun bulkUpdateContentStatus(ids: Set<String>, newStatus: String) {
         if (ids.isEmpty()) return
-        val maxOrder = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
+        var currentMax = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
         _uiState.update { st ->
             val modifiedMap = mutableMapOf<String, ContentItem>()
             val nextList = st.contentList.map { c ->
                 if (ids.contains(c.id)) {
-                    val upd = ChunkCodec.computeUnifiedSaveState(c.copy(status = newStatus), maxOrder)
+                    val prevStatus = c.status
+                    val upd = ChunkCodec.computeUnifiedSaveState(
+                        item = c.copy(status = newStatus),
+                        existingMaxOrder = currentMax,
+                        previousStatus = prevStatus
+                    )
+                    if (upd.order > currentMax) currentMax = upd.order
                     modifiedMap[upd.id] = upd
                     upd
                 } else c
@@ -2221,18 +2318,30 @@ class AdminViewModel(
 
     fun saveAdjustedContentOrders(reordered: List<ContentItem>) {
         val total = reordered.size
-        val updatedMap = reordered.mapIndexed { idx, c -> c.id to c.copy(order = total - idx) }.toMap()
+        if (total == 0) return
+        val origOrderMap = _uiState.value.contentList.associate { it.id to it.order }
+        val changedMap = mutableMapOf<String, ContentItem>()
+        reordered.forEachIndexed { idx, c ->
+            val newOrder = total - idx
+            if (origOrderMap[c.id] != newOrder) {
+                changedMap[c.id] = c.copy(order = newOrder)
+            }
+        }
+        if (changedMap.isEmpty()) {
+            showToast("No order changes to save")
+            return
+        }
         _uiState.update { st ->
-            val nextList = st.contentList.map { updatedMap[it.id] ?: it }
+            val nextList = st.contentList.map { changedMap[it.id] ?: it }
                 .sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
             val nextBundle = st.pendingContentBundle.copy(
-                contentUpdates = st.pendingContentBundle.contentUpdates + updatedMap,
+                contentUpdates = st.pendingContentBundle.contentUpdates + changedMap,
                 contentReordered = true
             )
             LocalAdminCache.savePendingContentBundle(nextBundle)
             st.copy(contentList = nextList, pendingContentBundle = nextBundle)
         }
-        showToast("Staged display order for ${reordered.size} item(s)")
+        showToast("Staged order changes for ${changedMap.size} item(s)")
     }
 
     fun mergeSpecificDuplicate(content: ContentItem) {
@@ -2711,6 +2820,90 @@ class AdminViewModel(
                 )
             }
             showToast("Batch updated ${updatedList.size} item(s)")
+        }
+    }
+
+    fun batchFetchLinks(items: List<ContentItem>) {
+        if (items.isEmpty() || _uiState.value.isBatchFetching) return
+        viewModelScope.launch {
+            val initStatuses = items.associate { it.id to "Pending" }
+            _uiState.update {
+                it.copy(
+                    isBatchFetching = true,
+                    batchFetchProgress = 0 to items.size,
+                    batchFetchStatusMap = initStatuses,
+                    linkCheckerLogs = listOf("Starting Batch Fetch Links for ${items.size} selected item(s)...")
+                )
+            }
+            val sem = Semaphore(3)
+            val reviewResults = java.util.Collections.synchronizedList(mutableListOf<BatchReviewItem>())
+            val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+            coroutineScope {
+                items.mapIndexed { idx, item ->
+                    async {
+                        sem.withPermit {
+                            _uiState.update { st ->
+                                st.copy(batchFetchStatusMap = st.batchFetchStatusMap + (item.id to "Processing"))
+                            }
+                            val wf = executeWaterfallSearchInternal(
+                                cleanTitle = item.title,
+                                year = item.year.takeIf { it > 1900 },
+                                type = item.type,
+                                stopAfterFound = false
+                            )
+                            val foundAny = wf.links.isNotEmpty()
+                            val br = BatchReviewItem(
+                                id = "bl_${item.id}_${System.currentTimeMillis()}_$idx",
+                                originalQuery = "${item.title} (${item.year})",
+                                sourceTitle = item.title,
+                                title = item.title,
+                                year = item.year,
+                                type = item.type,
+                                imdbId = item.imdbLink?.let { Regex("""tt\d+""").find(it)?.value },
+                                posterUrl = item.posterUrl,
+                                backdropUrl = item.backdropUrl,
+                                description = item.description,
+                                cast = item.cast,
+                                runtime = item.runtime,
+                                country = item.country,
+                                imdbRating = item.imdbRating,
+                                releaseDate = item.releaseDate,
+                                trailerUrl = item.trailerUrl,
+                                trailerTitle = item.trailerTitle,
+                                sampleUrl = wf.sampleUrl ?: item.sampleUrl,
+                                ottPlatform = item.ottPlatform,
+                                subtitles = wf.subtitles || item.subtitles,
+                                links = wf.links,
+                                status = item.status,
+                                isComplete = wf.isComplete,
+                                providerUsed = wf.providerUsed,
+                                isDuplicate = false,
+                                existingContentId = item.id,
+                                selected = foundAny
+                            )
+                            reviewResults.add(br)
+                            _uiState.update { st ->
+                                val completed = doneCounter.incrementAndGet()
+                                st.copy(
+                                    batchFetchProgress = completed to items.size,
+                                    batchFetchStatusMap = st.batchFetchStatusMap + (item.id to if (foundAny) "Updated" else "No Links")
+                                )
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            val orderedReview = reviewResults.toList()
+            _uiState.update { st ->
+                st.copy(
+                    isBatchFetching = false,
+                    batchFetchProgress = null,
+                    batchReviewItems = orderedReview,
+                    showBatchReviewModal = orderedReview.isNotEmpty()
+                )
+            }
+            showToast("Batch Link Fetch complete: ${orderedReview.count { it.links.isNotEmpty() }}/${items.size} found links")
         }
     }
 
@@ -3395,7 +3588,14 @@ class AdminViewModel(
                         if (r.isSample) {
                             warnings.add("Sample Clip Detected")
                         }
-                        r.copy(confidenceScore = score.coerceIn(0, 100), mismatchWarnings = warnings)
+                        val isRangeMkv = !r.isFullSeasonZip &&
+                            (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}"))
+                        r.copy(
+                            episode = if (isRangeMkv) null else r.episode,
+                            isFullSeasonMkv = isRangeMkv,
+                            confidenceScore = score.coerceIn(0, 100),
+                            mismatchWarnings = warnings
+                        )
                     }
                     collected.addAll(scored)
                 }
@@ -3461,7 +3661,14 @@ class AdminViewModel(
                             }
                         }
                         if (r.isSample) warnings.add("Sample Clip Detected")
-                        r.copy(confidenceScore = score.coerceIn(0, 100), mismatchWarnings = warnings)
+                        val isRangeMkv = !r.isFullSeasonZip &&
+                            (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}"))
+                        r.copy(
+                            episode = if (isRangeMkv) null else r.episode,
+                            isFullSeasonMkv = isRangeMkv,
+                            confidenceScore = score.coerceIn(0, 100),
+                            mismatchWarnings = warnings
+                        )
                     }
                     refreshed.addAll(scored)
                 }
@@ -3630,7 +3837,10 @@ class AdminViewModel(
                 size = num,
                 unit = unit,
                 season = r.season,
-                episode = r.episode
+                episode = r.episode,
+                isFullSeasonZip = r.isFullSeasonZip,
+                isFullSeasonMkv = r.isFullSeasonMkv,
+                isSample = r.isSample
             )
         }
         val sampleRes = allChecked.firstOrNull { it.isSample }
@@ -3737,42 +3947,62 @@ class AdminViewModel(
             val toSave = selected.map { br ->
                 maxOrder++
                 val existing = br.existingContentId?.let { eid -> _uiState.value.contentList.find { it.id == eid } }
-                val base = existing?.copy(
-                    movieLinks = (existing.movieLinks + br.links).distinctBy { ChunkCodec.normalizeUrl(it.url) },
-                    seasons = if (br.seasons.isNotEmpty()) br.seasons else existing.seasons,
-                    isUpcoming = false
-                ) ?: ContentItem(
-                    id = "",
-                    type = br.type,
-                    title = br.title,
-                    secondTitle = br.secondTitle,
-                    description = br.description,
-                    posterUrl = br.posterUrl,
-                    backdropUrl = br.backdropUrl,
-                    trailerUrl = br.trailerUrl,
-                    trailerTitle = br.trailerTitle,
-                    sampleUrl = br.sampleUrl,
-                    imdbLink = br.imdbId?.let { "https://www.imdb.com/title/$it/" },
-                    imdbRating = br.imdbRating,
-                    genreIds = br.genreIds,
-                    languageIds = br.languageIds,
-                    qualityId = br.qualityId,
-                    cast = br.cast,
-                    year = br.year,
-                    releaseDate = br.releaseDate,
-                    runtime = br.runtime,
-                    country = br.country,
-                    ottPlatform = br.ottPlatform,
-                    subtitles = br.subtitles,
-                    status = br.status,
-                    order = maxOrder,
-                    addedBy = admin?.uid,
-                    addedByRole = admin?.role,
-                    addedByName = admin?.effectiveName,
-                    movieLinks = br.links,
-                    seasons = br.seasons
-                )
-                ChunkCodec.computeUnifiedSaveState(base, maxOrder)
+                val base = if (existing != null) {
+                    var merged = ChunkCodec.mergeLinksIntoContent(
+                        current = existing,
+                        newLinks = br.links,
+                        forcedType = br.type
+                    )
+                    if (br.seasons.isNotEmpty()) {
+                        val seasonLinks = br.seasons.flatMap { s ->
+                            s.zipLinks.map { it.copy(season = s.seasonNumber, isFullSeasonZip = true) } +
+                                s.mkvLinks.map { it.copy(season = s.seasonNumber, isFullSeasonMkv = true) } +
+                                s.episodes.flatMap { ep -> ep.links.map { it.copy(season = s.seasonNumber, episode = ep.episodeNumber) } }
+                        }
+                        merged = ChunkCodec.mergeLinksIntoContent(merged, seasonLinks, forcedType = "series")
+                    }
+                    merged.copy(
+                        isUpcoming = false,
+                        subtitles = merged.subtitles || br.subtitles,
+                        sampleUrl = br.sampleUrl ?: merged.sampleUrl
+                    )
+                } else {
+                    val freshBase = ContentItem(
+                        id = "",
+                        type = br.type,
+                        title = br.title,
+                        secondTitle = br.secondTitle,
+                        description = br.description,
+                        posterUrl = br.posterUrl,
+                        backdropUrl = br.backdropUrl,
+                        trailerUrl = br.trailerUrl,
+                        trailerTitle = br.trailerTitle,
+                        sampleUrl = br.sampleUrl,
+                        imdbLink = br.imdbId?.let { "https://www.imdb.com/title/$it/" },
+                        imdbRating = br.imdbRating,
+                        genreIds = br.genreIds,
+                        languageIds = br.languageIds,
+                        qualityId = br.qualityId,
+                        cast = br.cast,
+                        year = br.year,
+                        releaseDate = br.releaseDate,
+                        runtime = br.runtime,
+                        country = br.country,
+                        ottPlatform = br.ottPlatform,
+                        subtitles = br.subtitles,
+                        status = br.status,
+                        order = maxOrder,
+                        addedBy = admin?.uid,
+                        addedByRole = admin?.role,
+                        addedByName = admin?.effectiveName,
+                        movieLinks = if (br.type == "movie") br.links else emptyList(),
+                        seasons = br.seasons
+                    )
+                    if (br.type == "series" && br.links.isNotEmpty()) {
+                        ChunkCodec.mergeLinksIntoContent(freshBase, br.links, forcedType = "series")
+                    } else freshBase
+                }
+                ChunkCodec.computeUnifiedSaveState(base, maxOrder, existing?.status)
             }
             val saved = repo.saveContentItemsBatch(toSave)
             _uiState.update { st ->
@@ -4216,6 +4446,24 @@ class AdminViewModel(
         }
     }
 
+    fun setGenreOrder(id: String, targetOrder: Int) {
+        val current = _uiState.value.genres.toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val clamped = targetOrder.coerceIn(1, current.size) - 1
+        val item = current.removeAt(idx)
+        current.add(clamped, item)
+        val renumbered = current.mapIndexed { i, g -> g.copy(order = i + 1) }
+        _uiState.update { st ->
+            val bundle = st.pendingContentBundle.copy(
+                genreUpdates = st.pendingContentBundle.genreUpdates + renumbered.associateBy { it.id },
+                genresReordered = true
+            )
+            LocalAdminCache.savePendingContentBundle(bundle)
+            st.copy(genres = renumbered, pendingContentBundle = bundle)
+        }
+    }
+
     fun deleteGenre(id: String) {
         _uiState.update { st ->
             val bundle = st.pendingContentBundle.copy(
@@ -4254,6 +4502,24 @@ class AdminViewModel(
         val swapIdx = if (moveUp) idx - 1 else idx + 1
         if (swapIdx !in current.indices) return
         val tmp = current[idx]; current[idx] = current[swapIdx]; current[swapIdx] = tmp
+        val renumbered = current.mapIndexed { i, l -> l.copy(order = i + 1) }
+        _uiState.update { st ->
+            val bundle = st.pendingContentBundle.copy(
+                languageUpdates = st.pendingContentBundle.languageUpdates + renumbered.associateBy { it.id },
+                languagesReordered = true
+            )
+            LocalAdminCache.savePendingContentBundle(bundle)
+            st.copy(languages = renumbered, pendingContentBundle = bundle)
+        }
+    }
+
+    fun setLanguageOrder(id: String, targetOrder: Int) {
+        val current = _uiState.value.languages.toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val clamped = targetOrder.coerceIn(1, current.size) - 1
+        val item = current.removeAt(idx)
+        current.add(clamped, item)
         val renumbered = current.mapIndexed { i, l -> l.copy(order = i + 1) }
         _uiState.update { st ->
             val bundle = st.pendingContentBundle.copy(
@@ -4314,6 +4580,24 @@ class AdminViewModel(
         }
     }
 
+    fun setQualityOrder(id: String, targetOrder: Int) {
+        val current = _uiState.value.qualities.toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val clamped = targetOrder.coerceIn(1, current.size) - 1
+        val item = current.removeAt(idx)
+        current.add(clamped, item)
+        val renumbered = current.mapIndexed { i, q -> q.copy(order = i + 1) }
+        _uiState.update { st ->
+            val bundle = st.pendingContentBundle.copy(
+                qualityUpdates = st.pendingContentBundle.qualityUpdates + renumbered.associateBy { it.id },
+                qualitiesReordered = true
+            )
+            LocalAdminCache.savePendingContentBundle(bundle)
+            st.copy(qualities = renumbered, pendingContentBundle = bundle)
+        }
+    }
+
     fun deleteQuality(id: String) {
         _uiState.update { st ->
             val bundle = st.pendingContentBundle.copy(
@@ -4355,6 +4639,25 @@ class AdminViewModel(
         val swapIdx = if (moveUp) idx - 1 else idx + 1
         if (swapIdx !in current.indices) return
         val tmp = current[idx]; current[idx] = current[swapIdx]; current[swapIdx] = tmp
+        val renumbered = current.mapIndexed { i, c -> c.copy(order = i + 1) }
+        _uiState.update { st ->
+            val bundle = st.pendingContentBundle.copy(
+                collectionUpdates = st.pendingContentBundle.collectionUpdates + renumbered.associateBy { it.id },
+                collectionsReordered = true
+            )
+            LocalAdminCache.savePendingContentBundle(bundle)
+            st.copy(collections = renumbered, pendingContentBundle = bundle)
+        }
+        showToast("Staged collection reorder")
+    }
+
+    fun setCollectionOrder(id: String, targetOrder: Int) {
+        val current = _uiState.value.collections.toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val clamped = targetOrder.coerceIn(1, current.size) - 1
+        val item = current.removeAt(idx)
+        current.add(clamped, item)
         val renumbered = current.mapIndexed { i, c -> c.copy(order = i + 1) }
         _uiState.update { st ->
             val bundle = st.pendingContentBundle.copy(

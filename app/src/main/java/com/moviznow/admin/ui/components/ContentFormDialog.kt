@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -151,7 +152,9 @@ fun ContentFormDialog(
     var country by remember { mutableStateOf(initial.country.orEmpty()) }
     var ottPlatform by remember { mutableStateOf(initial.ottPlatform.orEmpty()) }
     var castText by remember { mutableStateOf(initial.cast.joinToString(", ")) }
-    var orderText by remember { mutableStateOf(initial.order.toString()) }
+    var orderText by remember(initial.id) {
+        mutableStateOf(if (initial.id.isBlank() || initial.order <= 0) "" else initial.order.toString())
+    }
     var subtitles by remember { mutableStateOf(initial.subtitles) }
     var isUpcoming by remember { mutableStateOf(initial.isUpcoming) }
     var upcomingDate by remember { mutableStateOf(initial.upcomingDate.orEmpty()) }
@@ -165,7 +168,18 @@ fun ContentFormDialog(
     var selectedLangs by remember { mutableStateOf(initial.languageIds.toSet()) }
     var qualityId by remember { mutableStateOf(initial.qualityId.orEmpty()) }
 
-    var movieLinks by remember { mutableStateOf(initial.movieLinks) }
+    var movieLinks by remember(initial.id) {
+        mutableStateOf(
+            if (initial.id.isBlank() && initial.type == "movie" && initial.movieLinks.isEmpty()) {
+                val now = System.currentTimeMillis()
+                listOf(
+                    LinkDef(id = "lnk_${now}_480", name = "480p", url = "", size = "", unit = "MB"),
+                    LinkDef(id = "lnk_${now}_720", name = "720p", url = "", size = "", unit = "GB"),
+                    LinkDef(id = "lnk_${now}_1080", name = "1080p", url = "", size = "", unit = "GB")
+                )
+            } else initial.movieLinks
+        )
+    }
     var newLinkName by remember { mutableStateOf("") }
     var newLinkUrl by remember { mutableStateOf("") }
     var newLinkSize by remember { mutableStateOf("") }
@@ -196,6 +210,7 @@ fun ContentFormDialog(
         }.take(4)
     }
 
+    val context = LocalContext.current
     val buildDraftContent: () -> ContentItem = {
         ContentItem(
             id = initial.id,
@@ -233,7 +248,7 @@ fun ContentFormDialog(
             addedBy = initial.addedBy,
             addedByRole = initial.addedByRole,
             addedByName = initial.addedByName,
-            movieLinks = movieLinks,
+            movieLinks = movieLinks.filter { it.url.isNotBlank() },
             seasons = seasons
         )
     }
@@ -267,7 +282,31 @@ fun ContentFormDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (title.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    val draft = buildDraftContent()
+                                    val genresMap = state.genres.associate { it.id to it.name }
+                                    val langsMap = state.languages.associate { it.id to it.name }
+                                    val qualsMap = state.qualities.associate { it.id to it.name }
+                                    val copyText = ChunkCodec.formatShareMessage(
+                                        item = draft,
+                                        shortenedLinks = draft.movieLinks.map { it.name to it.url },
+                                        qualityName = qualsMap[draft.qualityId],
+                                        languageNames = draft.languageIds.mapNotNull { langsMap[it] },
+                                        genreNames = draft.genreIds.mapNotNull { genresMap[it] },
+                                        whatsappMode = false
+                                    )
+                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cb.setPrimaryClip(ClipData.newPlainText(draft.title, copyText))
+                                    Toast.makeText(context, "Copied content data!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Data", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
+                            }
+                        }
                         OutlinedButton(
                             onClick = { showAutoFill = !showAutoFill },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -434,7 +473,7 @@ fun ContentFormDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.8f))
                     OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("Release Date") }, singleLine = true, modifier = Modifier.weight(1.2f))
-                    OutlinedTextField(value = orderText, onValueChange = { orderText = it }, label = { Text("Order") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
+                    OutlinedTextField(value = orderText, onValueChange = { orderText = it.filter { ch -> ch.isDigit() } }, label = { Text("Order") }, placeholder = { Text("Auto") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -757,7 +796,23 @@ fun ContentFormDialog(
 
                 // Links / Seasons Editor
                 if (type == "movie") {
-                    Text("Movie Links (${movieLinks.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Movie Links (${movieLinks.count { it.url.isNotBlank() }})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        TextButton(
+                            onClick = {
+                                val existingLabels = movieLinks.map { it.name.lowercase() }.toSet()
+                                val now = System.currentTimeMillis()
+                                val seeds = listOf(
+                                    LinkDef(id = "lnk_${now}_480", name = "480p", url = "", size = "", unit = "MB"),
+                                    LinkDef(id = "lnk_${now}_720", name = "720p", url = "", size = "", unit = "GB"),
+                                    LinkDef(id = "lnk_${now}_1080", name = "1080p", url = "", size = "", unit = "GB")
+                                ).filterNot { existingLabels.contains(it.name.lowercase()) }
+                                if (seeds.isNotEmpty()) movieLinks = movieLinks + seeds
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp)
+                        ) { Text("+ Seed 480/720/1080", fontSize = 10.sp, color = MovizColors.Sky) }
+                    }
                     EditableLinkListSection(
                         links = movieLinks,
                         hubcloudDomain = state.domainSettings.hubcloud,
@@ -777,8 +832,27 @@ fun ContentFormDialog(
                         OutlinedTextField(value = newLinkSize, onValueChange = { newLinkSize = it }, label = { Text("Size") }, singleLine = true, modifier = Modifier.weight(0.7f))
                         FilterChip(selected = newLinkUnit == "GB", onClick = { newLinkUnit = if (newLinkUnit == "GB") "MB" else "GB" }, label = { Text(newLinkUnit, fontSize = 10.sp) })
                     }
+                    var lastDetectedNewMovieUrl by remember { mutableStateOf("") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = newLinkUrl, onValueChange = { newLinkUrl = it }, label = { Text("Download URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = newLinkUrl,
+                            onValueChange = { newLinkUrl = it },
+                            label = { Text("Download URL") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).onFocusChanged { fs ->
+                                if (!fs.isFocused && newLinkUrl.startsWith("http", true) && newLinkUrl != lastDetectedNewMovieUrl && newLinkSize.isBlank()) {
+                                    lastDetectedNewMovieUrl = newLinkUrl
+                                    onDetectLinkMeta(newLinkUrl) { res ->
+                                        if (newLinkName.isBlank()) newLinkName = ChunkCodec.getItemQualityCategory(res)
+                                        if (!res.fileSizeText.isNullOrBlank()) {
+                                            val sz = res.fileSizeText
+                                            newLinkSize = sz.replace(Regex("[^0-9.]"), "")
+                                            newLinkUnit = if (sz.contains("GB", true)) "GB" else "MB"
+                                        }
+                                    }
+                                }
+                            }
+                        )
                         IconButton(onClick = {
                             if (newLinkUrl.isNotBlank()) {
                                 onDetectLinkMeta(newLinkUrl) { res ->
@@ -823,13 +897,38 @@ fun ContentFormDialog(
                             Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${s.title.ifBlank { "Season ${s.seasonNumber}" }}${s.year?.let { y -> " ($y)" }.orEmpty()}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        StatusBadge(text = "S${s.seasonNumber}", color = MovizColors.Sky)
+                                        Text("${s.title.ifBlank { "Season ${s.seasonNumber}" }}${s.year?.let { y -> " ($y)" }.orEmpty()}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (s.isUpcoming) StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
                                     }
-                                    Text("${s.episodes.size} ep(s) • ${s.zipLinks.size} ZIP • ${s.mkvLinks.size} MKV", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text("${s.episodes.size} ep(s) • ${s.zipLinks.size} ZIP • ${s.mkvLinks.size} MKV${if (s.airDate.isNotBlank()) " • Air: ${s.airDate}" else ""}", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                 }
-                                IconButton(onClick = { editingSeasonIdx = sIdx }) { Icon(Icons.Default.Edit, contentDescription = "Edit Season", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp)) }
-                                IconButton(onClick = { seasons = seasons.filterIndexed { i, _ -> i != sIdx } }) { Icon(Icons.Default.Delete, contentDescription = "Delete Season", tint = MovizColors.Red, modifier = Modifier.size(18.dp)) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            if (sIdx > 0) {
+                                                val mut = seasons.toMutableList()
+                                                val tmp = mut[sIdx - 1]; mut[sIdx - 1] = mut[sIdx]; mut[sIdx] = tmp
+                                                seasons = mut
+                                            }
+                                        },
+                                        enabled = sIdx > 0,
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(15.dp)) }
+                                    IconButton(
+                                        onClick = {
+                                            if (sIdx < seasons.lastIndex) {
+                                                val mut = seasons.toMutableList()
+                                                val tmp = mut[sIdx + 1]; mut[sIdx + 1] = mut[sIdx]; mut[sIdx] = tmp
+                                                seasons = mut
+                                            }
+                                        },
+                                        enabled = sIdx < seasons.lastIndex,
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(15.dp)) }
+                                    IconButton(onClick = { editingSeasonIdx = sIdx }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Edit, contentDescription = "Edit Season", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp)) }
+                                    IconButton(onClick = { seasons = seasons.filterIndexed { i, _ -> i != sIdx } }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Delete, contentDescription = "Delete Season", tint = MovizColors.Red, modifier = Modifier.size(16.dp)) }
+                                }
                             }
                         }
                     }
@@ -838,9 +937,9 @@ fun ContentFormDialog(
                         OutlinedButton(onClick = {
                             val num = newSeasonNum.toIntOrNull() ?: (seasons.size + 1)
                             if (seasons.none { it.seasonNumber == num }) {
-                                seasons = seasons + Season(id = "s$num", seasonNumber = num, title = "Season $num", year = year.toIntOrNull())
+                                seasons = (seasons + Season(id = "s$num", seasonNumber = num, title = "Season $num", year = year.toIntOrNull())).sortedBy { it.seasonNumber }
                                 newSeasonNum = (num + 1).toString()
-                                editingSeasonIdx = seasons.lastIndex
+                                editingSeasonIdx = seasons.indexOfFirst { it.seasonNumber == num }.takeIf { it >= 0 }
                             }
                         }) { Text("+ Add Season") }
                     }
@@ -1090,6 +1189,7 @@ private fun EditableLinkListSection(
                             label = { Text(l.unit.ifBlank { "MB" }, fontSize = 10.sp) }
                         )
                     }
+                    var lastAutoUrl by remember(l.id) { mutableStateOf(l.url) }
                     OutlinedTextField(
                         value = l.url,
                         onValueChange = { uv ->
@@ -1097,7 +1197,24 @@ private fun EditableLinkListSection(
                         },
                         label = { Text("URL") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { fs ->
+                            if (!fs.isFocused && l.url.startsWith("http", true) && l.url != lastAutoUrl && l.size.isBlank()) {
+                                lastAutoUrl = l.url
+                                onDetectLinkMeta(l.url) { res ->
+                                    val q = ChunkCodec.getItemQualityCategory(res)
+                                    val sz = res.fileSizeText.orEmpty()
+                                    val num = sz.replace(Regex("[^0-9.]"), "")
+                                    val un = if (sz.contains("GB", true)) "GB" else "MB"
+                                    onLinksChange(links.mapIndexed { i, item ->
+                                        if (i == idx) item.copy(
+                                            name = item.name.ifBlank { q },
+                                            size = num.ifBlank { item.size },
+                                            unit = if (num.isNotBlank()) un else item.unit
+                                        ) else item
+                                    })
+                                }
+                            }
+                        }
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row {
@@ -1722,7 +1839,23 @@ private fun FullSeasonEditorDialog(
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
-                Text("Episodes (${episodes.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Episodes (${episodes.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                val nextStart = (episodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+                                val added = (nextStart until nextStart + 5).map { n ->
+                                    Episode(id = "e$n", episodeNumber = n, title = "Episode $n", isUpcoming = true)
+                                }
+                                episodes = episodes + added
+                                newEpNum = (nextStart + 5).toString()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp)
+                        ) { Text("+5 Upcoming", fontSize = 10.sp, color = MovizColors.Amber) }
+                    }
+                }
                 episodes.forEachIndexed { i, ep ->
                     Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth().clickable { editingEpIdx = i }) {
                         Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1733,8 +1866,30 @@ private fun FullSeasonEditorDialog(
                                 }
                                 Text("${ep.links.size} link(s)${if (ep.airDate.isNotBlank()) " • Air: ${ep.airDate}" else ""}", color = MovizColors.TextSecondary, fontSize = 10.sp)
                             }
-                            IconButton(onClick = { editingEpIdx = i }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(16.dp)) }
-                            IconButton(onClick = { episodes = episodes.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp)) }
+                            IconButton(
+                                onClick = {
+                                    if (i > 0) {
+                                        val mut = episodes.toMutableList()
+                                        val tmp = mut[i - 1]; mut[i - 1] = mut[i]; mut[i] = tmp
+                                        episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                    }
+                                },
+                                enabled = i > 0,
+                                modifier = Modifier.size(26.dp)
+                            ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(14.dp)) }
+                            IconButton(
+                                onClick = {
+                                    if (i < episodes.lastIndex) {
+                                        val mut = episodes.toMutableList()
+                                        val tmp = mut[i + 1]; mut[i + 1] = mut[i]; mut[i] = tmp
+                                        episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                    }
+                                },
+                                enabled = i < episodes.lastIndex,
+                                modifier = Modifier.size(26.dp)
+                            ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(14.dp)) }
+                            IconButton(onClick = { editingEpIdx = i }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
+                            IconButton(onClick = { episodes = episodes.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp)) }
                         }
                     }
                 }
@@ -1748,10 +1903,24 @@ private fun FullSeasonEditorDialog(
                     OutlinedTextField(value = newEpNum, onValueChange = { newEpNum = it }, label = { Text("Ep #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(72.dp))
                     OutlinedTextField(value = newEpTitle, onValueChange = { newEpTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                var lastAutoEpUrl by remember { mutableStateOf("") }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = newEpLinkName, onValueChange = { newEpLinkName = it }, label = { Text("Label") }, singleLine = true, modifier = Modifier.weight(0.8f))
                     OutlinedTextField(value = newEpSize, onValueChange = { newEpSize = it }, label = { Text("Size") }, singleLine = true, modifier = Modifier.weight(0.8f))
-                    OutlinedTextField(value = newEpUrl, onValueChange = { newEpUrl = it }, label = { Text("Link URL") }, singleLine = true, modifier = Modifier.weight(1.4f))
+                    OutlinedTextField(
+                        value = newEpUrl,
+                        onValueChange = { newEpUrl = it },
+                        label = { Text("Link URL") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f).onFocusChanged { fs ->
+                            if (!fs.isFocused && newEpUrl.startsWith("http", true) && newEpUrl != lastAutoEpUrl && newEpSize.isBlank()) {
+                                lastAutoEpUrl = newEpUrl
+                                onDetectLinkMeta(newEpUrl) { res ->
+                                    if (!res.fileSizeText.isNullOrBlank()) newEpSize = res.fileSizeText
+                                }
+                            }
+                        }
+                    )
                 }
                 OutlinedButton(
                     onClick = {

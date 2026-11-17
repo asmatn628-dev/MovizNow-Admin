@@ -115,10 +115,16 @@ fun TaxonomyScreen(
     onDeleteQuality: (String) -> Unit,
     onSaveCollection: (AppCollection) -> Unit,
     onMoveCollection: (String, Boolean) -> Unit,
-    onDeleteCollection: (String) -> Unit
+    onDeleteCollection: (String) -> Unit,
+    onSetGenreOrder: (String, Int) -> Unit = { _, _ -> },
+    onSetLanguageOrder: (String, Int) -> Unit = { _, _ -> },
+    onSetQualityOrder: (String, Int) -> Unit = { _, _ -> },
+    onSetCollectionOrder: (String, Int) -> Unit = { _, _ -> }
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf("order") } // order | name_asc | name_desc | newest
+    var orderJumpTarget by remember { mutableStateOf<Triple<String, String, Int>?>(null) } // type, id, currentOrder
 
     var newGenreName by remember { mutableStateOf("") }
     var newLangName by remember { mutableStateOf("") }
@@ -261,11 +267,54 @@ fun TaxonomyScreen(
         }
 
         val q = searchQuery.trim().lowercase()
+        val canReorder = q.isEmpty() && sortMode == "order"
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Sort:", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            listOf(
+                "order" to "Order #",
+                "name_asc" to "Name A-Z",
+                "name_desc" to "Name Z-A",
+                "newest" to "Newest"
+            ).forEach { (k, lbl) ->
+                val active = sortMode == k
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) MovizColors.Emerald.copy(alpha = 0.2f) else MovizColors.BgSurface,
+                    border = BorderStroke(1.dp, if (active) MovizColors.Emerald else MovizColors.Border),
+                    modifier = Modifier.clickable { sortMode = k }
+                ) {
+                    Text(
+                        text = lbl,
+                        color = if (active) MovizColors.Emerald else MovizColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!canReorder) {
+                Text("Clear search & use Order # to reorder", color = MovizColors.Amber, fontSize = 10.sp)
+            }
+        }
 
         when (selectedTab) {
             0 -> {
-                val filteredGenres = remember(state.genres, q) {
-                    if (q.isEmpty()) state.genres else state.genres.filter { it.name.lowercase().contains(q) }
+                val filteredGenres = remember(state.genres, q, sortMode) {
+                    val base = if (q.isEmpty()) state.genres else state.genres.filter { it.name.lowercase().contains(q) }
+                    when (sortMode) {
+                        "name_asc" -> base.sortedBy { it.name.lowercase() }
+                        "name_desc" -> base.sortedByDescending { it.name.lowercase() }
+                        "newest" -> base.reversed()
+                        else -> base.sortedBy { it.order }
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -308,12 +357,14 @@ fun TaxonomyScreen(
                     }
                     itemsIndexed(filteredGenres, key = { _, g -> g.id }) { idx, g ->
                         TaxonomyRowCard(
-                            orderNumber = idx + 1,
+                            orderNumber = g.order.takeIf { it > 0 } ?: (idx + 1),
                             title = g.name,
                             subtitle = "ID: ${g.id}",
                             badgeHex = null,
-                            canMoveUp = q.isEmpty() && idx > 0,
-                            canMoveDown = q.isEmpty() && idx < filteredGenres.lastIndex,
+                            canMoveUp = canReorder && idx > 0,
+                            canMoveDown = canReorder && idx < filteredGenres.lastIndex,
+                            canSetOrder = canReorder,
+                            onSetOrderClick = { orderJumpTarget = Triple("genre", g.id, g.order.takeIf { it > 0 } ?: (idx + 1)) },
                             onMoveUp = { onMoveGenre(g.id, true) },
                             onMoveDown = { onMoveGenre(g.id, false) },
                             onEdit = { editingGenre = g },
@@ -324,8 +375,14 @@ fun TaxonomyScreen(
             }
 
             1 -> {
-                val filteredLangs = remember(state.languages, q) {
-                    if (q.isEmpty()) state.languages else state.languages.filter { it.name.lowercase().contains(q) }
+                val filteredLangs = remember(state.languages, q, sortMode) {
+                    val base = if (q.isEmpty()) state.languages else state.languages.filter { it.name.lowercase().contains(q) }
+                    when (sortMode) {
+                        "name_asc" -> base.sortedBy { it.name.lowercase() }
+                        "name_desc" -> base.sortedByDescending { it.name.lowercase() }
+                        "newest" -> base.reversed()
+                        else -> base.sortedBy { it.order }
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -368,12 +425,14 @@ fun TaxonomyScreen(
                     }
                     itemsIndexed(filteredLangs, key = { _, l -> l.id }) { idx, l ->
                         TaxonomyRowCard(
-                            orderNumber = idx + 1,
+                            orderNumber = l.order.takeIf { it > 0 } ?: (idx + 1),
                             title = l.name,
                             subtitle = "ID: ${l.id}",
                             badgeHex = null,
-                            canMoveUp = q.isEmpty() && idx > 0,
-                            canMoveDown = q.isEmpty() && idx < filteredLangs.lastIndex,
+                            canMoveUp = canReorder && idx > 0,
+                            canMoveDown = canReorder && idx < filteredLangs.lastIndex,
+                            canSetOrder = canReorder,
+                            onSetOrderClick = { orderJumpTarget = Triple("language", l.id, l.order.takeIf { it > 0 } ?: (idx + 1)) },
                             onMoveUp = { onMoveLanguage(l.id, true) },
                             onMoveDown = { onMoveLanguage(l.id, false) },
                             onEdit = { editingLang = l },
@@ -384,8 +443,14 @@ fun TaxonomyScreen(
             }
 
             2 -> {
-                val filteredQuals = remember(state.qualities, q) {
-                    if (q.isEmpty()) state.qualities else state.qualities.filter { it.name.lowercase().contains(q) }
+                val filteredQuals = remember(state.qualities, q, sortMode) {
+                    val base = if (q.isEmpty()) state.qualities else state.qualities.filter { it.name.lowercase().contains(q) }
+                    when (sortMode) {
+                        "name_asc" -> base.sortedBy { it.name.lowercase() }
+                        "name_desc" -> base.sortedByDescending { it.name.lowercase() }
+                        "newest" -> base.reversed()
+                        else -> base.sortedBy { it.order }
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -465,12 +530,14 @@ fun TaxonomyScreen(
                     }
                     itemsIndexed(filteredQuals, key = { _, qual -> qual.id }) { idx, qual ->
                         TaxonomyRowCard(
-                            orderNumber = idx + 1,
+                            orderNumber = qual.order.takeIf { it > 0 } ?: (idx + 1),
                             title = qual.name,
                             subtitle = qual.color?.let { "Badge Color: $it" } ?: "Default Color",
                             badgeHex = qual.color,
-                            canMoveUp = q.isEmpty() && idx > 0,
-                            canMoveDown = q.isEmpty() && idx < filteredQuals.lastIndex,
+                            canMoveUp = canReorder && idx > 0,
+                            canMoveDown = canReorder && idx < filteredQuals.lastIndex,
+                            canSetOrder = canReorder,
+                            onSetOrderClick = { orderJumpTarget = Triple("quality", qual.id, qual.order.takeIf { it > 0 } ?: (idx + 1)) },
                             onMoveUp = { onMoveQuality(qual.id, true) },
                             onMoveDown = { onMoveQuality(qual.id, false) },
                             onEdit = { editingQual = qual },
@@ -481,9 +548,15 @@ fun TaxonomyScreen(
             }
 
             3 -> {
-                val filteredCols = remember(state.collections, q) {
-                    if (q.isEmpty()) state.collections else state.collections.filter {
+                val filteredCols = remember(state.collections, q, sortMode) {
+                    val base = if (q.isEmpty()) state.collections else state.collections.filter {
                         it.title.lowercase().contains(q) || it.description.orEmpty().lowercase().contains(q)
+                    }
+                    when (sortMode) {
+                        "name_asc" -> base.sortedBy { it.title.lowercase() }
+                        "name_desc" -> base.sortedByDescending { it.title.lowercase() }
+                        "newest" -> base.sortedByDescending { it.createdAt }
+                        else -> base.sortedBy { it.order }
                     }
                 }
                 LazyColumn(
@@ -548,7 +621,9 @@ fun TaxonomyScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        StatusBadge(text = "#${idx + 1}", color = MovizColors.Emerald)
+                                        Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("collection", col.id, col.order.takeIf { it > 0 } ?: (idx + 1)) } else Modifier) {
+                                            StatusBadge(text = "#${col.order.takeIf { it > 0 } ?: (idx + 1)}", color = MovizColors.Emerald)
+                                        }
                                         Text(col.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                         if (isTrending) StatusBadge(text = "PRIORITY: TRENDING", color = MovizColors.Amber)
                                         if (isNewlyAdded) StatusBadge(text = "PRIORITY: NEW", color = MovizColors.Sky)
@@ -564,17 +639,17 @@ fun TaxonomyScreen(
                                     }
                                     IconButton(
                                         onClick = { onMoveCollection(col.id, true) },
-                                        enabled = q.isEmpty() && idx > 0,
+                                        enabled = canReorder && idx > 0,
                                         modifier = Modifier.size(30.dp)
                                     ) {
-                                        Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = if (canReorder && idx > 0) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
                                     }
                                     IconButton(
                                         onClick = { onMoveCollection(col.id, false) },
-                                        enabled = q.isEmpty() && idx < filteredCols.lastIndex,
+                                        enabled = canReorder && idx < filteredCols.lastIndex,
                                         modifier = Modifier.size(30.dp)
                                     ) {
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = if (canReorder && idx < filteredCols.lastIndex) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
                                     }
                                     IconButton(onClick = { editingCol = col }, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
@@ -713,6 +788,42 @@ fun TaxonomyScreen(
             }
         )
     }
+
+    orderJumpTarget?.let { (kind, itemId, curOrder) ->
+        var orderInput by remember(itemId) { mutableStateOf(curOrder.toString()) }
+        SelectableDialog(onDismissRequest = { orderJumpTarget = null }) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Set Position Order #", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    OutlinedTextField(
+                        value = orderInput,
+                        onValueChange = { orderInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Order Number (1+)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { orderJumpTarget = null }) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                val target = orderInput.toIntOrNull()
+                                if (target != null && target >= 1) {
+                                    when (kind) {
+                                        "genre" -> onSetGenreOrder(itemId, target)
+                                        "language" -> onSetLanguageOrder(itemId, target)
+                                        "quality" -> onSetQualityOrder(itemId, target)
+                                        "collection" -> onSetCollectionOrder(itemId, target)
+                                    }
+                                    orderJumpTarget = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) { Text("Move", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -723,6 +834,8 @@ private fun TaxonomyRowCard(
     badgeHex: String?,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    canSetOrder: Boolean = false,
+    onSetOrderClick: () -> Unit = {},
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onEdit: () -> Unit,
@@ -744,7 +857,9 @@ private fun TaxonomyRowCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                StatusBadge(text = "#$orderNumber", color = MovizColors.TextSecondary)
+                Box(modifier = if (canSetOrder) Modifier.clickable(onClick = onSetOrderClick) else Modifier) {
+                    StatusBadge(text = "#$orderNumber", color = MovizColors.TextSecondary)
+                }
                 if (!badgeHex.isNullOrBlank()) {
                     Box(
                         modifier = Modifier

@@ -869,39 +869,62 @@ object ChunkCodec {
     }
 
     fun getDuplicateKey(item: ContentItem): String {
-        val cleanTitle = item.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-        return "${item.type}:$cleanTitle:${item.year}"
+        val title = item.title.trim().lowercase(Locale.US)
+        val baseTitle = if (item.type == "series") {
+            title.replace(Regex("""\s+(s(eason)?|part|vol)\s*\d+""", RegexOption.IGNORE_CASE), "").trim()
+        } else title
+        return if (item.type == "movie") {
+            "movie_${baseTitle}_${item.year.takeIf { it > 0 }?.toString().orEmpty()}"
+        } else {
+            "series_$baseTitle"
+        }
     }
 
-    private fun extractLinkFingerprints(item: ContentItem): Set<String> {
+    private fun extractLinkFingerprintsList(item: ContentItem): List<String> {
         val urls = mutableListOf<String>()
-        urls.addAll(item.movieLinks.map { it.url })
-        item.seasons.forEach { s ->
-            urls.addAll(s.zipLinks.map { it.url })
-            urls.addAll(s.mkvLinks.map { it.url })
-            s.episodes.forEach { ep -> urls.addAll(ep.links.map { it.url }) }
+        if (item.type == "movie") {
+            urls.addAll(item.movieLinks.map { it.url })
+        } else {
+            urls.addAll(item.fullSeasonZip.map { it.url })
+            urls.addAll(item.fullSeasonMkv.map { it.url })
+            item.seasons.forEach { s ->
+                urls.addAll(s.zipLinks.map { it.url })
+                urls.addAll(s.mkvLinks.map { it.url })
+                s.episodes.forEach { ep -> urls.addAll(ep.links.map { it.url }) }
+            }
         }
-        return urls.mapNotNull { normalizeUrl(it).takeIf { n -> n.isNotBlank() } }.toSet()
+        return urls.mapNotNull { normalizeUrl(it).takeIf { n -> n.isNotBlank() } }
     }
 
     fun getDuplicateLinkStatus(item: ContentItem, allContent: List<ContentItem>): String? {
         val key = getDuplicateKey(item)
-        val siblings = allContent.filter { it.id != item.id && getDuplicateKey(it) == key }
-        if (siblings.isEmpty()) return null
-        val myLinks = extractLinkFingerprints(item)
-        if (myLinks.isEmpty()) return null
-        for (sib in siblings) {
-            val sibLinks = extractLinkFingerprints(sib)
-            if (sibLinks.isEmpty()) continue
-            if (myLinks == sibLinks) return "all_same"
-            if (myLinks.any { sibLinks.contains(it) }) return "same_link"
+        val groupItems = allContent.filter { getDuplicateKey(it) == key }
+        if (groupItems.size <= 1) return null
+
+        val myUrls = extractLinkFingerprintsList(item)
+        if (myUrls.isEmpty()) return null
+
+        val groupUrls = groupItems.map { it.id to extractLinkFingerprintsList(it) }
+        val allItemsHaveUrls = groupUrls.all { it.second.isNotEmpty() }
+        val firstSorted = groupUrls.firstOrNull()?.second?.sorted().orEmpty()
+        val allSameAcrossGroup = allItemsHaveUrls && groupUrls.all {
+            it.second.size == firstSorted.size && it.second.sorted() == firstSorted
         }
-        return null
+        if (allSameAcrossGroup) return "all_same"
+
+        val myUrlSet = myUrls.toSet()
+        val sharesLinkWithOther = groupUrls.any { (otherId, otherUrls) ->
+            otherId != item.id && otherUrls.any { myUrlSet.contains(it) }
+        }
+        val hasInternalDuplicate = myUrlSet.size < myUrls.size
+        return if (sharesLinkWithOther || hasInternalDuplicate) "same_link" else null
     }
 
     fun hasNoHubcloud(item: ContentItem): Boolean {
         val allUrls = buildList {
             addAll(item.movieLinks.map { it.url })
+            addAll(item.fullSeasonZip.map { it.url })
+            addAll(item.fullSeasonMkv.map { it.url })
             item.seasons.forEach { s ->
                 addAll(s.zipLinks.map { it.url })
                 addAll(s.mkvLinks.map { it.url })
@@ -919,48 +942,117 @@ object ChunkCodec {
         qualitiesMap: Map<String, String> = emptyMap()
     ): List<String> {
         val missing = mutableListOf<String>()
-        if (item.posterUrl.isBlank()) missing.add("Poster")
-        if (item.year <= 0) missing.add("Year")
-        if (item.genreIds.isEmpty()) missing.add("Genre")
-        if (item.languageIds.isEmpty()) missing.add("Language")
-        if (item.qualityId.isNullOrBlank()) missing.add("Print Quality")
+        val nowMs = System.currentTimeMillis()
+        if (item.posterUrl.isBlank()) missing.add("Missing Poster")
+        if (item.year <= 0) missing.add("Missing Year")
+        if (item.genreIds.isEmpty()) missing.add("Missing Genre")
+        if (item.languageIds.isEmpty()) missing.add("Missing Language")
+        if (item.qualityId.isNullOrBlank()) missing.add("Missing Print Quality")
+
+        fun isStandardNonHevc(link: LinkDef, res: String): Boolean {
+            return link.name.contains(res, ignoreCase = true) &&
+                !link.name.uppercase(Locale.US).contains("HEVC") &&
+                link.url.isNotBlank()
+        }
 
         if (item.type == "movie") {
-            val validLinks = item.movieLinks.filter { it.url.isNotBlank() }
-            if (!item.isUpcoming && validLinks.isEmpty()) {
-                missing.add("Links")
-            } else if (validLinks.isNotEmpty()) {
-                val combined = validLinks.joinToString(" ") { "${it.name} ${it.url}".lowercase(Locale.US) }
-                if (!combined.contains("480p") && !combined.contains("480")) missing.add("480p")
-                if (!combined.contains("720p") && !combined.contains("720")) missing.add("720p")
-                if (!combined.contains("1080p") && !combined.contains("1080")) missing.add("1080p")
+            val ml = item.movieLinks
+            val has480 = ml.any { isStandardNonHevc(it, "480p") }
+            val has720 = ml.any { isStandardNonHevc(it, "720p") }
+            val has1080 = ml.any { isStandardNonHevc(it, "1080p") }
+
+            ml.forEach { l ->
+                val isStd = listOf("480p", "720p", "1080p").any { res ->
+                    l.name.contains(res, ignoreCase = true) && !l.name.uppercase(Locale.US).contains("HEVC")
+                }
+                if (l.url.isBlank() && !isStd) {
+                    missing.add("Missing Link URL: ${l.name.ifBlank { "Link" }}")
+                }
             }
-        } else {
+
+            if (!has480) missing.add("Missing 480p")
+            if (!has720) missing.add("Missing 720p")
+            if (!has1080) missing.add("Missing 1080p")
+        } else if (item.type == "series") {
             if (item.seasons.isEmpty()) {
-                missing.add("Seasons Data")
+                missing.add("Missing Seasons Data")
             } else {
                 item.seasons.forEach { s ->
-                    if (!s.isUpcoming && (s.year == null || s.year <= 0)) missing.add("S${s.seasonNumber} Year")
-                    val hasZip = s.zipLinks.any { it.url.isNotBlank() }
-                    val hasMkv = s.mkvLinks.any { it.url.isNotBlank() }
-                    val hasEps = s.episodes.isNotEmpty()
-                    if (!s.isUpcoming && !hasZip) missing.add("S${s.seasonNumber} Zip")
-                    if (!s.isUpcoming && !hasMkv) missing.add("S${s.seasonNumber} MKV")
-                    if (!s.isUpcoming && !hasEps) {
-                        missing.add("S${s.seasonNumber} Episodes")
-                    } else if (hasEps) {
+                    val seasonAirMs = parseIsoMillis(s.airDate)
+                    val seasonIsUpcoming = s.isUpcoming || (seasonAirMs != null && seasonAirMs > nowMs)
+                    if ((s.year == null || s.year <= 0) && !seasonIsUpcoming) {
+                        missing.add("Missing S${s.seasonNumber} Year")
+                    }
+
+                    val zips = s.zipLinks
+                    val mkvs = s.mkvLinks
+                    if (zips.isEmpty() && !seasonIsUpcoming) missing.add("Missing S${s.seasonNumber} Zip")
+                    if (mkvs.isEmpty() && !seasonIsUpcoming) missing.add("Missing S${s.seasonNumber} MKV")
+
+                    if (s.episodes.isEmpty() && !seasonIsUpcoming) {
+                        missing.add("Missing S${s.seasonNumber} Episodes")
+                    } else if (s.episodes.isNotEmpty()) {
                         val seasonHas1080 = s.episodes.any { ep ->
-                            ep.links.any { "${it.name} ${it.url}".contains("1080", true) }
+                            ep.links.any { it.name.contains("1080p", ignoreCase = true) }
                         }
                         s.episodes.forEach { ep ->
-                            if (!ep.isUpcoming && ep.links.none { it.url.isNotBlank() }) {
-                                missing.add("S${s.seasonNumber}E${ep.episodeNumber}")
-                            } else if (!ep.isUpcoming) {
-                                val text = ep.links.joinToString(" ") { "${it.name} ${it.url}".lowercase(Locale.US) }
-                                if (!text.contains("720")) missing.add("S${s.seasonNumber}E${ep.episodeNumber} 720p")
-                                if (seasonHas1080 && !text.contains("1080")) missing.add("S${s.seasonNumber}E${ep.episodeNumber} 1080p")
+                            val epAirMs = parseIsoMillis(ep.airDate)
+                            val epIsUpcoming = ep.isUpcoming || seasonIsUpcoming || (epAirMs != null && epAirMs > nowMs)
+                            if (ep.links.isEmpty() && !epIsUpcoming) {
+                                missing.add("Missing S${s.seasonNumber}E${ep.episodeNumber}")
+                            } else if (ep.links.isNotEmpty()) {
+                                val has720p = ep.links.any { isStandardNonHevc(it, "720p") }
+                                val has720pHevc = ep.links.any {
+                                    it.name.contains("720p", ignoreCase = true) &&
+                                        it.name.uppercase(Locale.US).contains("HEVC") &&
+                                        it.url.isNotBlank()
+                                }
+                                val has1080p = ep.links.any { isStandardNonHevc(it, "1080p") }
+
+                                ep.links.forEach { l ->
+                                    val isStandardRes = listOf("480p", "720p", "1080p").any { res ->
+                                        l.name.contains(res, ignoreCase = true) && !l.name.uppercase(Locale.US).contains("HEVC")
+                                    }
+                                    if (l.url.isBlank() && !isStandardRes) {
+                                        missing.add("Missing S${s.seasonNumber}E${ep.episodeNumber} URL: ${l.name.ifBlank { "Link" }}")
+                                    }
+                                }
+                                if (!has720p && !has720pHevc) missing.add("Missing S${s.seasonNumber}E${ep.episodeNumber} 720p")
+                                if (seasonHas1080 && !has1080p) missing.add("Missing S${s.seasonNumber}E${ep.episodeNumber} 1080p")
                             }
                         }
+                    }
+
+                    if (zips.isNotEmpty()) {
+                        val has480 = zips.any { isStandardNonHevc(it, "480p") }
+                        val has720 = zips.any { isStandardNonHevc(it, "720p") }
+                        val has1080 = zips.any { isStandardNonHevc(it, "1080p") }
+                        zips.forEach { l ->
+                            val isStd = listOf("480p", "720p", "1080p").any { res ->
+                                l.name.contains(res, ignoreCase = true) && !l.name.uppercase(Locale.US).contains("HEVC")
+                            }
+                            if (l.url.isBlank() && !isStd) {
+                                missing.add("Missing S${s.seasonNumber} Zip URL: ${l.name.ifBlank { "Link" }}")
+                            }
+                        }
+                        if (!has480) missing.add("Missing S${s.seasonNumber} Zip 480p")
+                        if (!has720) missing.add("Missing S${s.seasonNumber} Zip 720p")
+                        if (!has1080) missing.add("Missing S${s.seasonNumber} Zip 1080p")
+                    }
+
+                    if (mkvs.isNotEmpty()) {
+                        val has480 = mkvs.any { it.name.contains("480p", ignoreCase = true) && it.url.isNotBlank() }
+                        val has720 = mkvs.any { it.name.contains("720p", ignoreCase = true) && it.url.isNotBlank() }
+                        val has1080 = mkvs.any { it.name.contains("1080p", ignoreCase = true) && it.url.isNotBlank() }
+                        mkvs.forEach { l ->
+                            val isStd = listOf("480p", "720p", "1080p").any { res -> l.name.contains(res, ignoreCase = true) }
+                            if (l.url.isBlank() && !isStd) {
+                                missing.add("Missing S${s.seasonNumber} MKV URL: ${l.name.ifBlank { "Link" }}")
+                            }
+                        }
+                        if (!has480) missing.add("Missing S${s.seasonNumber} MKV 480p")
+                        if (!has720) missing.add("Missing S${s.seasonNumber} MKV 720p")
+                        if (!has1080) missing.add("Missing S${s.seasonNumber} MKV 1080p")
                     }
                 }
             }
@@ -994,24 +1086,93 @@ object ChunkCodec {
         if (filter == "none") return true
         val labels = getMissingLabels(item)
         if (filter == "complete") return labels.isEmpty()
-        if (filter == "disabled") return item.status != "published"
+        if (filter == "disabled") return item.status == "draft"
         if (filter == "missing") return labels.isNotEmpty()
-        val targetMatch = when (filter) {
-            "480p" -> labels.any { it.contains("480p", true) }
-            "720p" -> labels.any { it.contains("720p", true) }
-            "1080p" -> labels.any { it.contains("1080p", true) }
-            "genre" -> labels.any { it.equals("Genre", true) }
-            "language" -> labels.any { it.equals("Language", true) }
-            "quality" -> labels.any { it.equals("Print Quality", true) }
-            "poster" -> labels.any { it.equals("Poster", true) }
-            "year" -> labels.any { it == "Year" || it.endsWith(" Year") }
-            else -> false
+        if (labels.isEmpty()) return false
+
+        val searchTagLower = filter.lowercase(Locale.US)
+        val expectedLabel = when (searchTagLower) {
+            "480p" -> "missing 480p"
+            "720p" -> "missing 720p"
+            "1080p" -> "missing 1080p"
+            "genre" -> "missing genre"
+            "language" -> "missing language"
+            "quality" -> "missing print quality"
+            "poster" -> "missing poster"
+            "year" -> "missing year"
+            else -> "missing $searchTagLower"
         }
         return if (thisOneOnly) {
-            targetMatch && labels.size == 1
+            labels.all { it.equals(expectedLabel, ignoreCase = true) }
         } else {
-            targetMatch
+            labels.any { it.lowercase(Locale.US).contains(searchTagLower) }
         }
+    }
+
+    fun extractAllUrlsForLinkChecker(item: ContentItem, selectedSeasons: Set<Int>? = null): String {
+        val urls = mutableListOf<String>()
+        if (item.type == "movie") {
+            item.movieLinks.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+        } else {
+            item.seasons.forEach { s ->
+                if (selectedSeasons != null && !selectedSeasons.contains(s.seasonNumber)) return@forEach
+                s.zipLinks.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+                s.mkvLinks.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+                s.episodes.forEach { ep -> ep.links.forEach { if (it.url.isNotBlank()) urls.add(it.url) } }
+            }
+            item.fullSeasonZip.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+            item.fullSeasonMkv.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+        }
+        if (item.trailerUrl.isNotBlank()) urls.add(item.trailerUrl)
+        item.trailers.forEach { if (it.url.isNotBlank()) urls.add(it.url) }
+
+        return urls.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .filterNot {
+                val low = it.lowercase(Locale.US)
+                low.contains("youtube.com") || low.contains("youtu.be")
+            }
+            .distinct()
+            .joinToString("\n")
+    }
+
+    fun sortAndGroupContentList(
+        items: List<ContentItem>,
+        sortMode: String,
+        showDuplicates: Boolean,
+        searchQuery: String
+    ): List<ContentItem> {
+        val result = if (searchQuery.isNotBlank() && (sortMode == "default" || sortMode == "reverse" || sortMode == "newest")) {
+            items
+        } else {
+            items.sortedWith { a, b ->
+                when (sortMode) {
+                    "reverse" -> {
+                        val cmp = a.order.compareTo(b.order)
+                        if (cmp != 0) cmp else (parseIsoMillis(a.createdAt) ?: 0L).compareTo(parseIsoMillis(b.createdAt) ?: 0L)
+                    }
+                    "newest" -> (parseIsoMillis(b.createdAt) ?: 0L).compareTo(parseIsoMillis(a.createdAt) ?: 0L)
+                    "oldest" -> (parseIsoMillis(a.createdAt) ?: 0L).compareTo(parseIsoMillis(b.createdAt) ?: 0L)
+                    else -> {
+                        val cmp = b.order.compareTo(a.order)
+                        if (cmp != 0) cmp else (parseIsoMillis(b.createdAt) ?: 0L).compareTo(parseIsoMillis(a.createdAt) ?: 0L)
+                    }
+                }
+            }
+        }
+        if (!showDuplicates) return result
+
+        val groupsMap = LinkedHashMap<String, MutableList<ContentItem>>()
+        result.forEach { c ->
+            groupsMap.getOrPut(getDuplicateKey(c)) { mutableListOf() }.add(c)
+        }
+        val groups = groupsMap.values.map { group ->
+            group.sortedByDescending { parseIsoMillis(it.createdAt) ?: 0L }
+        }.sortedByDescending { group ->
+            group.firstOrNull()?.let { parseIsoMillis(it.createdAt) ?: 0L } ?: 0L
+        }
+        return groups.flatten()
     }
 
     private fun linkPriorityScore(link: LinkDef): Int {
@@ -1960,21 +2121,30 @@ object ChunkCodec {
         return list
     }
 
-    fun computeUnifiedSaveState(item: ContentItem, existingMaxOrder: Int): ContentItem {
+    fun computeUnifiedSaveState(
+        item: ContentItem,
+        existingMaxOrder: Int,
+        previousStatus: String? = null
+    ): ContentItem {
         val nowIso = getNowUtcIso()
+        val nowMs = System.currentTimeMillis()
         val processedSeasons = item.seasons.map { s ->
             val updatedEps = s.episodes.map { ep ->
                 val hasValidLink = ep.links.any { it.url.isNotBlank() }
+                val epAirMs = parseIsoMillis(ep.airDate)
+                val futureAir = epAirMs != null && epAirMs > nowMs
                 if (hasValidLink) {
                     ep.copy(isUpcoming = false, airDate = "")
                 } else {
-                    ep.copy(isUpcoming = true)
+                    ep.copy(isUpcoming = ep.isUpcoming || futureAir || ep.links.none { it.url.isNotBlank() })
                 }
             }
             val hasFullLinks = s.zipLinks.any { it.url.isNotBlank() } || s.mkvLinks.any { it.url.isNotBlank() }
             val hasEpUpcoming = updatedEps.any { it.isUpcoming }
             val hasValidEpisodes = updatedEps.isNotEmpty() && !hasEpUpcoming
-            val seasonUpcoming = if (hasFullLinks || hasValidEpisodes) false else true
+            val seasonAirMs = parseIsoMillis(s.airDate)
+            val seasonFuture = seasonAirMs != null && seasonAirMs > nowMs
+            val seasonUpcoming = if (hasFullLinks || hasValidEpisodes) false else (s.isUpcoming || seasonFuture || true)
             s.copy(
                 episodes = updatedEps,
                 isUpcoming = seasonUpcoming,
@@ -1990,8 +2160,9 @@ object ChunkCodec {
             }
         }
 
-        val resolvedCreated = item.createdAt.ifBlank { nowIso }
-        val resolvedOrder = if (item.order <= 0) existingMaxOrder + 1 else item.order
+        val promotedFromDraft = previousStatus == "draft" && item.status == "published" && item.order <= 0
+        val resolvedCreated = if (promotedFromDraft || item.createdAt.isBlank()) nowIso else item.createdAt
+        val resolvedOrder = if (item.order <= 0 || promotedFromDraft) existingMaxOrder + 1 else item.order
 
         return item.copy(
             seasons = processedSeasons,
