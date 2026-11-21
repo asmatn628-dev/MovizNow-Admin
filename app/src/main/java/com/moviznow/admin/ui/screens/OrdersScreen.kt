@@ -679,16 +679,26 @@ fun OrdersScreen(
     }
 
     approvingOrder?.let { target ->
-        val user = state.users.find { it.uid == target.userId }
-        var phoneOverride by remember(target.id) { mutableStateOf(user?.phone.orEmpty()) }
-        var approvalStatus by remember(target.id) { mutableStateOf("active") }
-        var expiryOverride by remember(target.id) {
-            mutableStateOf(
-                ChunkCodec.getExpiryDateInputValue(
-                    if (target.type == "membership") ChunkCodec.extendExpiryIso(user?.expiryDate, target.months)
-                    else user?.expiryDate
-                )
+        val matchingUsers = state.users.filter { u ->
+            u.uid == target.userId ||
+                (!target.userEmail.isBlank() && !target.userEmail.endsWith("@moviznow.com") && u.email.equals(target.userEmail, ignoreCase = true))
+        }
+        val primaryUser = state.users.find { it.uid == target.userId } ?: matchingUsers.firstOrNull()
+        val bestExistingExpiry = matchingUsers
+            .mapNotNull { it.expiryDate?.takeIf { exp -> exp.isNotBlank() && exp != "null" && (exp == "Lifetime" || !ChunkCodec.isUserExpired(exp)) } }
+            .maxByOrNull { exp -> if (exp == "Lifetime") "9999-12-31" else ChunkCodec.getExpiryDateInputValue(exp) }
+            ?: primaryUser?.expiryDate
+
+        val defaultExpiryInput = remember(target.id, bestExistingExpiry) {
+            ChunkCodec.getExpiryDateInputValue(
+                if (target.type == "membership") ChunkCodec.extendExpiryIso(bestExistingExpiry, target.months)
+                else bestExistingExpiry
             )
+        }
+        var phoneOverride by remember(target.id) { mutableStateOf(primaryUser?.phone.orEmpty()) }
+        var approvalStatus by remember(target.id) { mutableStateOf("active") }
+        var expiryOverride by remember(target.id, defaultExpiryInput) {
+            mutableStateOf(defaultExpiryInput)
         }
         SelectableAlertDialog(
             onDismissRequest = { approvingOrder = null },
@@ -718,7 +728,7 @@ fun OrdersScreen(
                             onExpiryChange = { expiryOverride = it },
                             status = approvalStatus,
                             onStatusChange = { approvalStatus = it },
-                            role = user?.role ?: "vip"
+                            role = primaryUser?.role ?: "vip"
                         )
                     }
                 }
@@ -726,8 +736,12 @@ fun OrdersScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryOverride)
-                        onApproveOrder(target, phoneOverride.ifBlank { null }, normalizedExpiry)
+                        // Only pass an explicit expiryOverride when admin manually modified the date in the dialog;
+                        // otherwise let AdminRepository extend directly from the freshest Firestore user expiryDate!
+                        val explicitExpiryOverride = if (expiryOverride != defaultExpiryInput) {
+                            ChunkCodec.normalizeExpiryForSave(expiryOverride)
+                        } else null
+                        onApproveOrder(target, phoneOverride.ifBlank { null }, explicitExpiryOverride)
                         approvingOrder = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))

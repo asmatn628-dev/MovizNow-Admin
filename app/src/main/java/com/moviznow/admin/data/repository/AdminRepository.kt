@@ -1226,8 +1226,31 @@ class AdminRepository {
             val orderType = targetOrder!!["type"]?.toString() ?: "membership"
             if (orderType == "membership") {
                 val months = ((targetOrder!!["m"] ?: targetOrder!!["months"]) as? Number)?.toInt() ?: 1
-                val curExpiry = data["expiryDate"]?.toString()
-                computedExpiry = ChunkCodec.normalizeExpiryForSave(expiryOverride) ?: ChunkCodec.extendExpiryIso(curExpiry, months)
+                val fsExpiry = data["expiryDate"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                val userPhoneKey = ChunkCodec.phoneMatchKey(phoneOverride ?: data["phone"]?.toString())
+                val userEmailLower = data["email"]?.toString()?.trim()?.lowercase()
+                val cachedBestExpiry = loadCachedUsers()
+                    .filter { u ->
+                        u.uid == userId ||
+                            (userPhoneKey.length >= 10 && ChunkCodec.phoneMatchKey(u.phone) == userPhoneKey) ||
+                            (!userEmailLower.isNullOrBlank() && !userEmailLower.endsWith("@moviznow.com") && u.email.trim().lowercase() == userEmailLower)
+                    }
+                    .mapNotNull { it.expiryDate?.takeIf { exp -> exp.isNotBlank() && exp != "null" && (exp == "Lifetime" || !ChunkCodec.isUserExpired(exp)) } }
+                    .maxByOrNull { exp -> if (exp == "Lifetime") "9999-12-31" else ChunkCodec.getExpiryDateInputValue(exp) }
+
+                val curExpiry = listOfNotNull(fsExpiry, cachedBestExpiry)
+                    .filter { it == "Lifetime" || !ChunkCodec.isUserExpired(it) }
+                    .maxByOrNull { exp -> if (exp == "Lifetime") "9999-12-31" else ChunkCodec.getExpiryDateInputValue(exp) }
+                    ?: fsExpiry
+
+                val extendedFromCur = if (curExpiry == "Lifetime") "Lifetime" else ChunkCodec.extendExpiryIso(curExpiry, months)
+                val defaultFromToday = ChunkCodec.extendExpiryIso(null, months)
+                val normalizedOverride = ChunkCodec.normalizeExpiryForSave(expiryOverride)
+                computedExpiry = if (normalizedOverride != null && normalizedOverride != defaultFromToday) {
+                    normalizedOverride
+                } else {
+                    extendedFromCur
+                }
                 val targetRole = (targetOrder!!["role"] ?: targetOrder!!["planRole"])?.toString()
                     ?.takeIf { it == "vip" || it == "basic" }
                     ?: data["role"]?.toString()?.takeIf { it == "vip" || it == "basic" }

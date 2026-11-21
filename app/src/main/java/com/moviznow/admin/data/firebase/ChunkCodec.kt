@@ -145,16 +145,30 @@ object ChunkCodec {
         return if (digits.length >= 10) digits.takeLast(10) else digits
     }
 
+    private fun parseExpiryYmdTriplet(rawExpiry: String?): Triple<Int, Int, Int>? {
+        if (rawExpiry.isNullOrBlank()) return null
+        val cleanDate = rawExpiry.trim().substringBefore("T")
+        val parts = cleanDate.split("-")
+        if (parts.size != 3) return null
+        return if (parts[0].length == 4) {
+            val y = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            val d = parts[2].toIntOrNull() ?: return null
+            Triple(y, m, d)
+        } else if (parts[2].length == 4) {
+            val d = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            val y = parts[2].toIntOrNull() ?: return null
+            Triple(y, m, d)
+        } else null
+    }
+
     fun isUserExpired(expiryDate: String?): Boolean {
         if (expiryDate.isNullOrBlank() || expiryDate == "Lifetime" || expiryDate == "null") {
             return false
         }
-        val cleanDate = expiryDate.substringBefore("T")
-        val parts = cleanDate.split("-")
-        if (parts.size != 3) return false
-        val year = parts[0].toIntOrNull() ?: return false
-        val month = (parts[1].toIntOrNull() ?: return false) - 1
-        val day = parts[2].toIntOrNull() ?: return false
+        val (year, monthNum, day) = parseExpiryYmdTriplet(expiryDate) ?: return false
+        val month = monthNum - 1
 
         val isMidnightBoundary = expiryDate.contains("T00:00:00") && !expiryDate.contains("23:59")
         val boundaryDay = if (isMidnightBoundary) day - 1 else day
@@ -174,14 +188,10 @@ object ChunkCodec {
     fun extendExpiryIso(currentExpiry: String?, months: Int): String {
         val baseCal = Calendar.getInstance(TimeZone.getTimeZone("GMT+05:00"))
         if (!currentExpiry.isNullOrBlank() && currentExpiry != "Lifetime" && !isUserExpired(currentExpiry)) {
-            val parts = currentExpiry.substringBefore("T").split("-")
-            if (parts.size == 3) {
-                val y = parts[0].toIntOrNull()
-                val m = parts[1].toIntOrNull()
-                val d = parts[2].toIntOrNull()
-                if (y != null && m != null && d != null) {
-                    baseCal.set(y, m - 1, d, 23, 59, 59)
-                }
+            val triplet = parseExpiryYmdTriplet(currentExpiry)
+            if (triplet != null) {
+                val (y, m, d) = triplet
+                baseCal.set(y, m - 1, d, 23, 59, 59)
             }
         }
         baseCal.add(Calendar.MONTH, months)
@@ -194,14 +204,10 @@ object ChunkCodec {
     fun addDaysToExpiryIso(currentExpiry: String?, days: Int): String {
         val baseCal = Calendar.getInstance(TimeZone.getTimeZone("GMT+05:00"))
         if (!currentExpiry.isNullOrBlank() && currentExpiry != "Lifetime" && !isUserExpired(currentExpiry)) {
-            val parts = currentExpiry.substringBefore("T").split("-")
-            if (parts.size == 3) {
-                val y = parts[0].toIntOrNull()
-                val m = parts[1].toIntOrNull()
-                val d = parts[2].toIntOrNull()
-                if (y != null && m != null && d != null) {
-                    baseCal.set(y, m - 1, d, 23, 59, 59)
-                }
+            val triplet = parseExpiryYmdTriplet(currentExpiry)
+            if (triplet != null) {
+                val (y, m, d) = triplet
+                baseCal.set(y, m - 1, d, 23, 59, 59)
             }
         }
         baseCal.add(Calendar.DAY_OF_MONTH, days)
@@ -279,7 +285,10 @@ object ChunkCodec {
             return u.copy(status = "active", expiryDate = u.expiryDate ?: "Lifetime")
         }
         if (u.expiryDate == "Lifetime") {
-            return if (u.status != "suspended") u.copy(status = "active") else u
+            return if (u.status != "suspended") {
+                val activeRole = if (u.role.isBlank() || u.role == "user") "vip" else u.role
+                u.copy(role = activeRole, status = "active")
+            } else u
         }
         if (u.expiryDate.isNullOrBlank() || u.expiryDate == "null") {
             return if (u.status != "suspended" && u.status != "pending") {
@@ -289,7 +298,10 @@ object ChunkCodec {
         return if (isUserExpired(u.expiryDate)) {
             if (u.status != "suspended") u.copy(status = "expired") else u
         } else {
-            if (u.status != "suspended" && u.status != "pending") u.copy(status = "active") else u
+            if (u.status != "suspended") {
+                val activeRole = if (u.role.isBlank() || u.role == "user") "vip" else u.role
+                u.copy(role = activeRole, status = "active")
+            } else u
         }
     }
 
