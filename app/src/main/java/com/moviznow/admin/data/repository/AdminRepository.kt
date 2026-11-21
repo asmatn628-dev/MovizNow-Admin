@@ -1188,8 +1188,10 @@ class AdminRepository {
         val rawOrders = (data["orders"] as? List<*>)?.mapNotNull { (it as? Map<String, Any?>)?.toMutableMap() } ?: emptyList()
 
         var targetOrder: Map<String, Any?>? = null
+        var previousStatus: String? = null
         val updatedOrders = rawOrders.map { o ->
             if (o["id"]?.toString() == orderId) {
+                previousStatus = (o["status"] ?: o["st"])?.toString()?.lowercase()
                 o["status"] = newStatus
                 if (newStatus != "pending") {
                     // Automatically delete payment screenshot after approval / decline / cancellation
@@ -1200,6 +1202,15 @@ class AdminRepository {
                 targetOrder = minimal
                 minimal
             } else toMinimalOrderMap(o)
+        }
+
+        if (targetOrder == null) {
+            throw Exception("Order #$orderId not found on user")
+        }
+
+        // Prevent duplicate membership expiry extension if order is already in target status
+        if (previousStatus == newStatus.lowercase() && phoneOverride.isNullOrBlank() && expiryOverride.isNullOrBlank()) {
+            return
         }
 
         val updates = mutableMapOf<String, Any>(

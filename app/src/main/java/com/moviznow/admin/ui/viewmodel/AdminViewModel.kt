@@ -299,6 +299,15 @@ class AdminViewModel(
     private var scanJob: Job? = null
     private var linkCheckerJob: Job? = null
 
+    private data class OrderDeepLinkRequest(
+        val orderId: String,
+        val userId: String?,
+        val action: String?
+    )
+
+    private var pendingOrderDeepLink: OrderDeepLinkRequest? = null
+    private var lastProcessedDeepLinkKey: String? = null
+
     init {
         checkExistingSession()
     }
@@ -350,6 +359,7 @@ class AdminViewModel(
                     it.copy(currentAdmin = profile)
                 }
                 loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = true)
+                executePendingOrderDeepLinkIfReady()
             } else {
                 repo.signOut()
                 withContext(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
@@ -379,6 +389,7 @@ class AdminViewModel(
                 val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
                 loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                executePendingOrderDeepLinkIfReady()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Sign in failed") }
             }
@@ -393,6 +404,7 @@ class AdminViewModel(
                 val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
                 loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                executePendingOrderDeepLinkIfReady()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -407,6 +419,7 @@ class AdminViewModel(
                 val hasCache = withContext(Dispatchers.IO) { LocalAdminCache.hasStoredAdminData() }
                 _uiState.update { it.copy(isLoggingIn = false, currentAdmin = adminProfile, authError = null) }
                 loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                executePendingOrderDeepLinkIfReady()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Google sign in failed") }
             }
@@ -453,6 +466,7 @@ class AdminViewModel(
                     )
                 }
                 loadAllAdminData(isManualRefresh = false, forceFull = false, cacheOnly = hasCache)
+                executePendingOrderDeepLinkIfReady()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoggingIn = false, authError = err.message ?: "Incorrect password.") }
             }
@@ -1875,6 +1889,100 @@ class AdminViewModel(
                 showToast("Order #${order.id.takeLast(6)} declined")
             } catch (e: Exception) {
                 showToast("Decline failed: ${e.message}")
+            }
+        }
+    }
+
+    fun handleOrderDeepLink(orderId: String, userId: String?, action: String?) {
+        val cleanOrderId = orderId.trim()
+        if (cleanOrderId.isBlank()) return
+        val cleanUserId = userId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanAction = action?.trim()?.lowercase()?.takeIf { it == "approve" || it == "decline" }
+
+        val key = "$cleanOrderId:${cleanAction ?: "view"}"
+        if (lastProcessedDeepLinkKey == key) return
+
+        pendingOrderDeepLink = OrderDeepLinkRequest(
+            orderId = cleanOrderId,
+            userId = cleanUserId,
+            action = cleanAction
+        )
+
+        if (_uiState.value.currentAdmin == null) {
+            showToast("Sign in to process Order #$cleanOrderId")
+            return
+        }
+
+        executePendingOrderDeepLinkIfReady()
+    }
+
+    private fun executePendingOrderDeepLinkIfReady() {
+        val req = pendingOrderDeepLink ?: return
+        if (_uiState.value.currentAdmin == null) return
+        pendingOrderDeepLink = null
+        val key = "${req.orderId}:${req.action ?: "view"}"
+        lastProcessedDeepLinkKey = key
+
+        if (req.action == null) {
+            showToast("Viewing Order #${req.orderId}")
+            refreshUsersDelta(forceFull = false, silent = true)
+            return
+        }
+
+        val targetStatus = if (req.action == "approve") "approved" else "declined"
+        viewModelScope.launch {
+            try {
+                showToast("${if (req.action == "approve") "Approving" else "Declining"} Order #${req.orderId}...")
+
+                var resolvedUserId = req.userId
+                if (resolvedUserId.isNullOrBlank()) {
+                    resolvedUserId = _uiState.value.orders.firstOrNull { it.id == req.orderId }?.userId
+                        ?: _uiState.value.users.firstOrNull { u -> u.orders.any { it.id == req.orderId } }?.uid
+                }
+
+                if (resolvedUserId.isNullOrBlank()) {
+                    val delta = withContext(Dispatchers.IO) {
+                        runCatching { repo.deltaRefreshUsers(manual = true, forceFull = false) }.getOrNull()
+                    }
+                    if (delta != null) {
+                        resolvedUserId = delta.users.firstOrNull { u -> u.orders.any { it.id == req.orderId } }?.uid
+                    }
+                }
+
+                if (resolvedUserId.isNullOrBlank()) {
+                    showToast("Could not find user for Order #${req.orderId}")
+                    return@launch
+                }
+
+                withContext(Dispatchers.IO) {
+                    repo.updateOrderStatusOnUser(
+                        userId = resolvedUserId,
+                        orderId = req.orderId,
+                        newStatus = targetStatus
+                    )
+                }
+
+                val cachedIncomes = withContext(Dispatchers.IO) { LocalAdminCache.loadIncomeRecords() }
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != resolvedUserId) u
+                        else u.copy(
+                            orders = u.orders.map { o ->
+                                if (o.id == req.orderId) o.copy(status = targetStatus, paymentScreenshotUrl = null) else o
+                            }
+                        )
+                    }
+                    state.copy(
+                        incomeRecords = cachedIncomes,
+                        users = updatedUsers,
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                    )
+                }
+
+                refreshUsersDelta(forceFull = false, silent = true)
+                showToast("Order #${req.orderId} $targetStatus via email shortcut!")
+            } catch (e: Exception) {
+                showToast("Shortcut ${req.action} failed: ${e.message}")
             }
         }
     }

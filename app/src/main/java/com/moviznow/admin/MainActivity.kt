@@ -1,5 +1,6 @@
 package com.moviznow.admin
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -98,26 +99,67 @@ import com.moviznow.admin.ui.viewmodel.AdminViewModel
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var latestIntent by mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        latestIntent = intent
         enableEdgeToEdge()
         setContent {
             MovizNowAdminTheme {
-                MovizNowAdminRoot()
+                MovizNowAdminRoot(incomingIntent = latestIntent)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntent = intent
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
+fun MovizNowAdminRoot(
+    incomingIntent: Intent? = null,
+    vm: AdminViewModel = viewModel()
+) {
     val state by vm.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
     var showPendingReviewModal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(incomingIntent) {
+        val uri = incomingIntent?.data
+        if (uri != null) {
+            val isOrderUri =
+                (uri.scheme.equals("moviznowadmin", ignoreCase = true) && uri.host.equals("orders", ignoreCase = true)) ||
+                (uri.path?.startsWith("/admin/orders", ignoreCase = true) == true)
+            if (isOrderUri) {
+                currentDest = AdminNavDestination.ORDERS
+                val orderId = uri.getQueryParameter("orderId").orEmpty().trim()
+                val userId = uri.getQueryParameter("userId")?.trim()
+                val action = uri.getQueryParameter("action")?.trim()
+                if (orderId.isNotBlank()) {
+                    vm.handleOrderDeepLink(orderId = orderId, userId = userId, action = action)
+                }
+            }
+        } else {
+            val extraOrderId = incomingIntent?.getStringExtra("orderId").orEmpty().trim()
+            val extraType = incomingIntent?.getStringExtra("type").orEmpty().trim()
+            if (extraOrderId.isNotBlank() || extraType == "new_order") {
+                currentDest = AdminNavDestination.ORDERS
+                if (extraOrderId.isNotBlank()) {
+                    val extraUserId = incomingIntent?.getStringExtra("userId")?.trim()
+                    val extraAction = incomingIntent?.getStringExtra("action")?.trim()
+                    vm.handleOrderDeepLink(orderId = extraOrderId, userId = extraUserId, action = extraAction)
+                }
+            }
+        }
+    }
 
     val context = LocalContext.current
     val updateManager = remember(context) { AdminUpdateManager(context) }
