@@ -1883,11 +1883,28 @@ class AdminViewModel(
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
                         if (u.uid != order.userId) u
-                        else u.copy(
-                            orders = u.orders.map { o ->
-                                if (o.id == order.id) o.copy(status = "approved", paymentScreenshotUrl = null) else o
-                            }
-                        )
+                        else {
+                            val isContentOrder = order.type.equals("content", ignoreCase = true)
+                            val newAssigned = if (isContentOrder) {
+                                val addedIds = order.items.mapNotNull { itm ->
+                                    val cid = itm.contentId.trim()
+                                    if (cid.isBlank()) null
+                                    else if (!itm.seasonId.isNullOrBlank()) "$cid:${itm.seasonId}"
+                                    else cid
+                                }
+                                (u.assignedContent + addedIds).distinct()
+                            } else u.assignedContent
+                            val isPendingUser = u.role.trim().equals("user", ignoreCase = true) &&
+                                u.status.trim().equals("pending", ignoreCase = true)
+                            u.copy(
+                                role = if (isContentOrder && isPendingUser) "selected_content" else u.role,
+                                status = if (isContentOrder && isPendingUser) "active" else u.status,
+                                assignedContent = newAssigned,
+                                orders = u.orders.map { o ->
+                                    if (o.id == order.id) o.copy(status = "approved", paymentScreenshotUrl = null) else o
+                                }
+                            )
+                        }
                     }
                     state.copy(
                         incomeRecords = cachedIncomes,

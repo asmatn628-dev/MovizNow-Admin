@@ -1267,6 +1267,12 @@ class AdminRepository {
                     }
                 }
                 updates["assignedContent"] = existingAssigned.toList()
+                val curRole = data["role"]?.toString()?.trim()?.lowercase() ?: ""
+                val curStatus = data["status"]?.toString()?.trim()?.lowercase() ?: ""
+                if (curRole == "user" && curStatus == "pending") {
+                    updates["role"] = "selected_content"
+                    updates["status"] = "active"
+                }
             }
 
             // Create corresponding Income entry (matching Web OrdersManagement.tsx)

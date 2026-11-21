@@ -291,6 +291,9 @@ object ChunkCodec {
             } else u
         }
         if (u.expiryDate.isNullOrBlank() || u.expiryDate == "null") {
+            if (u.role.trim().equals("selected_content", ignoreCase = true)) {
+                return u.copy(expiryDate = null)
+            }
             return if (u.status != "suspended" && u.status != "pending") {
                 u.copy(status = "pending", expiryDate = null)
             } else u
