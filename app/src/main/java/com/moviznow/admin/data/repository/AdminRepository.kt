@@ -459,6 +459,7 @@ class AdminRepository {
 
         val localMtimes = LocalAdminCache.loadUserMtimes()
         val localMeta = LocalAdminCache.loadChunkMetaVersions()
+        val pendingUserUpdates = LocalAdminCache.loadPendingUserUpdates()
         val localUsersVer = ChunkCodec.parseVersionTime(localMeta["users_version"])
         val serverUsersVer = ChunkCodec.parseVersionTime(metaData["users_version"])
 
@@ -469,19 +470,13 @@ class AdminRepository {
             val srvMs = ChunkCodec.parseVersionTime(v)
             if (srvMs == -1L || v?.toString() == "-1") {
                 if (cachedRaw.containsKey(uid)) deletedUids.add(uid)
+            } else if (pendingUserUpdates[uid]?.get("__DELETE_USER__") == true) {
+                if (cachedRaw.containsKey(uid)) deletedUids.add(uid)
             } else {
                 val locStr = localMtimes[uid]
                 val locMs = ChunkCodec.parseVersionTime(locStr)
                 if (!cachedRaw.containsKey(uid) || srvMs > locMs || (srvMs == 0L && v != null && v.toString() != locStr)) {
                     dirtyUids.add(uid)
-                }
-            }
-        }
-        // Detect UIDs removed from serverUsersMeta
-        if (serverUsersMeta.isNotEmpty()) {
-            cachedRaw.keys.forEach { uid ->
-                if (!serverUsersMeta.containsKey(uid)) {
-                    deletedUids.add(uid)
                 }
             }
         }

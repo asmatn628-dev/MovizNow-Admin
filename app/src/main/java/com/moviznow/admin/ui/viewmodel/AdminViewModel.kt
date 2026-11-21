@@ -714,10 +714,34 @@ class AdminViewModel(
         pending: Map<String, Map<String, Any?>>
     ): List<UserProfile> {
         if (pending.isEmpty()) return users
-        return users.mapNotNull { u ->
+        val existingUids = users.mapTo(mutableSetOf()) { it.uid }
+        val overlaid = users.mapNotNull { u ->
             val fields = pending[u.uid] ?: return@mapNotNull u
             if (fields["__DELETE_USER__"] == true) null else applyLocalFields(u, fields)
+        }.toMutableList()
+
+        // Preserve any locally added pending users not yet present in server users list
+        pending.forEach { (uid, fields) ->
+            if (!existingUids.contains(uid) && fields["__DELETE_USER__"] != true) {
+                if (uid.startsWith("pending_") || fields.containsKey("email") || fields.containsKey("phone") || fields.containsKey("displayName")) {
+                    val base = UserProfile(
+                        uid = uid,
+                        email = fields["email"]?.toString().orEmpty(),
+                        displayName = fields["displayName"]?.toString().orEmpty(),
+                        phone = fields["phone"]?.toString(),
+                        city = fields["city"]?.toString(),
+                        role = fields["role"]?.toString() ?: "user",
+                        status = fields["status"]?.toString() ?: "pending",
+                        expiryDate = fields["expiryDate"]?.toString()?.takeIf { it != "__DELETE_FIELD__" },
+                        createdAt = fields["createdAt"]?.toString() ?: ChunkCodec.getNowPktIso(),
+                        updatedAt = fields["updatedAt"]?.toString() ?: ChunkCodec.getNowPktIso(),
+                        rawFields = fields.filterValues { it != "__DELETE_FIELD__" }
+                    )
+                    overlaid.add(0, applyLocalFields(base, fields))
+                }
+            }
         }
+        return overlaid
     }
 
     fun loadAllAdminData(
@@ -928,7 +952,18 @@ class AdminViewModel(
             _uiState.update { it.copy(isRefreshing = true) }
             runCatching { repo.deltaRefreshUsers(manual = true, forceFull = forceFull) }
                 .onSuccess { delta ->
-                    val pending = _uiState.value.pendingUserUpdates
+                    val cachedPending = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingUserUpdates() }
+                    val pending = if (cachedPending.isNotEmpty()) {
+                        val merged = cachedPending.toMutableMap()
+                        _uiState.value.pendingUserUpdates.forEach { (uid, fields) ->
+                            val existing = (merged[uid] ?: emptyMap()).toMutableMap()
+                            existing.putAll(fields)
+                            merged[uid] = existing
+                        }
+                        merged
+                    } else {
+                        _uiState.value.pendingUserUpdates
+                    }
                     val mergedUsers = applyPendingUsersOverlay(delta.users, pending)
                     val catalogContent = _uiState.value.contentList
                     val derivedReports = mergedUsers.flatMap { u ->
@@ -941,6 +976,7 @@ class AdminViewModel(
                         it.copy(
                             isRefreshing = false,
                             users = mergedUsers,
+                            pendingUserUpdates = pending,
                             orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
                             movieRequests = aggregateMovieRequests(mergedUsers),
                             reportedLinks = derivedReports
