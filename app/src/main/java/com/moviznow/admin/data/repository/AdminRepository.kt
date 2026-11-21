@@ -573,6 +573,9 @@ class AdminRepository {
                 )
             } ?: emptyList()
 
+            val orderStatus = (m["status"] ?: m["st"])?.toString() ?: "pending"
+            val rawScreenshot = (m["ps"] ?: m["paymentScreenshotUrl"])?.toString()?.takeIf { it.isNotBlank() }
+
             OrderRecord(
                 id = m["id"]?.toString().orEmpty(),
                 userId = uid,
@@ -581,7 +584,7 @@ class AdminRepository {
                 userRole = data["role"]?.toString() ?: "user",
                 type = m["type"]?.toString() ?: "membership",
                 amount = (rawAmt as? Number)?.toDouble() ?: rawAmt?.toString()?.toDoubleOrNull() ?: 0.0,
-                status = (m["status"] ?: m["st"])?.toString() ?: "pending",
+                status = orderStatus,
                 createdAt = (m["cat"] ?: m["createdAt"])?.toString().orEmpty(),
                 months = ((m["m"] ?: m["months"]) as? Number)?.toInt() ?: 1,
                 planName = (m["plan"] ?: m["planName"])?.toString(),
@@ -591,21 +594,10 @@ class AdminRepository {
                 accountTitle = (m["acc"] ?: m["accountTitle"])?.toString(),
                 accountNumberLast4 = (m["acc4"] ?: m["accountNumberLast4"])?.toString(),
                 paymentDateTime = (m["dt"] ?: m["pdt"] ?: m["paymentDateTime"])?.toString(),
-                paymentScreenshotUrl = m["paymentScreenshotUrl"]?.toString(),
+                paymentScreenshotUrl = if (orderStatus == "pending") rawScreenshot else null,
                 senderBank = (m["bank"] ?: m["senderBank"])?.toString(),
                 paymentMethodId = m["paymentMethodId"]?.toString(),
-                paymentMethodName = m["paymentMethodName"]?.toString(),
-                matchedEmailId = m["matchedEmailId"]?.toString(),
-                matchedEmailSubject = m["matchedEmailSubject"]?.toString(),
-                matchedEmailDate = m["matchedEmailDate"]?.toString(),
-                matchedEmailSnippet = m["matchedEmailSnippet"]?.toString(),
-                verifiedBy = (m["vb"] ?: m["verifiedBy"])?.toString(),
-                verifiedAt = m["verifiedAt"]?.toString(),
-                aiVerificationAttempted = m["aiVerificationAttempted"] == true,
-                aiVerificationReason = m["aiVerificationReason"]?.toString(),
-                aiConfidence = (m["aic"] ?: m["aiConfidence"])?.toString(),
-                allowAutoApproval = m["allowAutoApproval"] != false,
-                isManual = m["isManual"] == true
+                paymentMethodName = m["paymentMethodName"]?.toString()
             )
         } ?: emptyList()
 
@@ -1130,11 +1122,63 @@ class AdminRepository {
     // ==================== ORDERS MANAGEMENT ====================
 
     @Suppress("UNCHECKED_CAST")
+    private fun toMinimalOrderMap(raw: Map<String, Any?>): MutableMap<String, Any?> {
+        val status = (raw["status"] ?: raw["st"])?.toString()?.ifBlank { "pending" } ?: "pending"
+        val type = raw["type"]?.toString()?.ifBlank { "membership" } ?: "membership"
+        val amtVal = (raw["amt"] ?: raw["amount"]) as? Number
+        val mVal = (raw["m"] ?: raw["months"]) as? Number
+        val plan = (raw["plan"] ?: raw["planName"])?.toString()?.trim().orEmpty()
+        val role = (raw["role"] ?: raw["planRole"])?.toString()?.trim().orEmpty()
+        val trx = (raw["trx"] ?: raw["trxId"])?.toString()?.trim().orEmpty()
+        val dt = (raw["dt"] ?: raw["pdt"] ?: raw["paymentDateTime"])?.toString()?.trim().orEmpty()
+        val acc = (raw["acc"] ?: raw["accountTitle"])?.toString()?.trim().orEmpty()
+        val acc4 = (raw["acc4"] ?: raw["accountNumberLast4"])?.toString()?.trim().orEmpty()
+        val bank = (raw["bank"] ?: raw["senderBank"])?.toString()?.trim().orEmpty()
+        val cat = (raw["cat"] ?: raw["createdAt"])?.toString()?.trim().orEmpty()
+        val ps = (raw["ps"] ?: raw["paymentScreenshotUrl"])?.toString()?.trim().orEmpty()
+
+        val out = mutableMapOf<String, Any?>(
+            "id" to raw["id"]?.toString().orEmpty(),
+            "amt" to (amtVal ?: 0),
+            "type" to type,
+            "status" to status,
+            "cat" to cat
+        )
+        if (mVal != null && (type == "membership" || mVal.toInt() != 1)) out["m"] = mVal.toInt()
+        if (plan.isNotBlank()) out["plan"] = plan
+        if (role.isNotBlank()) out["role"] = role
+        if (trx.isNotBlank()) out["trx"] = trx
+        if (dt.isNotBlank()) out["dt"] = dt
+        if (acc.isNotBlank()) out["acc"] = acc
+        if (acc4.isNotBlank()) out["acc4"] = acc4
+        if (bank.isNotBlank()) out["bank"] = bank
+        // Retain compressed screenshot ONLY while order status is pending
+        if (status == "pending" && ps.isNotBlank()) {
+            out["ps"] = ps
+        }
+
+        val items = (raw["items"] as? List<*>)?.mapNotNull { itm ->
+            val im = itm as? Map<*, *> ?: return@mapNotNull null
+            val cid = (im["id"] ?: im["contentId"])?.toString().orEmpty()
+            val cleanItem = mutableMapOf<String, Any?>(
+                "id" to cid,
+                "title" to im["title"]?.toString().orEmpty(),
+                "type" to (im["type"]?.toString() ?: "movie"),
+                "price" to ((im["price"] as? Number) ?: 50)
+            )
+            (im["seasonNumber"] as? Number)?.let { cleanItem["seasonNumber"] = it.toInt() }
+            im["seasonId"]?.toString()?.takeIf { it.isNotBlank() }?.let { cleanItem["seasonId"] = it }
+            cleanItem
+        }
+        if (!items.isNullOrEmpty()) out["items"] = items
+        return out
+    }
+
+    @Suppress("UNCHECKED_CAST")
     suspend fun updateOrderStatusOnUser(
         userId: String,
         orderId: String,
         newStatus: String,
-        verifiedBy: String = "Admin",
         phoneOverride: String? = null,
         expiryOverride: String? = null
     ) {
@@ -1147,15 +1191,15 @@ class AdminRepository {
         val updatedOrders = rawOrders.map { o ->
             if (o["id"]?.toString() == orderId) {
                 o["status"] = newStatus
-                o["st"] = newStatus
-                if (newStatus == "approved") {
-                    o["vb"] = verifiedBy
-                    o["verifiedBy"] = verifiedBy
-                    o["verifiedAt"] = ChunkCodec.getNowUtcIso()
+                if (newStatus != "pending") {
+                    // Automatically delete payment screenshot after approval / decline / cancellation
+                    o.remove("ps")
+                    o.remove("paymentScreenshotUrl")
                 }
-                targetOrder = o
-                o
-            } else o
+                val minimal = toMinimalOrderMap(o)
+                targetOrder = minimal
+                minimal
+            } else toMinimalOrderMap(o)
         }
 
         val updates = mutableMapOf<String, Any>(
@@ -1220,6 +1264,20 @@ class AdminRepository {
         }
 
         userRef.set(updates, SetOptions.merge()).await()
+
+        // Also clean screenshot & sync status on top-level orders/{orderId} document if present
+        if (newStatus != "pending") {
+            runCatching {
+                db.collection("orders").document(orderId).update(
+                    mapOf(
+                        "status" to newStatus,
+                        "ps" to FieldValue.delete(),
+                        "paymentScreenshotUrl" to FieldValue.delete()
+                    )
+                ).await()
+            }
+        }
+
         db.collection("chunk_meta").document("versions").set(
             mapOf("users" to mapOf(userId to ChunkCodec.getNowPktIso()), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
@@ -1256,23 +1314,38 @@ class AdminRepository {
         val updatedOrders = rawOrders.map { o ->
             if (o["id"]?.toString() == orderId) {
                 o["amt"] = amount
-                o["amount"] = amount
+                o.remove("amount")
                 o["m"] = months
-                o["months"] = months
+                o.remove("months")
                 o["status"] = status
-                o["st"] = status
-                if (!trxId.isNullOrBlank()) o["trx"] = trxId.trim() else o.remove("trx")
-                if (!senderBank.isNullOrBlank()) o["bank"] = senderBank.trim() else o.remove("bank")
-                if (!accountTitle.isNullOrBlank()) o["acc"] = accountTitle.trim() else o.remove("acc")
-                if (!accountNumberLast4.isNullOrBlank()) o["acc4"] = accountNumberLast4.trim().takeLast(4) else o.remove("acc4")
-                if (!paymentDateTime.isNullOrBlank()) o["dt"] = paymentDateTime.trim() else o.remove("dt")
-                o
-            } else o
+                o.remove("st")
+                if (!trxId.isNullOrBlank()) o["trx"] = trxId.trim() else { o.remove("trx"); o.remove("trxId") }
+                if (!senderBank.isNullOrBlank()) o["bank"] = senderBank.trim() else { o.remove("bank"); o.remove("senderBank") }
+                if (!accountTitle.isNullOrBlank()) o["acc"] = accountTitle.trim() else { o.remove("acc"); o.remove("accountTitle") }
+                if (!accountNumberLast4.isNullOrBlank()) o["acc4"] = accountNumberLast4.trim().takeLast(4) else { o.remove("acc4"); o.remove("accountNumberLast4") }
+                if (!paymentDateTime.isNullOrBlank()) o["dt"] = paymentDateTime.trim() else { o.remove("dt"); o.remove("paymentDateTime") }
+                if (status != "pending") {
+                    o.remove("ps")
+                    o.remove("paymentScreenshotUrl")
+                }
+                toMinimalOrderMap(o)
+            } else toMinimalOrderMap(o)
         }
         userRef.set(
             mapOf("orders" to updatedOrders, "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
+        if (status != "pending") {
+            runCatching {
+                db.collection("orders").document(orderId).update(
+                    mapOf(
+                        "status" to status,
+                        "ps" to FieldValue.delete(),
+                        "paymentScreenshotUrl" to FieldValue.delete()
+                    )
+                ).await()
+            }
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -2249,8 +2322,7 @@ class AdminRepository {
                 color = m["color"]?.toString() ?: "#10B981",
                 labelColor = m["labelColor"]?.toString(),
                 textColor = m["textColor"]?.toString(),
-                iconUrl = m["iconUrl"]?.toString(),
-                allowAutoApproval = m["allowAutoApproval"] != false
+                iconUrl = m["iconUrl"]?.toString()
             )
         } ?: emptyList()
 
@@ -2353,7 +2425,6 @@ class AdminRepository {
                 b.labelColor?.takeIf { it.isNotBlank() }?.let { put("labelColor", it) }
                 b.textColor?.takeIf { it.isNotBlank() }?.let { put("textColor", it) }
                 b.iconUrl?.takeIf { it.isNotBlank() }?.let { put("iconUrl", it) }
-                put("allowAutoApproval", b.allowAutoApproval)
             }
         }
         val emailMap = mapOf(

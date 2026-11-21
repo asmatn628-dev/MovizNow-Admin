@@ -554,10 +554,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onApproveOrder = vm::approveOrder,
                             onDeclineOrder = vm::declineOrder,
                             onEditOrder = vm::editOrder,
-                            onDeleteOrder = vm::deleteOrder,
-                            onAiVerifyOrder = vm::verifyOrderWithAi,
-                            onRefreshGmailStatus = vm::refreshGmailStatus,
-                            onTestBankSearch = vm::testBankEmailSearch
+                            onDeleteOrder = vm::deleteOrder
                         )
                         AdminNavDestination.CONTENT -> ContentScreen(
                             state = state,
@@ -725,15 +722,7 @@ fun MovizNowAdminRoot(vm: AdminViewModel = viewModel()) {
                             onCompareDatabases = vm::compareDatabases,
                             onPushSync = vm::pushDatabaseSync,
                             onPullSync = vm::pullDatabaseSync,
-                            onRefreshGmailStatus = vm::refreshGmailStatus,
-                            onSyncGmailTokenManual = vm::syncGmailTokenManual,
-                            onDisconnectGmail = vm::disconnectGmail,
-                            onExchangeGmailOauthCode = vm::exchangeGmailOauthCode,
-                            onTestBankSearch = { vm.testBankEmailSearch(null) },
                             onClearSyncLogs = vm::clearSyncLogs,
-                            onExchangeGmailOauthCodeWithClient = { code, redirect, clientId, clientSecret, scopes ->
-                                vm.exchangeGmailOauthCode(code, redirect, clientId, clientSecret, scopes)
-                            },
                             onRegisterDeviceFcm = vm::registerDeviceFcmToken,
                             isCheckingUpdate = isCheckingUpdate,
                             productionBuildDateTime = productionBuildDateTime,

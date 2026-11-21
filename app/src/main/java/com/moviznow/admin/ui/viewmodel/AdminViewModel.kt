@@ -9,7 +9,6 @@ import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
-import com.moviznow.admin.data.model.BankEmailPreview
 import com.moviznow.admin.data.model.BatchMediaPreferences
 import com.moviznow.admin.data.model.BatchReviewItem
 import com.moviznow.admin.data.model.CatalogErrorLink
@@ -20,7 +19,6 @@ import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
-import com.moviznow.admin.data.model.GmailStatusResult
 import com.moviznow.admin.data.model.GoogleContactComparisonItem
 import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.IncomeRecord
@@ -123,10 +121,6 @@ data class AdminUiState(
     val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
 
     val orders: List<OrderRecord> = emptyList(),
-    val gmailStatus: GmailStatusResult? = null,
-    val isCheckingGmail: Boolean = false,
-    val bankEmailsPreview: List<BankEmailPreview> = emptyList(),
-    val isTestingBankSearch: Boolean = false,
 
     val movieRequests: List<MovieRequestRecord> = emptyList(),
     val reportedLinks: List<ReportedLinkRecord> = emptyList(),
@@ -327,18 +321,15 @@ class AdminViewModel(
         viewModelScope.launch {
             val current = repo.getCurrentFirebaseUser()
             if (current == null) {
-                val (settingsPair, cachedGmail) = withContext(Dispatchers.IO) {
-                    val sp = runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
-                    val gm = LocalAdminCache.loadGmailStatus()
-                    sp to gm
+                val settingsPair = withContext(Dispatchers.IO) {
+                    runCatching { repo.fetchAppSettings(cacheOnly = true) }.getOrNull()
                 }
                 _uiState.update {
                     it.copy(
                         isCheckingAuth = false,
                         currentAdmin = null,
                         appSettings = settingsPair?.first ?: it.appSettings,
-                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData,
-                        gmailStatus = cachedGmail ?: it.gmailStatus
+                        rawSettingsData = settingsPair?.second ?: it.rawSettingsData
                     )
                 }
                 return@launch
@@ -721,22 +712,9 @@ class AdminViewModel(
         cacheOnly: Boolean = !isManualRefresh
     ) {
         viewModelScope.launch {
-            val (savedBundle, savedUserPending, savedBatchPrefs, cachedGmail) = withContext(Dispatchers.IO) {
-                listOf(
-                    LocalAdminCache.loadPendingContentBundle(),
-                    LocalAdminCache.loadPendingUserUpdates(),
-                    LocalAdminCache.loadBatchMediaPrefs(),
-                    LocalAdminCache.loadGmailStatus()
-                )
-            }.let { list ->
-                @Suppress("UNCHECKED_CAST")
-                QuadrupleLocalCache(
-                    list[0] as LocalAdminCache.PendingContentBundle,
-                    list[1] as Map<String, Map<String, Any?>>,
-                    list[2] as BatchMediaPreferences?,
-                    list[3] as GmailStatusResult?
-                )
-            }
+            val savedBundle = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingContentBundle() }
+            val savedUserPending = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingUserUpdates() }
+            val savedBatchPrefs = withContext(Dispatchers.IO) { LocalAdminCache.loadBatchMediaPrefs() }
 
             if (isManualRefresh || !cacheOnly) {
                 _uiState.update {
@@ -745,16 +723,14 @@ class AdminViewModel(
                             isRefreshing = true,
                             pendingContentBundle = savedBundle,
                             pendingUserUpdates = savedUserPending,
-                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
-                            gmailStatus = cachedGmail ?: it.gmailStatus
+                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
                         )
                     } else {
                         it.copy(
                             isLoading = true,
                             pendingContentBundle = savedBundle,
                             pendingUserUpdates = savedUserPending,
-                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs,
-                            gmailStatus = cachedGmail ?: it.gmailStatus
+                            batchMediaPrefs = savedBatchPrefs ?: it.batchMediaPrefs
                         )
                     }
                 }
@@ -879,7 +855,6 @@ class AdminViewModel(
                         pendingUserUpdates = savedUserPending,
                         batchMediaPrefs = savedBatchPrefs ?: state.batchMediaPrefs,
                         orders = derivedOrders,
-                        gmailStatus = cachedGmail ?: state.gmailStatus,
                         movieRequests = derivedRequests,
                         reportedLinks = derivedReports,
                         incomeRecords = incomes,
@@ -907,13 +882,6 @@ class AdminViewModel(
             }
         }
     }
-
-    private data class QuadrupleLocalCache(
-        val bundle: LocalAdminCache.PendingContentBundle,
-        val userPending: Map<String, Map<String, Any?>>,
-        val batchPrefs: BatchMediaPreferences?,
-        val gmailStatus: GmailStatusResult?
-    )
 
     fun refreshCatalogDelta(forceFull: Boolean = false) {
         viewModelScope.launch {
@@ -1849,22 +1817,34 @@ class AdminViewModel(
         }
     }
 
-    // ==================== ORDERS & GMAIL AI ====================
+    // ==================== ORDERS MANAGEMENT ====================
 
     fun approveOrder(order: OrderRecord, phoneOverride: String? = null, expiryOverride: String? = null) {
         viewModelScope.launch {
             try {
-                val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Android Admin"
                 repo.updateOrderStatusOnUser(
                     userId = order.userId,
                     orderId = order.id,
                     newStatus = "approved",
-                    verifiedBy = adminName,
                     phoneOverride = phoneOverride,
                     expiryOverride = expiryOverride
                 )
                 val cachedIncomes = LocalAdminCache.loadIncomeRecords()
-                _uiState.update { it.copy(incomeRecords = cachedIncomes) }
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != order.userId) u
+                        else u.copy(
+                            orders = u.orders.map { o ->
+                                if (o.id == order.id) o.copy(status = "approved", paymentScreenshotUrl = null) else o
+                            }
+                        )
+                    }
+                    state.copy(
+                        incomeRecords = cachedIncomes,
+                        users = updatedUsers,
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                    )
+                }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
             } catch (e: Exception) {
@@ -1876,8 +1856,21 @@ class AdminViewModel(
     fun declineOrder(order: OrderRecord) {
         viewModelScope.launch {
             try {
-                val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Android Admin"
-                repo.updateOrderStatusOnUser(order.userId, order.id, "declined", adminName)
+                repo.updateOrderStatusOnUser(order.userId, order.id, "declined")
+                _uiState.update { state ->
+                    val updatedUsers = state.users.map { u ->
+                        if (u.uid != order.userId) u
+                        else u.copy(
+                            orders = u.orders.map { o ->
+                                if (o.id == order.id) o.copy(status = "declined", paymentScreenshotUrl = null) else o
+                            }
+                        )
+                    }
+                    state.copy(
+                        users = updatedUsers,
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                    )
+                }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} declined")
             } catch (e: Exception) {
@@ -1925,7 +1918,8 @@ class AdminViewModel(
                                     accountNumberLast4 = accountLast4?.trim()?.takeLast(4)?.takeIf { it.isNotBlank() },
                                     paymentDateTime = paymentDateTime?.trim()?.takeIf { it.isNotBlank() },
                                     months = months,
-                                    status = status
+                                    status = status,
+                                    paymentScreenshotUrl = if (status == "pending") o.paymentScreenshotUrl else null
                                 )
                             }
                         )
@@ -1960,87 +1954,6 @@ class AdminViewModel(
             } catch (e: Exception) {
                 showToast("Delete failed: ${e.message}")
             }
-        }
-    }
-
-    fun verifyOrderWithAi(order: OrderRecord) {
-        viewModelScope.launch {
-            showToast("Running Gemini AI verification...")
-            ApiClient.verifyOrderWithAi(order.userId, order.id).onSuccess { json ->
-                val verified = json.optBoolean("verified", false) || json.optBoolean("approved", false)
-                val reason = json.optString("reason").ifBlank { json.optString("message") }
-                showToast(if (verified) "AI Approved: $reason" else "AI Result: $reason")
-                refreshUsersDelta(forceFull = false, silent = true)
-                if (verified) {
-                    runCatching { repo.fetchIncomeRecords(forceNetwork = true) }
-                        .onSuccess { incomes -> _uiState.update { it.copy(incomeRecords = incomes) } }
-                }
-            }.onFailure {
-                showToast("AI Verification error: ${it.message}")
-            }
-        }
-    }
-
-    fun refreshGmailStatus() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingGmail = true) }
-            ApiClient.getGmailStatus().onSuccess { st ->
-                withContext(Dispatchers.IO) { LocalAdminCache.saveGmailStatus(st) }
-                _uiState.update { it.copy(isCheckingGmail = false, gmailStatus = st) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isCheckingGmail = false) }
-                showToast("Gmail status error: ${err.message}")
-            }
-        }
-    }
-
-    fun testBankEmailSearch(paymentDateTime: String? = null) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isTestingBankSearch = true) }
-            ApiClient.testBankSearch(paymentDateTime).onSuccess { list ->
-                _uiState.update { it.copy(isTestingBankSearch = false, bankEmailsPreview = list) }
-                showToast("Found ${list.size} matching bank email(s)")
-            }.onFailure { err ->
-                _uiState.update { it.copy(isTestingBankSearch = false) }
-                showToast("Bank search failed: ${err.message}")
-            }
-        }
-    }
-
-    fun syncGmailTokenManual(token: String, email: String?) {
-        if (token.isBlank()) return
-        viewModelScope.launch {
-            ApiClient.syncGmailToken(token, email).onSuccess { json ->
-                showToast(json.optString("message").ifBlank { "Gmail token synced!" })
-                refreshGmailStatus()
-            }.onFailure { err ->
-                showToast("Gmail sync failed: ${err.message}")
-            }
-        }
-    }
-
-    fun disconnectGmail() {
-        viewModelScope.launch {
-            ApiClient.disconnectGmail().onSuccess {
-                showToast("Gmail disconnected")
-                refreshGmailStatus()
-            }.onFailure { showToast("Disconnect failed: ${it.message}") }
-        }
-    }
-
-    fun exchangeGmailOauthCode(
-        code: String,
-        redirectUri: String? = null,
-        clientId: String? = null,
-        clientSecret: String? = null,
-        scopes: String? = null
-    ) {
-        if (code.isBlank()) return
-        viewModelScope.launch {
-            ApiClient.exchangeOauthCode(code, redirectUri, clientId, clientSecret, scopes).onSuccess { json ->
-                showToast(json.optString("message").ifBlank { "OAuth offline sync enabled!" })
-                refreshGmailStatus()
-            }.onFailure { showToast("OAuth exchange failed: ${it.message}") }
         }
     }
 

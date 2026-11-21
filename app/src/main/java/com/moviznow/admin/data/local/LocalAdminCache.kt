@@ -9,7 +9,6 @@ import com.moviznow.admin.data.model.BatchMediaPreferences
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Genre
-import com.moviznow.admin.data.model.GmailStatusResult
 import com.moviznow.admin.data.model.IncomeRecord
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.NotificationTemplate
@@ -48,7 +47,6 @@ object LocalAdminCache {
     private const val FILE_GOOGLE_CONTACTS = "google_contacts_auth_cache.json"
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
     private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
-    private const val FILE_GMAIL_STATUS = "gmail_status_cache.json"
 
     @Volatile
     private var appContext: Context? = null
@@ -139,41 +137,6 @@ object LocalAdminCache {
         runCatching {
             file(FILE_ADMIN_PROFILE)?.takeIf { it.exists() }?.delete()
         }
-    }
-
-    fun saveGmailStatus(status: GmailStatusResult) {
-        val obj = JSONObject().apply {
-            put("connected", status.connected)
-            put("isValid", status.isValid)
-            if (!status.connectedEmail.isNullOrBlank()) put("connectedEmail", status.connectedEmail)
-            if (!status.targetEmail.isNullOrBlank()) put("targetEmail", status.targetEmail)
-            status.messagesTotal?.let { put("messagesTotal", it) }
-            if (!status.lastUpdated.isNullOrBlank()) put("lastUpdated", status.lastUpdated)
-            if (!status.errorDetail.isNullOrBlank()) put("errorDetail", status.errorDetail)
-            if (!status.clientId.isNullOrBlank()) put("clientId", status.clientId)
-            if (!status.clientSecret.isNullOrBlank()) put("clientSecret", status.clientSecret)
-            put("hasRefreshToken", status.hasRefreshToken)
-        }
-        writeJsonText(FILE_GMAIL_STATUS, obj.toString())
-    }
-
-    fun loadGmailStatus(): GmailStatusResult? {
-        val raw = readJsonText(FILE_GMAIL_STATUS) ?: return null
-        return runCatching {
-            val o = JSONObject(raw)
-            GmailStatusResult(
-                connected = o.optBoolean("connected", false),
-                isValid = o.optBoolean("isValid", false),
-                connectedEmail = o.optString("connectedEmail").takeIf { it.isNotBlank() && it != "null" },
-                targetEmail = o.optString("targetEmail").takeIf { it.isNotBlank() && it != "null" },
-                messagesTotal = if (o.has("messagesTotal") && !o.isNull("messagesTotal")) o.optInt("messagesTotal") else null,
-                lastUpdated = o.optString("lastUpdated").takeIf { it.isNotBlank() && it != "null" },
-                errorDetail = o.optString("errorDetail").takeIf { it.isNotBlank() && it != "null" },
-                clientId = o.optString("clientId").takeIf { it.isNotBlank() && it != "null" },
-                clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
-                hasRefreshToken = o.optBoolean("hasRefreshToken", false)
-            )
-        }.getOrNull()
     }
 
     // ==================== CHUNK META & USER MTIMES ====================

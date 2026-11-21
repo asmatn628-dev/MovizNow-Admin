@@ -2,10 +2,8 @@ package com.moviznow.admin.data.remote
 
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
-import com.moviznow.admin.data.model.BankEmailPreview
 import com.moviznow.admin.data.model.CatalogPostItem
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
-import com.moviznow.admin.data.model.GmailStatusResult
 import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.LinkCheckCandidate
 import com.moviznow.admin.data.model.LinkCheckResult
@@ -378,65 +376,7 @@ object ApiClient {
         return postJson("/api/admin/users/delete", payload)
     }
 
-    // ==================== ORDERS, GMAIL & GOOGLE CONTACTS ====================
-
-    suspend fun verifyOrderWithAi(userId: String, orderId: String): Result<JSONObject> {
-        val payload = JSONObject().apply {
-            put("userId", userId)
-            put("orderId", orderId)
-        }
-        return postJson("/api/orders/admin-verify-order", payload)
-    }
-
-    suspend fun getGmailStatus(): Result<GmailStatusResult> =
-        getJson("/api/orders/gmail-status").map { json ->
-            GmailStatusResult(
-                connected = json.optBoolean("connected", false),
-                isValid = json.optBoolean("isValid", false),
-                connectedEmail = json.optString("connectedEmail").takeIf { it.isNotBlank() && it != "null" },
-                targetEmail = json.optString("targetEmail").takeIf { it.isNotBlank() && it != "null" },
-                messagesTotal = if (json.has("messagesTotal") && !json.isNull("messagesTotal")) json.optInt("messagesTotal") else null,
-                lastUpdated = json.optString("lastUpdated").takeIf { it.isNotBlank() && it != "null" },
-                errorDetail = json.optString("errorDetail").takeIf { it.isNotBlank() && it != "null" },
-                clientId = json.optString("clientId").takeIf { it.isNotBlank() && it != "null" },
-                clientSecret = json.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
-                hasRefreshToken = json.optBoolean("hasRefreshToken", false)
-            )
-        }
-
-    suspend fun testBankSearch(paymentDateTime: String? = null): Result<List<BankEmailPreview>> {
-        val payload = JSONObject().apply {
-            if (!paymentDateTime.isNullOrBlank()) put("paymentDateTime", paymentDateTime)
-        }
-        return postJson("/api/orders/test-bank-search", payload).map { json ->
-            val arr = json.optJSONArray("emails") ?: JSONArray()
-            val list = mutableListOf<BankEmailPreview>()
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                list.add(
-                    BankEmailPreview(
-                        id = item.optString("id"),
-                        subject = item.optString("subject"),
-                        from = item.optString("from"),
-                        date = item.optString("date"),
-                        snippet = item.optString("snippet")
-                    )
-                )
-            }
-            list
-        }
-    }
-
-    suspend fun syncGmailToken(token: String, email: String? = null): Result<JSONObject> {
-        val payload = JSONObject().apply {
-            put("token", token.trim())
-            if (!email.isNullOrBlank()) put("email", email.trim())
-        }
-        return postJson("/api/orders/sync-gmail-token", payload)
-    }
-
-    suspend fun disconnectGmail(): Result<JSONObject> =
-        postJson("/api/orders/disconnect-gmail", JSONObject())
+    // ==================== GOOGLE CONTACTS OAUTH ====================
 
     suspend fun exchangeOauthCode(
         code: String,

@@ -145,18 +145,7 @@ data class OrderRecord(
     val paymentScreenshotUrl: String? = null,
     val senderBank: String? = null,
     val paymentMethodId: String? = null,
-    val paymentMethodName: String? = null,
-    val matchedEmailId: String? = null,
-    val matchedEmailSubject: String? = null,
-    val matchedEmailDate: String? = null,
-    val matchedEmailSnippet: String? = null,
-    val verifiedBy: String? = null,
-    val verifiedAt: String? = null,
-    val aiVerificationAttempted: Boolean = false,
-    val aiVerificationReason: String? = null,
-    val aiConfidence: String? = null,
-    val allowAutoApproval: Boolean = true,
-    val isManual: Boolean = false
+    val paymentMethodName: String? = null
 )
 
 data class MovieRequestRecord(
@@ -352,8 +341,7 @@ data class BankAccount(
     val color: String = "#10B981",
     val labelColor: String? = null,
     val textColor: String? = null,
-    val iconUrl: String? = null,
-    val allowAutoApproval: Boolean = true
+    val iconUrl: String? = null
 )
 
 data class EmailSettings(
@@ -681,27 +669,6 @@ data class WhatsAppLookupResult(
     val isGoogleUser: Boolean = false,
     val role: String = "user",
     val status: String = "active"
-)
-
-data class GmailStatusResult(
-    val connected: Boolean = false,
-    val isValid: Boolean = false,
-    val connectedEmail: String? = null,
-    val targetEmail: String? = null,
-    val messagesTotal: Int? = null,
-    val lastUpdated: String? = null,
-    val errorDetail: String? = null,
-    val clientId: String? = null,
-    val clientSecret: String? = null,
-    val hasRefreshToken: Boolean = false
-)
-
-data class BankEmailPreview(
-    val id: String = "",
-    val subject: String = "",
-    val from: String = "",
-    val date: String = "",
-    val snippet: String = ""
 )
 
 data class GoogleContactPerson(

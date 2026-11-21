@@ -99,13 +99,7 @@ fun SyncAndSettingsScreen(
     onCompareDatabases: (Int, Boolean, Boolean) -> Unit,
     onPushSync: (String, Int, Boolean, Boolean, Map<String, List<String>>?) -> Unit,
     onPullSync: (String, Int, Boolean, Boolean, Map<String, List<String>>?) -> Unit,
-    onRefreshGmailStatus: () -> Unit,
-    onSyncGmailTokenManual: (String, String?) -> Unit,
-    onDisconnectGmail: () -> Unit,
-    onExchangeGmailOauthCode: (String, String?) -> Unit,
-    onTestBankSearch: () -> Unit,
     onClearSyncLogs: () -> Unit = {},
-    onExchangeGmailOauthCodeWithClient: (String, String?, String?, String?, String?) -> Unit = { c, r, _, _, _ -> onExchangeGmailOauthCode(c, r) },
     onRegisterDeviceFcm: () -> Unit = {},
     isCheckingUpdate: Boolean = false,
     productionBuildDateTime: String = "",
@@ -179,16 +173,6 @@ fun SyncAndSettingsScreen(
     var showEmailSection by remember { mutableStateOf(false) }
     var showTabsSection by remember { mutableStateOf(false) }
     var showServiceAccountsSection by remember { mutableStateOf(false) }
-    var showGmailSection by remember { mutableStateOf(false) }
-
-    // Gmail inputs
-    var gmailTokenInput by remember { mutableStateOf("") }
-    var gmailEmailInput by remember { mutableStateOf("") }
-    var gmailOauthCode by remember { mutableStateOf("") }
-    var gmailRedirectUri by remember { mutableStateOf("https://moviznow.com/auth/callback") }
-    var gmailClientId by remember(state.gmailStatus?.clientId) { mutableStateOf(state.gmailStatus?.clientId.orEmpty()) }
-    var gmailClientSecret by remember(state.gmailStatus?.clientSecret) { mutableStateOf(state.gmailStatus?.clientSecret.orEmpty()) }
-    var showGmailBlockedHelp by remember { mutableStateOf(false) }
 
     // DB Sync states
     val syncTargets = remember(cur.serviceAccounts.targets, state.rawSettingsData) {
@@ -453,10 +437,6 @@ fun SyncAndSettingsScreen(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(bank.name, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 Text("${bank.accountTitle} • ${bank.accountNumber}", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                                StatusBadge(
-                                    text = if (bank.allowAutoApproval) "AUTO-APPROVAL ON" else "MANUAL ONLY",
-                                    color = if (bank.allowAutoApproval) MovizColors.Emerald else MovizColors.Amber
-                                )
                             }
                             IconButton(onClick = { editingBank = bank }) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary)
@@ -687,154 +667,7 @@ fun SyncAndSettingsScreen(
                     }
                 }
 
-                HorizontalDivider(color = MovizColors.Border)
-
-                // Gmail AI Payment Monitor Card
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showGmailSection = !showGmailSection },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.Email, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(18.dp))
-                                Text("Gmail AI Payment Monitor", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = MovizColors.Emerald)
-                                }
-                                Icon(if (showGmailSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                            }
-                        }
-                        val gm = state.gmailStatus
-                        Text(
-                            text = when {
-                                gm == null -> "Tap Refresh to check connected Gmail OAuth status."
-                                gm.isValid -> "Connected: ${gm.connectedEmail ?: gm.targetEmail ?: "Verified"} (${gm.messagesTotal ?: 0} msgs)"
-                                else -> "Disconnected / Expired: ${gm.errorDetail ?: "Needs fresh OAuth token"}"
-                            },
-                            color = if (gm?.isValid == true) MovizColors.Emerald else MovizColors.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                        if (gm != null) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                StatusBadge(
-                                    text = if (gm.hasRefreshToken) "OFFLINE REFRESH ACTIVE" else "TOKEN EXPIRES IN 1H",
-                                    color = if (gm.hasRefreshToken) MovizColors.Emerald else MovizColors.Amber
-                                )
-                                gm.targetEmail?.takeIf { it.isNotBlank() }?.let { tgt ->
-                                    StatusBadge(text = "Target: $tgt", color = MovizColors.Sky)
-                                }
-                                gm.lastUpdated?.takeIf { it.isNotBlank() }?.let { upd ->
-                                    StatusBadge(text = "Updated: ${upd.take(16)}", color = MovizColors.TextSecondary)
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onTestBankSearch, enabled = !state.isTestingBankSearch, modifier = Modifier.weight(1f)) {
-                                Text(if (state.isTestingBankSearch) "Searching..." else "Test Bank Search", fontSize = 11.sp)
-                            }
-                            if (gm?.connected == true) {
-                                OutlinedButton(onClick = onDisconnectGmail, border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))) {
-                                    Text("Disconnect", fontSize = 11.sp, color = MovizColors.Red)
-                                }
-                            }
-                        }
-                        if (showGmailSection) {
-                            HorizontalDivider(color = MovizColors.Border)
-                            Text("Method 1: Permanent Offline Access (OAuth Client + Scopes)", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            OutlinedTextField(
-                                value = gmailClientId,
-                                onValueChange = { gmailClientId = it },
-                                label = { Text("Google OAuth Client ID") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = gmailClientSecret,
-                                onValueChange = { gmailClientSecret = it },
-                                label = { Text("Google OAuth Client Secret") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(value = gmailOauthCode, onValueChange = { gmailOauthCode = it }, label = { Text("Authorization Code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = gmailRedirectUri, onValueChange = { gmailRedirectUri = it }, label = { Text("Redirect URI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Button(
-                                onClick = {
-                                    if (gmailOauthCode.isNotBlank()) {
-                                        onExchangeGmailOauthCodeWithClient(
-                                            gmailOauthCode.trim(),
-                                            gmailRedirectUri.trim().ifBlank { null },
-                                            gmailClientId.trim().ifBlank { null },
-                                            gmailClientSecret.trim().ifBlank { null },
-                                            "gmail contacts"
-                                        )
-                                        gmailOauthCode = ""
-                                    }
-                                },
-                                enabled = gmailOauthCode.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Exchange Offline Code (gmail contacts)", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-
-                            TextButton(onClick = { showGmailBlockedHelp = !showGmailBlockedHelp }) {
-                                Text(
-                                    if (showGmailBlockedHelp) "Hide 'Google Blocked / Unverified App' Help" else "Seeing 'App is blocked' or 'Unverified App' Error?",
-                                    color = MovizColors.Amber,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (showGmailBlockedHelp) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MovizColors.Amber.copy(alpha = 0.1f),
-                                    border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        "1. In Google Cloud Console -> OAuth consent screen, add your Gmail under 'Test users'.\n" +
-                                            "2. On the warning screen click 'Advanced' -> 'Go to MovizNow (unsafe)'.\n" +
-                                            "3. Grant both Gmail Read-Only and Google Contacts scopes, copy the ?code=... param and paste above.",
-                                        color = MovizColors.TextSecondary,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(color = MovizColors.Border)
-                            Text("Method 2: Paste Direct Access Token (1-Hour Fallback)", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            OutlinedTextField(value = gmailEmailInput, onValueChange = { gmailEmailInput = it }, label = { Text("Gmail Address (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = gmailTokenInput, onValueChange = { gmailTokenInput = it }, label = { Text("Paste Fresh Gmail OAuth Access Token") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                            Button(
-                                onClick = {
-                                    if (gmailTokenInput.isNotBlank()) {
-                                        onSyncGmailTokenManual(gmailTokenInput.trim(), gmailEmailInput.trim().ifBlank { null })
-                                        gmailTokenInput = ""
-                                    }
-                                },
-                                enabled = gmailTokenInput.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Sync Gmail OAuth Token", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
                 }
-            }
         } else {
             Column(
                 modifier = Modifier
@@ -1203,7 +1036,6 @@ private fun BankAccountEditorDialog(
     var labelColor by remember { mutableStateOf(initial.labelColor.orEmpty()) }
     var textColor by remember { mutableStateOf(initial.textColor.orEmpty()) }
     var iconUrl by remember { mutableStateOf(initial.iconUrl.orEmpty()) }
-    var allowAuto by remember { mutableStateOf(initial.allowAutoApproval) }
 
     SelectableDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
@@ -1225,7 +1057,6 @@ private fun BankAccountEditorDialog(
                     OutlinedTextField(value = textColor, onValueChange = { textColor = it }, label = { Text("Text Hex") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = iconUrl, onValueChange = { iconUrl = it }, label = { Text("Icon URL") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
-                SettingToggleRow("Allow Gmail AI Auto-Approval", allowAuto) { allowAuto = it }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1240,8 +1071,7 @@ private fun BankAccountEditorDialog(
                                         color = color.trim().ifBlank { "#10B981" },
                                         labelColor = labelColor.trim().ifBlank { null },
                                         textColor = textColor.trim().ifBlank { null },
-                                        iconUrl = iconUrl.trim().ifBlank { null },
-                                        allowAutoApproval = allowAuto
+                                        iconUrl = iconUrl.trim().ifBlank { null }
                                     )
                                 )
                             }

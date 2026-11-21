@@ -1,8 +1,12 @@
 package com.moviznow.admin.ui.screens
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,16 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -69,11 +70,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
-import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.ui.components.ExpiryDateSettingField
 import com.moviznow.admin.ui.components.SelectableAlertDialog
@@ -84,16 +83,16 @@ import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
 import kotlin.math.roundToInt
 
-private fun isOrderAutoApprovalSupported(order: OrderRecord, settings: AppSettings): Boolean {
-    if (!order.allowAutoApproval) return false
-    if (!order.paymentMethodId.isNullOrBlank()) {
-        val bank = settings.bankAccounts.find { it.id == order.paymentMethodId }
-        if (bank != null && !bank.allowAutoApproval) return false
-    } else if (!order.senderBank.isNullOrBlank()) {
-        val bank = settings.bankAccounts.find { it.name.equals(order.senderBank, ignoreCase = true) }
-        if (bank != null && !bank.allowAutoApproval) return false
+private fun decodeReceiptDataUriBitmap(src: String?): Bitmap? {
+    if (src.isNullOrBlank() || !src.startsWith("data:image")) return null
+    return try {
+        val commaIdx = src.indexOf(',')
+        if (commaIdx <= 0) return null
+        val bytes = Base64.decode(src.substring(commaIdx + 1), Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Exception) {
+        null
     }
-    return true
 }
 
 @Composable
@@ -102,10 +101,7 @@ fun OrdersScreen(
     onApproveOrder: (OrderRecord, String?, String?) -> Unit,
     onDeclineOrder: (OrderRecord) -> Unit,
     onEditOrder: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String) -> Unit,
-    onDeleteOrder: (OrderRecord) -> Unit,
-    onAiVerifyOrder: (OrderRecord) -> Unit,
-    onRefreshGmailStatus: () -> Unit,
-    onTestBankSearch: (String?) -> Unit
+    onDeleteOrder: (OrderRecord) -> Unit
 ) {
     val context = LocalContext.current
     var statusFilter by remember { mutableStateOf("pending") }
@@ -117,17 +113,11 @@ fun OrdersScreen(
     var approvingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var editingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var deletingOrder by remember { mutableStateOf<OrderRecord?>(null) }
-    var showBankEmailPreview by remember { mutableStateOf(false) }
 
     val filtered = remember(state.orders, state.users, statusFilter, roleFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()
         state.orders.filter { o ->
-            val isAi = o.verifiedBy?.contains("AI", ignoreCase = true) == true
-            val matchStatus = when (statusFilter) {
-                "all" -> true
-                "ai_approved" -> isAi
-                else -> o.status == statusFilter
-            }
+            val matchStatus = if (statusFilter == "all") true else o.status == statusFilter
             val userRole = state.users.find { it.uid == o.userId }?.role?.ifBlank { o.userRole } ?: o.userRole
             val matchRole = roleFilter == "all" || userRole == roleFilter || o.userRole == roleFilter
             val matchQ = q.isEmpty() ||
@@ -136,6 +126,7 @@ fun OrdersScreen(
                 o.trxId.orEmpty().lowercase().contains(q) ||
                 o.accountTitle.orEmpty().lowercase().contains(q) ||
                 o.accountNumberLast4.orEmpty().lowercase().contains(q) ||
+                o.senderBank.orEmpty().lowercase().contains(q) ||
                 o.id.lowercase().contains(q)
             matchStatus && matchRole && matchQ
         }
@@ -148,71 +139,10 @@ fun OrdersScreen(
     ) {
         item(key = "orders_header") {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Gmail AI Verification Status Card
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.gmailStatus?.isValid == true) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Border
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Email,
-                                contentDescription = null,
-                                tint = if (state.gmailStatus?.isValid == true) MovizColors.Emerald else MovizColors.Amber,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = when {
-                                        state.isCheckingGmail -> "Checking Gmail AI connection..."
-                                        state.gmailStatus == null -> "Gmail Status Not Checked (Tap Refresh)"
-                                        state.gmailStatus.isValid -> "Gmail AI Active (${state.gmailStatus.connectedEmail ?: "Connected"})"
-                                        state.gmailStatus.connected -> "Gmail Token Needs Refresh"
-                                        else -> "Gmail Not Connected"
-                                    },
-                                    color = MovizColors.TextPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                                state.gmailStatus?.errorDetail?.let {
-                                    Text(it, color = MovizColors.Amber, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    onTestBankSearch(null)
-                                    showBankEmailPreview = true
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) { Text("Test Bank", fontSize = 11.sp) }
-                            IconButton(onClick = onRefreshGmailStatus, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Gmail", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ID, name, email, Trx ID, sender title, last 4...") },
+                    placeholder = { Text("Search ID, name, email, Trx ID, bank, last 4...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -238,7 +168,6 @@ fun OrdersScreen(
                 ) {
                     listOf(
                         "pending" to "Pending",
-                        "ai_approved" to "⚡ AI Approved",
                         "approved" to "Approved",
                         "declined" to "Declined",
                         "cancelled" to "Cancelled",
@@ -249,8 +178,8 @@ fun OrdersScreen(
                             onClick = { statusFilter = key },
                             label = { Text(label, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (key == "ai_approved") MovizColors.Purple.copy(alpha = 0.22f) else MovizColors.Emerald.copy(alpha = 0.2f),
-                                selectedLabelColor = if (key == "ai_approved") MovizColors.Purple else MovizColors.Emerald,
+                                selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
+                                selectedLabelColor = MovizColors.Emerald,
                                 containerColor = MovizColors.BgSurface,
                                 labelColor = MovizColors.TextSecondary
                             )
@@ -302,18 +231,13 @@ fun OrdersScreen(
             }
         } else {
             items(filtered, key = { "${it.userId}_${it.id}" }) { order ->
-                val isAiApproved = order.verifiedBy?.contains("AI", ignoreCase = true) == true
-                val autoAllowed = isOrderAutoApprovalSupported(order, state.appSettings)
                 val linkedUser = state.users.find { it.uid == order.userId }
                 val displayContact = linkedUser?.phone?.takeIf { it.isNotBlank() } ?: order.userEmail.ifBlank { order.userId }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MovizColors.BgSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isAiApproved) MovizColors.Purple.copy(alpha = 0.4f) else MovizColors.Border
-                    ),
+                    border = BorderStroke(1.dp, MovizColors.Border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
@@ -339,9 +263,6 @@ fun OrdersScreen(
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (isAiApproved) {
-                                        StatusBadge(text = "AI", color = MovizColors.Purple)
-                                    }
                                     StatusBadge(text = order.status.uppercase(), color = statusColor(order.status))
                                     IconButton(onClick = { editingOrder = order }, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "Edit Order", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
@@ -402,24 +323,13 @@ fun OrdersScreen(
                                 order.trxId?.takeIf { it.isNotBlank() }?.let { "Trx: $it" },
                                 order.accountTitle?.takeIf { it.isNotBlank() }?.let { "Sender: $it" },
                                 order.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "****$it" },
-                                order.paymentDateTime?.takeIf { it.isNotBlank() },
-                                order.verifiedBy?.takeIf { it.isNotBlank() }?.let { "By: $it" }
+                                order.paymentDateTime?.takeIf { it.isNotBlank() }
                             )
                             if (metaParts.isNotEmpty()) {
                                 Text(
                                     text = metaParts.joinToString(" • "),
                                     color = MovizColors.TextSecondary,
                                     fontSize = 11.sp
-                                )
-                            }
-
-                            if (!order.aiVerificationReason.isNullOrBlank()) {
-                                Text(
-                                    text = "AI Note: ${order.aiVerificationReason}",
-                                    color = MovizColors.Cyan,
-                                    fontSize = 11.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -464,19 +374,11 @@ fun OrdersScreen(
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Text(" Approve", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
-                                    if (autoAllowed) {
-                                        OutlinedButton(
-                                            onClick = { onAiVerifyOrder(order) },
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(16.dp))
-                                            Text(" AI", color = MovizColors.Amber, fontSize = 12.sp)
-                                        }
-                                    }
                                     OutlinedButton(
                                         onClick = { onDeclineOrder(order) },
                                         border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
                                         Text(" Decline", color = MovizColors.Red, fontSize = 12.sp)
@@ -489,17 +391,11 @@ fun OrdersScreen(
         }
     }
 
-    // Order Details & AI Audit Trail Modal
+    // Order Details Modal
     selectedOrder?.let { target ->
         val linkedUser = state.users.find { it.uid == target.userId }
         val userPhone = linkedUser?.phone.orEmpty()
         val userExpiry = linkedUser?.expiryDate.orEmpty()
-        val autoAllowed = isOrderAutoApprovalSupported(target, state.appSettings)
-        val hasAiAudit = !target.verifiedBy.isNullOrBlank() ||
-            !target.aiVerificationReason.isNullOrBlank() ||
-            !target.matchedEmailSubject.isNullOrBlank() ||
-            !target.matchedEmailSnippet.isNullOrBlank() ||
-            !target.aiConfidence.isNullOrBlank()
 
         SelectableDialog(
             onDismissRequest = { selectedOrder = null },
@@ -526,7 +422,7 @@ fun OrdersScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Order #${target.id}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("Review payment proofs & AI audit trail", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                            Text("Review payment proofs & order details", color = MovizColors.TextSecondary, fontSize = 11.sp)
                         }
                         IconButton(onClick = { selectedOrder = null }) {
                             Icon(Icons.Default.Close, contentDescription = "Close", tint = MovizColors.TextSecondary)
@@ -569,62 +465,6 @@ fun OrdersScreen(
                         }
                     }
 
-                    // AI Verification Audit Trail
-                    if (hasAiAudit) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MovizColors.Purple.copy(alpha = 0.1f),
-                            border = BorderStroke(1.dp, MovizColors.Purple.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(16.dp))
-                                        Text("AI Verification Audit", color = MovizColors.Purple, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        target.verifiedBy?.takeIf { it.isNotBlank() }?.let {
-                                            StatusBadge(text = it, color = MovizColors.Purple)
-                                        }
-                                        target.aiConfidence?.takeIf { it.isNotBlank() }?.let {
-                                            StatusBadge(text = it, color = MovizColors.Cyan)
-                                        }
-                                    }
-                                }
-                                target.aiVerificationReason?.takeIf { it.isNotBlank() }?.let {
-                                    Text("Verdict: $it", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                                }
-                                if (!target.matchedEmailSubject.isNullOrBlank() || !target.matchedEmailSnippet.isNullOrBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MovizColors.BgPrimary.copy(alpha = 0.6f),
-                                        border = BorderStroke(1.dp, MovizColors.Purple.copy(alpha = 0.25f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text("Matched Bank Email", color = MovizColors.Purple, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                            target.matchedEmailSubject?.takeIf { it.isNotBlank() }?.let {
-                                                Text("Subject: $it", color = MovizColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                                            }
-                                            target.matchedEmailDate?.takeIf { it.isNotBlank() }?.let {
-                                                Text("Date: $it", color = MovizColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-                                            }
-                                            target.matchedEmailSnippet?.takeIf { it.isNotBlank() }?.let {
-                                                HorizontalDivider(color = MovizColors.Border)
-                                                Text("\"$it\"", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     // User Submitted Payment Proof
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -654,19 +494,32 @@ fun OrdersScreen(
                             Text("Payment Time: ${target.paymentDateTime?.ifBlank { null } ?: "N/A"}", color = MovizColors.TextSecondary, fontSize = 12.sp)
 
                             if (!target.paymentScreenshotUrl.isNullOrBlank()) {
+                                val receiptBitmap = remember(target.paymentScreenshotUrl) {
+                                    decodeReceiptDataUriBitmap(target.paymentScreenshotUrl)
+                                }
                                 HorizontalDivider(color = MovizColors.Border)
                                 Text("Payment Receipt Screenshot (Tap to zoom)", color = MovizColors.TextMuted, fontSize = 10.sp)
-                                AsyncImage(
-                                    model = target.paymentScreenshotUrl,
-                                    contentDescription = "Payment Receipt",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(180.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.Black.copy(alpha = 0.4f))
-                                        .clickable { previewScreenshotUrl = target.paymentScreenshotUrl }
-                                )
+                                val imgModifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.4f))
+                                    .clickable { previewScreenshotUrl = target.paymentScreenshotUrl }
+                                if (receiptBitmap != null) {
+                                    Image(
+                                        bitmap = receiptBitmap.asImageBitmap(),
+                                        contentDescription = "Payment Receipt",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = imgModifier
+                                    )
+                                } else {
+                                    AsyncImage(
+                                        model = target.paymentScreenshotUrl,
+                                        contentDescription = "Payment Receipt",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = imgModifier
+                                    )
+                                }
                             }
                         }
                     }
@@ -774,36 +627,10 @@ fun OrdersScreen(
                     // Modal Footer Actions
                     HorizontalDivider(color = MovizColors.Border)
                     if (target.status == "pending") {
-                        if (!autoAllowed) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MovizColors.BgElevated,
-                                border = BorderStroke(1.dp, MovizColors.Border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Default.Schedule, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
-                                    Text("Manual Review Method (AI Auto-Approval Disabled)", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                }
-                            }
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (autoAllowed) {
-                                OutlinedButton(
-                                    onClick = { onAiVerifyOrder(target) },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
-                                    Text(" AI Verify", color = MovizColors.Purple, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
                             OutlinedButton(
                                 onClick = {
                                     onDeclineOrder(target)
@@ -984,37 +811,8 @@ fun OrdersScreen(
         )
     }
 
-    if (showBankEmailPreview) {
-        SelectableAlertDialog(
-            onDismissRequest = { showBankEmailPreview = false },
-            containerColor = MovizColors.BgSurface,
-            title = { Text("Recent Bank Emails (${state.bankEmailsPreview.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.isTestingBankSearch) {
-                        Text("Searching Gmail inbox...", color = MovizColors.Emerald, fontSize = 12.sp)
-                    } else if (state.bankEmailsPreview.isEmpty()) {
-                        Text("No matching bank transaction emails found.", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                    } else {
-                        state.bankEmailsPreview.forEach { email ->
-                            Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(email.subject, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    Text(email.from, color = MovizColors.Emerald, fontSize = 10.sp)
-                                    Text(email.snippet, color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBankEmailPreview = false }) { Text("Close") }
-            }
-        )
-    }
-
     previewScreenshotUrl?.let { url ->
+        val fullBitmap = remember(url) { decodeReceiptDataUriBitmap(url) }
         SelectableDialog(onDismissRequest = { previewScreenshotUrl = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.End) {
@@ -1026,14 +824,25 @@ fun OrdersScreen(
                             .fillMaxWidth()
                             .height(420.dp)
                     ) {
-                        AsyncImage(
-                            model = url,
-                            contentDescription = "Payment Receipt",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(12.dp))
-                        )
+                        if (fullBitmap != null) {
+                            Image(
+                                bitmap = fullBitmap.asImageBitmap(),
+                                contentDescription = "Payment Receipt",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        } else {
+                            AsyncImage(
+                                model = url,
+                                contentDescription = "Payment Receipt",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
                     }
                 }
             }
