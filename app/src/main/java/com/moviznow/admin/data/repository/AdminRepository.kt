@@ -546,6 +546,12 @@ class AdminRepository {
         return deltaRefreshUsers(manual = true, forceFull = true).users
     }
 
+    private fun loadCachedUsers(): List<UserProfile> {
+        return LocalAdminCache.loadUsersRawCache().map { (uid, raw) ->
+            parseUserMap(uid, raw, emptySet())
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun parseUserMap(uid: String, data: Map<String, Any?>, whitelistedPhones: Set<String>): UserProfile {
         val rawPhone = (data["phone"] ?: data["phoneNumber"] ?: data["whatsapp"] ?: data["whatsappNumber"])?.toString()
