@@ -1247,8 +1247,22 @@ class AdminRepository {
             throw Exception("Order #$orderId not found on user")
         }
 
+        val normalizedNewStatus = newStatus.trim().lowercase()
+        val normalizedPrevStatus = previousStatus?.trim()?.lowercase()
+
+        // NEVER approve or overwrite an order that was cancelled by the user
+        if (normalizedPrevStatus == "cancelled") {
+            val actionLabel = if (normalizedNewStatus == "approved") "approved" else "modified"
+            throw IllegalStateException("Order #$orderId was cancelled by the user and cannot be $actionLabel.")
+        }
+
+        // Prevent approving an already-declined order or declining an already-approved order
+        if (normalizedPrevStatus != null && normalizedPrevStatus != "pending" && normalizedPrevStatus != normalizedNewStatus) {
+            throw IllegalStateException("Order #$orderId is already $normalizedPrevStatus and cannot be $normalizedNewStatus.")
+        }
+
         // Prevent duplicate membership expiry extension if order is already in target status
-        if (previousStatus == newStatus.lowercase() && phoneOverride.isNullOrBlank() && expiryOverride.isNullOrBlank()) {
+        if (normalizedPrevStatus == normalizedNewStatus && phoneOverride.isNullOrBlank() && expiryOverride.isNullOrBlank()) {
             return
         }
 
@@ -1392,6 +1406,10 @@ class AdminRepository {
         val rawOrders = (data["orders"] as? List<*>)?.mapNotNull { (it as? Map<String, Any?>)?.toMutableMap() } ?: emptyList()
         val updatedOrders = rawOrders.map { o ->
             if (o["id"]?.toString() == orderId) {
+                val existingStatus = (o["status"] ?: o["st"])?.toString()?.trim()?.lowercase()
+                if (existingStatus == "cancelled" && status.trim().equals("approved", ignoreCase = true)) {
+                    throw IllegalStateException("Order #$orderId was cancelled by the user and cannot be approved.")
+                }
                 o["amt"] = amount
                 o.remove("amount")
                 o["m"] = months

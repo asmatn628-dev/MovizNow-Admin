@@ -1925,7 +1925,8 @@ class AdminViewModel(
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
             } catch (e: Exception) {
-                showToast("Approve failed: ${e.message}")
+                refreshUsersDelta(forceFull = false, silent = true)
+                showToast(e.message ?: "Approve failed")
             }
         }
     }
@@ -1951,7 +1952,8 @@ class AdminViewModel(
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} declined")
             } catch (e: Exception) {
-                showToast("Decline failed: ${e.message}")
+                refreshUsersDelta(forceFull = false, silent = true)
+                showToast(e.message ?: "Decline failed")
             }
         }
     }
@@ -2050,7 +2052,8 @@ class AdminViewModel(
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${req.orderId} $targetStatus!")
             } catch (e: Exception) {
-                showToast("Shortcut ${req.action} failed: ${e.message}")
+                refreshUsersDelta(forceFull = false, silent = true)
+                showToast(e.message ?: "Shortcut ${req.action} failed")
             }
         }
     }
