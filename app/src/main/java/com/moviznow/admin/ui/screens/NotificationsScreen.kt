@@ -510,7 +510,7 @@ fun NotificationsScreen(
                             Text(
                                 buildString {
                                     append(notif.createdAt.take(16).replace("T", " "))
-                                    if (!notif.sentBy.isNullOrBlank()) append(" • By ${notif.sentBy}")
+                                    if (notif.createdBy.isNotBlank()) append(" • By ${notif.createdBy}")
                                     if (notif.targetUserIds.isNotEmpty()) append(" • ${notif.targetUserIds.size} user(s)")
                                 },
                                 color = MovizColors.TextMuted,
@@ -627,7 +627,7 @@ fun NotificationsScreen(
                         )
                     }
                     Text(
-                        "Sent: ${item.createdAt.take(19).replace("T", " ")}${item.sentBy?.let { " by $it" } ?: ""}",
+                        "Sent: ${item.createdAt.take(19).replace("T", " ")}${if (item.createdBy.isNotBlank()) " by ${item.createdBy}" else ""}",
                         color = MovizColors.TextMuted,
                         fontSize = 11.sp
                     )
@@ -640,7 +640,14 @@ fun NotificationsScreen(
                         body = item.body
                         posterUrl = item.posterUrl.orEmpty()
                         contentId = item.contentId
-                        contentType = item.contentType
+                        contentType = state.contentList.find { it.id == item.contentId }?.type
+                            ?: item.buttonUrl?.let { url ->
+                                when {
+                                    url.startsWith("/series/") -> "series"
+                                    url.startsWith("/movie/") -> "movie"
+                                    else -> null
+                                }
+                            }
                         buttonLabel = item.buttonLabel.orEmpty()
                         buttonUrl = item.buttonUrl.orEmpty()
                         viewingHistoryItem = null
