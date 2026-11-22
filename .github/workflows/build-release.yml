@@ -12,6 +12,11 @@ on:
           - both
           - apk
           - aab
+      enable_minify:
+        description: 'Enable R8 minification & resource shrinking (disable for fast ~2-4 min test APKs)'
+        type: boolean
+        required: true
+        default: true
       version_code_override:
         description: 'Optional versionCode override (leave empty for auto 10000 + run number)'
         type: string
@@ -107,19 +112,21 @@ jobs:
           sed -i "s/versionName = \"[^\"]*\"/versionName = \"${NEW_VERSION_NAME}\"/" app/build.gradle.kts
           grep -E "versionCode|versionName" app/build.gradle.kts
 
-      - name: Build Selected MovizNow Admin Release Target (${{ inputs.build_target }})
+      - name: Build Selected MovizNow Admin Release Target (${{ inputs.build_target }}, minify=${{ inputs.enable_minify }})
         env:
           BUILD_TARGET: ${{ inputs.build_target }}
+          ENABLE_MINIFY: ${{ inputs.enable_minify }}
         run: |
+          echo "Building target=$BUILD_TARGET with enableMinify=$ENABLE_MINIFY"
           case "$BUILD_TARGET" in
             both)
-              gradle :app:bundleRelease :app:assembleRelease --no-daemon --stacktrace
+              gradle :app:bundleRelease :app:assembleRelease -PenableMinify="${ENABLE_MINIFY}" --no-daemon --stacktrace
               ;;
             aab)
-              gradle :app:bundleRelease --no-daemon --stacktrace
+              gradle :app:bundleRelease -PenableMinify="${ENABLE_MINIFY}" --no-daemon --stacktrace
               ;;
             apk)
-              gradle :app:assembleRelease --no-daemon --stacktrace
+              gradle :app:assembleRelease -PenableMinify="${ENABLE_MINIFY}" --no-daemon --stacktrace
               ;;
             *)
               echo "ERROR: Invalid build_target '$BUILD_TARGET'. Expected: both, apk, or aab."
