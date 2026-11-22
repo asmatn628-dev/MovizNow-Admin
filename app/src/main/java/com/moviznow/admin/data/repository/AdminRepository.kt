@@ -2439,33 +2439,188 @@ class AdminRepository {
             return@withContext LocalAdminCache.loadNotificationHistory()
         }
         val snap = db.collection("notification_chunks").get().await()
-        val list = mutableListOf<AppNotification>()
+        val dedup = linkedMapOf<String, AppNotification>()
         for (doc in snap.documents) {
             val items = doc.data?.get("items") as? Map<String, Any?> ?: continue
             for ((nid, raw) in items) {
                 val m = raw as? Map<String, Any?> ?: continue
-                list.add(
-                    AppNotification(
-                        id = m["id"]?.toString()?.ifBlank { nid } ?: nid,
-                        title = m["title"]?.toString().orEmpty(),
-                        body = m["body"]?.toString().orEmpty(),
-                        contentId = m["contentId"]?.toString(),
-                        posterUrl = m["posterUrl"]?.toString(),
-                        type = m["type"]?.toString() ?: "custom",
-                        targetAudience = m["targetAudience"]?.toString() ?: "all",
-                        targetUserIds = (m["targetUserIds"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
-                        targetUserNames = (m["targetUserNames"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
-                        buttonLabel = m["buttonLabel"]?.toString(),
-                        buttonUrl = m["buttonUrl"]?.toString(),
-                        createdAt = m["createdAt"]?.toString().orEmpty(),
-                        createdBy = m["createdBy"]?.toString().orEmpty()
-                    )
+                val resolvedId = m["id"]?.toString()?.ifBlank { nid } ?: nid
+                val parsed = AppNotification(
+                    id = resolvedId,
+                    title = m["title"]?.toString().orEmpty(),
+                    body = m["body"]?.toString().orEmpty(),
+                    contentId = m["contentId"]?.toString(),
+                    posterUrl = m["posterUrl"]?.toString(),
+                    type = m["type"]?.toString() ?: "custom",
+                    targetAudience = m["targetAudience"]?.toString() ?: "all",
+                    targetUserIds = (m["targetUserIds"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
+                    targetUserNames = (m["targetUserNames"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
+                    buttonLabel = m["buttonLabel"]?.toString(),
+                    buttonUrl = m["buttonUrl"]?.toString(),
+                    createdAt = m["createdAt"]?.toString().orEmpty(),
+                    createdBy = m["createdBy"]?.toString().orEmpty()
                 )
+                if (!dedup.containsKey(resolvedId)) {
+                    dedup[resolvedId] = parsed
+                }
             }
         }
-        val sorted = list.sortedByDescending { it.createdAt }
+        val sorted = dedup.values.sortedByDescending { it.createdAt }
         LocalAdminCache.saveNotificationHistory(sorted)
         sorted
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun saveNotificationToChunks(
+        notification: AppNotification,
+        sendFcm: Boolean,
+        sendEmail: Boolean
+    ): AppNotification = withContext(Dispatchers.IO) {
+        val chunkLimit = 500
+        val id = notification.id.ifBlank { "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}" }
+        val createdAt = notification.createdAt.ifBlank { ChunkCodec.getNowUtcIso() }
+        val finalNotif = notification.copy(id = id, createdAt = createdAt)
+
+        val serialized = buildMap<String, Any> {
+            put("id", finalNotif.id)
+            put("title", finalNotif.title)
+            put("body", finalNotif.body)
+            put("type", finalNotif.type)
+            put("targetAudience", finalNotif.targetAudience)
+            if (finalNotif.targetUserIds.isNotEmpty()) {
+                put("targetUserIds", finalNotif.targetUserIds)
+                if (finalNotif.targetUserIds.size == 1) {
+                    put("targetUserId", finalNotif.targetUserIds.first())
+                }
+            }
+            if (finalNotif.targetUserNames.isNotEmpty()) put("targetUserNames", finalNotif.targetUserNames)
+            finalNotif.contentId?.takeIf { it.isNotBlank() }?.let { put("contentId", it) }
+            finalNotif.posterUrl?.takeIf { it.isNotBlank() }?.let { put("posterUrl", it) }
+            finalNotif.buttonLabel?.takeIf { it.isNotBlank() }?.let { put("buttonLabel", it) }
+            finalNotif.buttonUrl?.takeIf { it.isNotBlank() }?.let { put("buttonUrl", it) }
+            put("sendFcm", sendFcm)
+            put("sendEmail", sendEmail)
+            put("createdAt", finalNotif.createdAt)
+            put("createdBy", finalNotif.createdBy)
+        }
+
+        val versionsRef = db.collection("chunk_meta").document("versions")
+        val versionsSnap = runCatching { versionsRef.get().await() }.getOrNull()
+        val notifMeta = ((versionsSnap?.data?.get("notifications") as? Map<*, *>)
+            ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
+            ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
+
+        val prefixes = buildList {
+            add("app_chunk_")
+            if (sendFcm) add("push_chunk_")
+            if (sendEmail) add("Email_chunk_")
+        }
+
+        val batch = db.batch()
+        for (prefix in prefixes) {
+            val metaKey = when (prefix) {
+                "app_chunk_" -> "latestAppChunkId"
+                "push_chunk_" -> "latestPushChunkId"
+                else -> "latestEmailChunkId"
+            }
+            var cid = notifMeta[metaKey]?.toString()?.takeIf { it.isNotBlank() } ?: "${prefix}0"
+            val chunkDoc = runCatching { db.collection("notification_chunks").document(cid).get().await() }.getOrNull()
+            val existingItems = ((chunkDoc?.data?.get("items") as? Map<*, *>)
+                ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
+                ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
+
+            if (existingItems.size >= chunkLimit) {
+                val nextIdx = (Regex("(\\d+)$").find(cid)?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
+                cid = "$prefix$nextIdx"
+                existingItems.clear()
+            }
+
+            val nextItems = linkedMapOf<String, Any?>()
+            nextItems[id] = serialized
+            nextItems.putAll(existingItems)
+
+            batch.set(
+                db.collection("notification_chunks").document(cid),
+                mapOf(
+                    "items" to nextItems,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            notifMeta[metaKey] = cid
+            notifMeta["latestChunkId"] = cid
+        }
+
+        notifMeta["updatedAt"] = ChunkCodec.getNowUtcIso()
+        batch.set(
+            versionsRef,
+            mapOf(
+                "notifications" to notifMeta,
+                "lastGlobalUpdate" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+        batch.commit().await()
+        finalNotif
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun deleteNotificationFromChunks(id: String) = withContext(Dispatchers.IO) {
+        val versionsRef = db.collection("chunk_meta").document("versions")
+        val versionsSnap = runCatching { versionsRef.get().await() }.getOrNull()
+        val notifMeta = ((versionsSnap?.data?.get("notifications") as? Map<*, *>)
+            ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
+            ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
+
+        val prefixes = listOf("app_chunk_", "push_chunk_", "Email_chunk_", "notification_chunk_")
+        val batch = db.batch()
+        var foundAny = false
+
+        for (prefix in prefixes) {
+            val metaKey = when (prefix) {
+                "app_chunk_" -> "latestAppChunkId"
+                "push_chunk_" -> "latestPushChunkId"
+                "Email_chunk_" -> "latestEmailChunkId"
+                else -> "latestChunkId"
+            }
+            val latestId = notifMeta[metaKey]?.toString()?.takeIf { it.isNotBlank() } ?: "${prefix}0"
+            val latestIdx = Regex("(\\d+)$").find(latestId)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            for (i in latestIdx downTo 0) {
+                val cid = "$prefix$i"
+                val docSnap = runCatching { db.collection("notification_chunks").document(cid).get().await() }.getOrNull()
+                if (docSnap != null && docSnap.exists()) {
+                    val items = ((docSnap.data?.get("items") as? Map<*, *>)
+                        ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
+                        ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
+                    if (items.containsKey(id)) {
+                        items.remove(id)
+                        batch.set(
+                            db.collection("notification_chunks").document(cid),
+                            mapOf(
+                                "items" to items,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        foundAny = true
+                        break
+                    }
+                }
+            }
+        }
+
+        if (foundAny) {
+            notifMeta["updatedAt"] = ChunkCodec.getNowUtcIso()
+            batch.set(
+                versionsRef,
+                mapOf(
+                    "notifications" to notifMeta,
+                    "lastGlobalUpdate" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            batch.commit().await()
+        } else {
+            runCatching { db.collection("notifications").document(id).delete().await() }
+        }
     }
 
     suspend fun fetchNotificationTemplates(

@@ -75,6 +75,9 @@ import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.ui.components.ExpiryDateSettingField
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingIconButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
@@ -102,7 +105,23 @@ fun OrdersScreen(
     onDeclineOrder: (OrderRecord) -> Unit,
     onEditOrder: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String) -> Unit,
     onDeleteOrder: (OrderRecord) -> Unit,
-    onClearReviewOrder: () -> Unit = {}
+    onClearReviewOrder: () -> Unit = {},
+    onApproveOrderRich: (OrderRecord, String?, String?, (Boolean) -> Unit) -> Unit = { o, p, e, cb ->
+        onApproveOrder(o, p, e)
+        cb(true)
+    },
+    onDeclineOrderRich: (OrderRecord, (Boolean) -> Unit) -> Unit = { o, cb ->
+        onDeclineOrder(o)
+        cb(true)
+    },
+    onEditOrderRich: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String, (Boolean) -> Unit) -> Unit = { o, a, t, sb, at, l4, pd, m, s, cb ->
+        onEditOrder(o, a, t, sb, at, l4, pd, m, s)
+        cb(true)
+    },
+    onDeleteOrderRich: (OrderRecord, (Boolean) -> Unit) -> Unit = { o, cb ->
+        onDeleteOrder(o)
+        cb(true)
+    }
 ) {
     val context = LocalContext.current
     var statusFilter by remember { mutableStateOf("pending") }
@@ -278,11 +297,18 @@ fun OrdersScreen(
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val isOrderBusy = order.id in state.processingOrderIds
                                     StatusBadge(text = order.status.uppercase(), color = statusColor(order.status))
-                                    IconButton(onClick = { editingOrder = order }, modifier = Modifier.size(30.dp)) {
+                                    IconButton(onClick = { editingOrder = order }, enabled = !isOrderBusy, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "Edit Order", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
                                     }
-                                    IconButton(onClick = { deletingOrder = order }, modifier = Modifier.size(30.dp)) {
+                                    LoadingIconButton(
+                                        onClick = { deletingOrder = order },
+                                        isLoading = isOrderBusy,
+                                        spinnerSize = 14.dp,
+                                        spinnerColor = MovizColors.Red,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete Order", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -373,12 +399,15 @@ fun OrdersScreen(
                             }
 
                             if (order.status == "pending") {
+                                val isOrderBusy = order.id in state.processingOrderIds
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Button(
+                                    LoadingButton(
                                         onClick = { approvingOrder = order },
+                                        isLoading = isOrderBusy,
+                                        loadingText = "Working...",
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = MovizColors.Emerald,
                                             contentColor = Color(0xFF022C22)
@@ -389,8 +418,10 @@ fun OrdersScreen(
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Text(" Approve", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
-                                    OutlinedButton(
-                                        onClick = { onDeclineOrder(order) },
+                                    LoadingOutlinedButton(
+                                        onClick = { onDeclineOrderRich(order) {} },
+                                        isLoading = isOrderBusy,
+                                        loadingText = "Declining...",
                                         border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f)),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f)
@@ -399,7 +430,7 @@ fun OrdersScreen(
                                         Text(" Decline", color = MovizColors.Red, fontSize = 12.sp)
                                     }
                                 }
-                        }
+                            }
                     }
                 }
             }
@@ -642,25 +673,31 @@ fun OrdersScreen(
                     // Modal Footer Actions
                     HorizontalDivider(color = MovizColors.Border)
                     if (target.status == "pending") {
+                        val isTargetBusy = target.id in state.processingOrderIds
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
+                            LoadingOutlinedButton(
                                 onClick = {
-                                    onDeclineOrder(target)
-                                    selectedOrder = null
+                                    onDeclineOrderRich(target) { ok ->
+                                        if (ok) selectedOrder = null
+                                    }
                                 },
+                                isLoading = isTargetBusy,
+                                loadingText = "Declining...",
                                 border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f)),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("Decline", color = MovizColors.Red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
-                            Button(
+                            LoadingButton(
                                 onClick = {
                                     approvingOrder = target
                                     selectedOrder = null
                                 },
+                                isLoading = isTargetBusy,
+                                loadingText = "Working...",
                                 colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -715,8 +752,9 @@ fun OrdersScreen(
         var expiryOverride by remember(target.id, defaultExpiryInput) {
             mutableStateOf(defaultExpiryInput)
         }
+        val isApproving = target.id in state.processingOrderIds
         SelectableAlertDialog(
-            onDismissRequest = { approvingOrder = null },
+            onDismissRequest = { if (!isApproving) approvingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Confirm Order Approval", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
@@ -749,20 +787,23 @@ fun OrdersScreen(
                 }
             },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
                         // Only pass an explicit expiryOverride when admin manually modified the date in the dialog;
                         // otherwise let AdminRepository extend directly from the freshest Firestore user expiryDate!
                         val explicitExpiryOverride = if (expiryOverride != defaultExpiryInput) {
                             ChunkCodec.normalizeExpiryForSave(expiryOverride)
                         } else null
-                        onApproveOrder(target, phoneOverride.ifBlank { null }, explicitExpiryOverride)
-                        approvingOrder = null
+                        onApproveOrderRich(target, phoneOverride.ifBlank { null }, explicitExpiryOverride) { ok ->
+                            if (ok) approvingOrder = null
+                        }
                     },
+                    isLoading = isApproving,
+                    loadingText = "Approving...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                 ) { Text("Approve & Activate", fontWeight = FontWeight.Bold) }
             },
-            dismissButton = { TextButton(onClick = { approvingOrder = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { approvingOrder = null }, enabled = !isApproving) { Text("Cancel") } }
         )
     }
 
@@ -775,9 +816,10 @@ fun OrdersScreen(
         var payDt by remember(target.id) { mutableStateOf(target.paymentDateTime.orEmpty()) }
         var months by remember(target.id) { mutableStateOf(target.months.toString()) }
         var st by remember(target.id) { mutableStateOf(target.status) }
+        val isEditingBusy = target.id in state.processingOrderIds
 
         SelectableAlertDialog(
-            onDismissRequest = { editingOrder = null },
+            onDismissRequest = { if (!isEditingBusy) editingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Edit Order #${target.id.takeLast(6)}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
@@ -799,9 +841,9 @@ fun OrdersScreen(
                 }
             },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
-                        onEditOrder(
+                        onEditOrderRich(
                             target,
                             amount.toDoubleOrNull() ?: target.amount,
                             trxId.ifBlank { null },
@@ -811,32 +853,39 @@ fun OrdersScreen(
                             payDt.ifBlank { null },
                             months.toIntOrNull() ?: target.months,
                             st
-                        )
-                        editingOrder = null
+                        ) { ok ->
+                            if (ok) editingOrder = null
+                        }
                     },
+                    isLoading = isEditingBusy,
+                    loadingText = "Saving...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                 ) { Text("Save", fontWeight = FontWeight.Bold) }
             },
-            dismissButton = { TextButton(onClick = { editingOrder = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { editingOrder = null }, enabled = !isEditingBusy) { Text("Cancel") } }
         )
     }
 
     deletingOrder?.let { target ->
+        val isDeletingBusy = target.id in state.processingOrderIds
         SelectableAlertDialog(
-            onDismissRequest = { deletingOrder = null },
+            onDismissRequest = { if (!isDeletingBusy) deletingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Order?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Remove order #${target.id.takeLast(6)} (${target.userName})?", color = MovizColors.TextSecondary) },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
-                        onDeleteOrder(target)
-                        deletingOrder = null
+                        onDeleteOrderRich(target) { ok ->
+                            if (ok) deletingOrder = null
+                        }
                     },
+                    isLoading = isDeletingBusy,
+                    loadingText = "Deleting...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { deletingOrder = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { deletingOrder = null }, enabled = !isDeletingBusy) { Text("Cancel") } }
         )
     }
 

@@ -83,6 +83,8 @@ import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -321,7 +323,11 @@ fun SyncAndSettingsScreen(
                                 fontSize = 11.sp
                             )
                         }
-                        OutlinedButton(onClick = onRegisterDeviceFcm) {
+                        LoadingOutlinedButton(
+                            onClick = onRegisterDeviceFcm,
+                            isLoading = state.isRegisteringFcm,
+                            loadingText = "Registering..."
+                        ) {
                             Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
                             Text(" Register Device", fontSize = 11.sp, color = MovizColors.Emerald)
                         }
@@ -499,7 +505,12 @@ fun SyncAndSettingsScreen(
                             SettingToggleRow("Enable New Content Emails", enableNewContentEmail) { enableNewContentEmail = it }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(value = testSmtpRecipient, onValueChange = { testSmtpRecipient = it }, label = { Text("Test Recipient Email") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedButton(onClick = { onTestSmtpEmail(testSmtpRecipient.trim()) }) {
+                                LoadingOutlinedButton(
+                                    onClick = { onTestSmtpEmail(testSmtpRecipient.trim()) },
+                                    isLoading = state.isTestingSmtp,
+                                    loadingText = "Sending...",
+                                    enabled = testSmtpRecipient.isNotBlank()
+                                ) {
                                     Text("Test SMTP", fontSize = 11.sp)
                                 }
                             }
@@ -709,10 +720,18 @@ fun SyncAndSettingsScreen(
                         SettingToggleRow("Sync All Data Collections", syncAllData) { syncAllData = it }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            OutlinedButton(onClick = { onCheckSyncStatus(selectedTargetIdx) }, enabled = !state.isRunningSync) {
+                            LoadingOutlinedButton(
+                                onClick = { onCheckSyncStatus(selectedTargetIdx) },
+                                isLoading = state.isRunningSync,
+                                loadingText = "Checking..."
+                            ) {
                                 Text("Check Status", fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { onCompareDatabases(selectedTargetIdx, onlyPublished, syncAllData) }, enabled = !state.isRunningSync) {
+                            LoadingOutlinedButton(
+                                onClick = { onCompareDatabases(selectedTargetIdx, onlyPublished, syncAllData) },
+                                isLoading = state.isRunningSync,
+                                loadingText = "Comparing..."
+                            ) {
                                 Text("Compare DBs", fontSize = 12.sp)
                             }
                         }
@@ -728,14 +747,19 @@ fun SyncAndSettingsScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            Button(
+                            LoadingButton(
                                 onClick = { onPushSync(syncMode, selectedTargetIdx, onlyPublished, syncAllData, null) },
-                                enabled = !state.isRunningSync,
+                                isLoading = state.isRunningSync,
+                                loadingText = "Syncing...",
                                 colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                             ) {
-                                Text(if (state.isRunningSync) "Syncing..." else "Push (${syncMode.uppercase()})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Push (${syncMode.uppercase()})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { onPullSync(syncMode, selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
+                            LoadingOutlinedButton(
+                                onClick = { onPullSync(syncMode, selectedTargetIdx, onlyPublished, syncAllData, null) },
+                                isLoading = state.isRunningSync,
+                                loadingText = "Syncing..."
+                            ) {
                                 Text("Pull (${syncMode.uppercase()})", fontSize = 12.sp)
                             }
                             OutlinedButton(onClick = { onPushSync("all", selectedTargetIdx, onlyPublished, syncAllData, null) }, enabled = !state.isRunningSync) {
@@ -787,15 +811,17 @@ fun SyncAndSettingsScreen(
                             if (totalSelectedIds > 0) {
                                 val specificMap = selectedDiffIds.mapValues { it.value.toList() }.filterValues { it.isNotEmpty() }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
+                                    LoadingButton(
                                         onClick = { onPushSync("specific", selectedTargetIdx, onlyPublished, syncAllData, specificMap) },
-                                        enabled = !state.isRunningSync,
+                                        isLoading = state.isRunningSync,
+                                        loadingText = "Pushing...",
                                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Push Selected ($totalSelectedIds)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                    OutlinedButton(
+                                    LoadingOutlinedButton(
                                         onClick = { onPullSync("specific", selectedTargetIdx, onlyPublished, syncAllData, specificMap) },
-                                        enabled = !state.isRunningSync,
+                                        isLoading = state.isRunningSync,
+                                        loadingText = "Pulling...",
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Pull Selected ($totalSelectedIds)", fontSize = 11.sp) }
                                 }

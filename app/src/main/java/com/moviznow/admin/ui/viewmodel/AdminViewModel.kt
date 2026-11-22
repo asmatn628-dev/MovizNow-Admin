@@ -176,12 +176,28 @@ data class AdminUiState(
     val mdriveSubEpisodesCache: Map<String, List<ExtractedLinkCandidate>> = emptyMap(),
     val mdriveLoadingUrls: Set<String> = emptySet(),
 
-    // Save / Done spinner guards to prevent duplicate clicks
+    // Save / Done / Action spinner guards to prevent duplicate clicks
     val isSavingSettings: Boolean = false,
     val isSavingDomainSettings: Boolean = false,
     val isSavingBatchPrefs: Boolean = false,
     val isSavingNotifPrefs: Boolean = false,
-    val isSavingTemplate: Boolean = false
+    val isSavingTemplate: Boolean = false,
+    val isSavingContent: Boolean = false,
+    val isSendingNotification: Boolean = false,
+    val isSendingContentPush: Boolean = false,
+    val isSendingContentEmail: Boolean = false,
+    val isRunningExpiryCheck: Boolean = false,
+    val lastExpiryCheckSummary: String? = null,
+    val isSendingUserEmail: Boolean = false,
+    val isSendingUserPush: Boolean = false,
+    val isResettingPassword: Boolean = false,
+    val isDeletingUsers: Boolean = false,
+    val isCreatingUser: Boolean = false,
+    val isCheckingFcm: Boolean = false,
+    val isTestingSmtp: Boolean = false,
+    val isRegisteringFcm: Boolean = false,
+    val processingOrderIds: Set<String> = emptySet(),
+    val busyActionKeys: Set<String> = emptySet()
 ) {
     val pendingChangesCount: Int get() = pendingUserUpdates.size
     val pendingContentChangesCount: Int get() = pendingContentBundle.contentCount
@@ -1223,6 +1239,12 @@ class AdminViewModel(
         refreshUsersDelta(forceFull = false)
     }
 
+    private fun setBusyKey(key: String, busy: Boolean) {
+        _uiState.update { st ->
+            st.copy(busyActionKeys = if (busy) st.busyActionKeys + key else st.busyActionKeys - key)
+        }
+    }
+
     fun createManualUser(
         email: String,
         displayName: String,
@@ -1231,15 +1253,23 @@ class AdminViewModel(
         role: String,
         status: String,
         expiryDate: String?,
-        conshare: Boolean = false
+        conshare: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null
     ) {
+        if (_uiState.value.isCreatingUser) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingUser = true) }
             try {
                 val created = repo.createManualUser(email, displayName, phone, city, role, status, expiryDate, conshare)
-                _uiState.update { it.copy(users = listOf(created) + it.users) }
-                showToast("Created ${created.effectiveName}")
+                _uiState.update { it.copy(isCreatingUser = false, users = listOf(created) + it.users) }
+                val msg = "Created ${created.effectiveName}"
+                showToast(msg)
+                onComplete?.invoke(true, msg)
             } catch (e: Exception) {
-                showToast("Create failed: ${e.message}")
+                _uiState.update { it.copy(isCreatingUser = false) }
+                val msg = "Create failed: ${e.message}"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
             }
         }
     }
@@ -1253,17 +1283,28 @@ class AdminViewModel(
         role: String,
         status: String,
         expiryDate: String?,
-        conshare: Boolean = false
+        conshare: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null
     ) {
+        if (_uiState.value.isCreatingUser) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingUser = true) }
             try {
                 val claimed = repo.claimPendingUser(pendingUid, email, displayName, phone, city, role, status, expiryDate, conshare)
                 _uiState.update { state ->
-                    state.copy(users = state.users.map { if (it.uid == pendingUid) claimed else it })
+                    state.copy(
+                        isCreatingUser = false,
+                        users = state.users.map { if (it.uid == pendingUid) claimed else it }
+                    )
                 }
-                showToast("Claimed & activated ${claimed.effectiveName}")
+                val msg = "Claimed & activated ${claimed.effectiveName}"
+                showToast(msg)
+                onComplete?.invoke(true, msg)
             } catch (e: Exception) {
-                showToast("Claim failed: ${e.message}")
+                _uiState.update { it.copy(isCreatingUser = false) }
+                val msg = "Claim failed: ${e.message}"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
             }
         }
     }
@@ -1403,11 +1444,15 @@ class AdminViewModel(
     }
 
     fun checkFcmRegistryForUser(uid: String) {
+        if (_uiState.value.isCheckingFcm) return
         viewModelScope.launch {
-            _uiState.update { it.copy(fcmRegistryInfo = null) }
+            _uiState.update { it.copy(isCheckingFcm = true, fcmRegistryInfo = null) }
             runCatching { repo.checkFcmRegistryToken(uid) }
-                .onSuccess { info -> _uiState.update { it.copy(fcmRegistryInfo = info) } }
-                .onFailure { showToast("FCM check failed: ${it.message}") }
+                .onSuccess { info -> _uiState.update { it.copy(isCheckingFcm = false, fcmRegistryInfo = info) } }
+                .onFailure {
+                    _uiState.update { it.copy(isCheckingFcm = false) }
+                    showToast("FCM check failed: ${it.message}")
+                }
         }
     }
 
@@ -1736,7 +1781,10 @@ class AdminViewModel(
             showToast("User has no valid phone number")
             return
         }
+        val key = "contact_${user.uid}"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             _uiState.update { it.copy(isSyncingContacts = true) }
             ApiClient.fetchAllGoogleContacts(token).onSuccess { people ->
                 val matched = people.firstOrNull { ChunkCodec.isPhoneMatchInContact(user.phone, it) }
@@ -1755,6 +1803,7 @@ class AdminViewModel(
                 showToast("Contacts lookup failed: ${err.message}")
             }
             _uiState.update { it.copy(isSyncingContacts = false) }
+            setBusyKey(key, false)
         }
     }
 
@@ -1778,8 +1827,11 @@ class AdminViewModel(
             showToast("User has no phone number to whitelist")
             return
         }
+        val key = "wl_${user.uid}"
+        if (key in _uiState.value.busyActionKeys) return
         val targetState = !user.isWhitelisted
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 repo.toggleWhitelistPhone(phone, user.uid, targetState)
                 _uiState.update { state ->
@@ -1790,6 +1842,8 @@ class AdminViewModel(
                 showToast(if (targetState) "Phone whitelisted" else "Removed from whitelist")
             } catch (e: Exception) {
                 showToast("Whitelist update failed: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
             }
         }
     }
@@ -1802,7 +1856,9 @@ class AdminViewModel(
         onResult: ((Boolean, String?, String?) -> Unit)? = null
     ) {
         val adminUid = _uiState.value.currentAdmin?.uid ?: return
+        if (_uiState.value.isResettingPassword) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isResettingPassword = true) }
             ApiClient.adminResetPassword(
                 uid = user.uid,
                 adminUid = adminUid,
@@ -1814,6 +1870,7 @@ class AdminViewModel(
                 val usedTemp = json.optString("tempPassword").ifBlank { newPassword.orEmpty() }.takeIf { !clearPassword && it.isNotBlank() }
                 _uiState.update { state ->
                     state.copy(
+                        isResettingPassword = false,
                         users = state.users.map {
                             if (it.uid == user.uid) {
                                 it.copy(
@@ -1827,41 +1884,54 @@ class AdminViewModel(
                 showToast(msg)
                 onResult?.invoke(true, usedTemp, msg)
             }.onFailure { err ->
+                _uiState.update { it.copy(isResettingPassword = false) }
                 showToast("Password reset failed: ${err.message}")
                 onResult?.invoke(false, null, err.message ?: "Password reset failed")
             }
         }
     }
 
-    fun deleteUser(uid: String) = deleteUsers(listOf(uid))
+    fun deleteUser(uid: String, onComplete: ((Boolean) -> Unit)? = null) = deleteUsers(listOf(uid), onComplete)
 
-    fun deleteUsers(uids: List<String>) {
-        if (uids.isEmpty()) return
+    fun deleteUsers(uids: List<String>, onComplete: ((Boolean) -> Unit)? = null) {
+        if (uids.isEmpty() || _uiState.value.isDeletingUsers) return
         val adminUid = _uiState.value.currentAdmin?.uid ?: return
         viewModelScope.launch {
+            _uiState.update { it.copy(isDeletingUsers = true) }
             try {
                 repo.deleteUsersImmediate(uids, adminUid)
                 val set = uids.toSet()
                 _uiState.update { state ->
                     val nextPending = state.pendingUserUpdates.toMutableMap().apply { set.forEach { remove(it) } }
                     state.copy(
+                        isDeletingUsers = false,
                         users = state.users.filterNot { set.contains(it.uid) },
                         pendingUserUpdates = nextPending
                     )
                 }
                 showToast("Deleted ${uids.size} user(s)")
+                onComplete?.invoke(true)
             } catch (e: Exception) {
+                _uiState.update { it.copy(isDeletingUsers = false) }
                 showToast("Delete failed: ${e.message}")
+                onComplete?.invoke(false)
             }
         }
     }
 
-    fun notifyUserMembershipEmail(user: UserProfile) {
+    fun notifyUserMembershipEmail(
+        user: UserProfile,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
         if (user.email.isBlank() || user.email.endsWith("@moviznow.com")) {
-            showToast("No valid Gmail/email on this account")
+            val msg = "No valid Gmail/email on this account"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
             return
         }
+        if (_uiState.value.isSendingUserEmail) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSendingUserEmail = true) }
             ApiClient.sendUserStatusEmail(
                 userId = user.uid,
                 email = user.email,
@@ -1869,18 +1939,200 @@ class AdminViewModel(
                 status = user.status,
                 role = user.role,
                 expiryDate = user.expiryDate
-            ).onSuccess {
-                showToast("Status email sent to ${user.email}")
-            }.onFailure {
-                showToast("Email failed: ${it.message}")
+            ).onSuccess { json ->
+                _uiState.update { it.copy(isSendingUserEmail = false) }
+                val msg = json.optString("message").ifBlank { "Status email sent to ${user.email}" }
+                showToast(msg)
+                onComplete?.invoke(true, msg)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSendingUserEmail = false) }
+                val msg = err.message ?: "Email send failed"
+                showToast("Email failed: $msg")
+                onComplete?.invoke(false, msg)
+            }
+        }
+    }
+
+    fun sendUserMembershipUpdateAlert(
+        user: UserProfile,
+        previousExpiryDate: String? = null,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (_uiState.value.isSendingUserPush) return
+        val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Admin"
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingUserPush = true) }
+            ApiClient.notifyMembershipUpdate(
+                userId = user.uid,
+                userEmail = user.email.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com") },
+                userDisplayName = user.effectiveName,
+                newExpiryDate = user.expiryDate,
+                previousExpiryDate = previousExpiryDate,
+                role = user.role,
+                status = user.status,
+                adminName = adminName
+            ).onSuccess { json ->
+                _uiState.update { it.copy(isSendingUserPush = false) }
+                val msg = json.optString("message").ifBlank { "Membership update Push & Email sent to ${user.effectiveName}" }
+                showToast(msg)
+                onComplete?.invoke(true, msg)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSendingUserPush = false) }
+                val msg = err.message ?: "Membership update alert failed"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
+            }
+        }
+    }
+
+    fun sendDirectUserCustomEmail(
+        user: UserProfile,
+        subjectTitle: String,
+        messageBody: String,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (user.email.isBlank() || user.email.endsWith("@moviznow.com")) {
+            val msg = "No valid email address on this user account"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+        if (subjectTitle.isBlank() || messageBody.isBlank()) {
+            val msg = "Subject and message body are required"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+        if (_uiState.value.isSendingUserEmail) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingUserEmail = true) }
+            val emailSettings = _uiState.value.appSettings.emailSettings
+            ApiClient.sendMovieEmailNotification(
+                movieTitle = subjectTitle.trim(),
+                movieDescription = messageBody.trim(),
+                customMessage = messageBody.trim(),
+                contentId = null,
+                recipientEmails = listOf(user.email.trim()),
+                targetUserIds = listOf(user.uid),
+                isManual = true,
+                smtpSettings = emailSettings
+            ).onSuccess { json ->
+                _uiState.update { it.copy(isSendingUserEmail = false) }
+                val msg = json.optString("message").ifBlank { "Custom email sent to ${user.email}" }
+                showToast(msg)
+                onComplete?.invoke(true, msg)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSendingUserEmail = false) }
+                val msg = err.message ?: "Custom email failed"
+                showToast("Email failed: $msg")
+                onComplete?.invoke(false, msg)
+            }
+        }
+    }
+
+    fun sendDirectUserPush(
+        user: UserProfile,
+        title: String,
+        body: String,
+        buttonLabel: String? = null,
+        buttonUrl: String? = null,
+        alsoSendEmail: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (title.isBlank() || body.isBlank()) {
+            val msg = "Title and message are required"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+        if (_uiState.value.isSendingUserPush) return
+        val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
+        val emailSettings = _uiState.value.appSettings.emailSettings
+        val canEmail = alsoSendEmail && user.email.isNotBlank() && !user.email.endsWith("@moviznow.com")
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingUserPush = true) }
+            try {
+                val notif = AppNotification(
+                    title = title.trim(),
+                    body = body.trim(),
+                    type = "custom",
+                    targetAudience = "specific",
+                    targetUserIds = listOf(user.uid),
+                    targetUserNames = listOf(user.effectiveName),
+                    buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
+                    buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    createdBy = adminEmail
+                )
+                val saved = runCatching {
+                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = canEmail)
+                }.getOrNull()
+                if (saved != null) {
+                    _uiState.update { st ->
+                        val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
+                        LocalAdminCache.saveNotificationHistory(nextHistory)
+                        st.copy(notificationHistory = nextHistory)
+                    }
+                }
+
+                val fcmRes = ApiClient.sendNotification(
+                    title = title.trim(),
+                    body = body.trim(),
+                    targetAudience = "specific",
+                    targetUserIds = listOf(user.uid),
+                    buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
+                    buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    sendFcm = true,
+                    sendEmail = canEmail
+                )
+                val parts = mutableListOf<String>()
+                fcmRes.onSuccess { json ->
+                    val okCount = json.optInt("successCount", 1)
+                    parts.add("Push sent ($okCount)")
+                }.onFailure { err ->
+                    parts.add("Push err: ${err.message}")
+                }
+
+                if (canEmail) {
+                    ApiClient.sendMovieEmailNotification(
+                        movieTitle = title.trim(),
+                        movieDescription = body.trim(),
+                        customMessage = body.trim(),
+                        contentId = null,
+                        recipientEmails = listOf(user.email.trim()),
+                        targetUserIds = listOf(user.uid),
+                        isManual = true,
+                        smtpSettings = emailSettings
+                    ).onSuccess {
+                        parts.add("Email sent")
+                    }.onFailure { err ->
+                        parts.add("Email err: ${err.message}")
+                    }
+                }
+                val ok = fcmRes.isSuccess
+                val summary = parts.joinToString(" • ").ifBlank { "Notification sent to ${user.effectiveName}" }
+                _uiState.update { it.copy(isSendingUserPush = false) }
+                showToast(summary)
+                onComplete?.invoke(ok, summary)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSendingUserPush = false) }
+                val msg = e.message ?: "Push send failed"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
             }
         }
     }
 
     // ==================== ORDERS MANAGEMENT ====================
 
-    fun approveOrder(order: OrderRecord, phoneOverride: String? = null, expiryOverride: String? = null) {
+    fun approveOrder(
+        order: OrderRecord,
+        phoneOverride: String? = null,
+        expiryOverride: String? = null,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        if (order.id in _uiState.value.processingOrderIds) return
         viewModelScope.launch {
+            _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
                 repo.updateOrderStatusOnUser(
                     userId = order.userId,
@@ -1917,6 +2169,7 @@ class AdminViewModel(
                         }
                     }
                     state.copy(
+                        processingOrderIds = state.processingOrderIds - order.id,
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
@@ -1924,15 +2177,20 @@ class AdminViewModel(
                 }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
+                onComplete?.invoke(true)
             } catch (e: Exception) {
+                _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast(e.message ?: "Approve failed")
+                onComplete?.invoke(false)
             }
         }
     }
 
-    fun declineOrder(order: OrderRecord) {
+    fun declineOrder(order: OrderRecord, onComplete: ((Boolean) -> Unit)? = null) {
+        if (order.id in _uiState.value.processingOrderIds) return
         viewModelScope.launch {
+            _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
                 repo.updateOrderStatusOnUser(order.userId, order.id, "declined")
                 _uiState.update { state ->
@@ -1945,15 +2203,19 @@ class AdminViewModel(
                         )
                     }
                     state.copy(
+                        processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
                 }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} declined")
+                onComplete?.invoke(true)
             } catch (e: Exception) {
+                _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast(e.message ?: "Decline failed")
+                onComplete?.invoke(false)
             }
         }
     }
@@ -2067,9 +2329,12 @@ class AdminViewModel(
         accountLast4: String?,
         paymentDateTime: String?,
         months: Int,
-        status: String
+        status: String,
+        onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (order.id in _uiState.value.processingOrderIds) return
         viewModelScope.launch {
+            _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
                 repo.updateOrderEditedOnUser(
                     userId = order.userId,
@@ -2104,19 +2369,25 @@ class AdminViewModel(
                         )
                     }
                     state.copy(
+                        processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
                 }
                 showToast("Order updated")
+                onComplete?.invoke(true)
             } catch (e: Exception) {
+                _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
                 showToast("Edit failed: ${e.message}")
+                onComplete?.invoke(false)
             }
         }
     }
 
-    fun deleteOrder(order: OrderRecord) {
+    fun deleteOrder(order: OrderRecord, onComplete: ((Boolean) -> Unit)? = null) {
+        if (order.id in _uiState.value.processingOrderIds) return
         viewModelScope.launch {
+            _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
                 repo.deleteOrderOnUser(order.userId, order.id)
                 _uiState.update { state ->
@@ -2125,25 +2396,32 @@ class AdminViewModel(
                         else u.copy(orders = u.orders.filterNot { it.id == order.id })
                     }
                     state.copy(
+                        processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
                 }
                 showToast("Order deleted")
+                onComplete?.invoke(true)
             } catch (e: Exception) {
+                _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
                 showToast("Delete failed: ${e.message}")
+                onComplete?.invoke(false)
             }
         }
     }
 
     fun registerDeviceFcmToken() {
         val admin = _uiState.value.currentAdmin ?: return
+        if (_uiState.value.isRegisteringFcm) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isRegisteringFcm = true) }
             runCatching { repo.registerAdminFcmToken(admin.uid, admin.email) }
                 .onSuccess { token ->
                     autoRegisteredFcmUid = admin.uid
                     _uiState.update {
                         it.copy(
+                            isRegisteringFcm = false,
                             fcmRegistryInfo = FcmRegistryInfo(
                                 tokenFound = true,
                                 tokenPreview = "${token.take(12)}...${token.takeLast(8)}",
@@ -2154,7 +2432,10 @@ class AdminViewModel(
                     }
                     showToast("Device FCM token registered for notifications")
                 }
-                .onFailure { showToast("FCM registration failed: ${it.message}") }
+                .onFailure {
+                    _uiState.update { it.copy(isRegisteringFcm = false) }
+                    showToast("FCM registration failed: ${it.message}")
+                }
         }
     }
 
@@ -2323,47 +2604,63 @@ class AdminViewModel(
         addToNewlyAdded: Boolean = false,
         onDone: () -> Unit = {}
     ) {
-        val st = _uiState.value
-        val maxOrder = st.contentList.maxOfOrNull { it.order } ?: 0
-        val existingItem = st.contentList.find { it.id == item.id }
-        val admin = st.currentAdmin
-        val isNew = item.id.isBlank()
-        val assignedId = item.id.ifBlank {
-            "${if (item.type == "series") "ser" else "mov"}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
-        }
-        val computed = ChunkCodec.computeUnifiedSaveState(
-            item = item.copy(id = assignedId),
-            existingMaxOrder = maxOrder,
-            previousStatus = existingItem?.status
-        ).let {
-            if (it.addedBy.isNullOrBlank() && admin != null) {
-                it.copy(addedBy = admin.uid, addedByRole = admin.role, addedByName = admin.effectiveName)
-            } else it
-        }
-        _uiState.update { state ->
-            val exists = state.contentList.any { it.id == computed.id }
-            val updated = if (exists) {
-                state.contentList.map { if (it.id == computed.id) computed else it }
-            } else {
-                listOf(computed) + state.contentList
+        if (_uiState.value.isSavingContent) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingContent = true) }
+            try {
+                val st = _uiState.value
+                val maxOrder = st.contentList.maxOfOrNull { it.order } ?: 0
+                val existingItem = st.contentList.find { it.id == item.id }
+                val admin = st.currentAdmin
+                val isNew = item.id.isBlank()
+                val assignedId = item.id.ifBlank {
+                    "${if (item.type == "series") "ser" else "mov"}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+                }
+                val computed = ChunkCodec.computeUnifiedSaveState(
+                    item = item.copy(id = assignedId),
+                    existingMaxOrder = maxOrder,
+                    previousStatus = existingItem?.status
+                ).let {
+                    if (it.addedBy.isNullOrBlank() && admin != null) {
+                        it.copy(addedBy = admin.uid, addedByRole = admin.role, addedByName = admin.effectiveName)
+                    } else it
+                }
+                withContext(Dispatchers.IO) {
+                    val nextBundle = _uiState.value.pendingContentBundle.copy(
+                        contentUpdates = _uiState.value.pendingContentBundle.contentUpdates + (computed.id to computed),
+                        deletedContentIds = _uiState.value.pendingContentBundle.deletedContentIds - computed.id
+                    )
+                    LocalAdminCache.savePendingContentBundle(nextBundle)
+                }
+                _uiState.update { state ->
+                    val exists = state.contentList.any { it.id == computed.id }
+                    val updated = if (exists) {
+                        state.contentList.map { if (it.id == computed.id) computed else it }
+                    } else {
+                        listOf(computed) + state.contentList
+                    }
+                    val nextBundle = state.pendingContentBundle.copy(
+                        contentUpdates = state.pendingContentBundle.contentUpdates + (computed.id to computed),
+                        deletedContentIds = state.pendingContentBundle.deletedContentIds - computed.id
+                    )
+                    state.copy(
+                        isSavingContent = false,
+                        contentList = updated.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt }),
+                        pendingContentBundle = nextBundle
+                    )
+                }
+                if (addToTrending) addContentToCollection(assignedId, "Trending")
+                if (addToNewlyAdded) addContentToCollection(assignedId, "Newly Added")
+                if (notifyUsers && computed.status == "published") {
+                    sendContentPushAlert(computed)
+                }
+                showToast(if (isNew) "Staged '${computed.title}' (tap Sync Changes to publish)" else "Staged update for '${computed.title}'")
+                onDone()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSavingContent = false) }
+                showToast("Save failed: ${e.message}")
             }
-            val nextBundle = state.pendingContentBundle.copy(
-                contentUpdates = state.pendingContentBundle.contentUpdates + (computed.id to computed),
-                deletedContentIds = state.pendingContentBundle.deletedContentIds - computed.id
-            )
-            LocalAdminCache.savePendingContentBundle(nextBundle)
-            state.copy(
-                contentList = updated.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt }),
-                pendingContentBundle = nextBundle
-            )
         }
-        if (addToTrending) addContentToCollection(assignedId, "Trending")
-        if (addToNewlyAdded) addContentToCollection(assignedId, "Newly Added")
-        if (notifyUsers && computed.status == "published") {
-            sendContentPushAlert(computed)
-        }
-        showToast(if (isNew) "Staged '${computed.title}' (tap Sync Changes to publish)" else "Staged update for '${computed.title}'")
-        onDone()
     }
 
     fun bulkUpdateContentStatus(ids: Set<String>, newStatus: String) {
@@ -2687,7 +2984,9 @@ class AdminViewModel(
 
     fun findYoutubeTrailer(title: String, onResult: (String, String?) -> Unit) {
         if (title.isBlank()) return
+        val key = "yt_search"
         viewModelScope.launch {
+            setBusyKey(key, true)
             ApiClient.searchYoutube("$title official trailer").onSuccess { json ->
                 val url = json.optString("url")
                 val vTitle = json.optString("title").takeIf { it.isNotBlank() }
@@ -2698,6 +2997,7 @@ class AdminViewModel(
             }.onFailure { err ->
                 showToast("YouTube lookup failed: ${err.message}")
             }
+            setBusyKey(key, false)
         }
     }
 
@@ -2705,7 +3005,9 @@ class AdminViewModel(
 
     fun fetchYoutubeTitleForUrl(url: String, onResult: (String) -> Unit) {
         if (url.isBlank()) return
+        val key = "yt_title_$url"
         viewModelScope.launch {
+            setBusyKey(key, true)
             val ytTitle = ApiClient.fetchYoutubeVideoTitle(url)
             if (!ytTitle.isNullOrBlank()) {
                 onResult(ytTitle)
@@ -2713,12 +3015,15 @@ class AdminViewModel(
             } else {
                 showToast("Could not fetch YouTube video title")
             }
+            setBusyKey(key, false)
         }
     }
 
     fun fetchImdbDetails(imdbUrlOrId: String, onResult: (title: String?, overview: String?, runtime: String?, genres: List<String>) -> Unit) {
         if (imdbUrlOrId.isBlank()) return
+        val key = "imdb_fetch"
         viewModelScope.launch {
+            setBusyKey(key, true)
             ApiClient.fetchImdb(imdbUrlOrId).onSuccess { json ->
                 val name = json.optString("name").takeIf { it.isNotBlank() }
                 val summary = json.optString("summary").replace(Regex("<[^>]*>"), "").trim().takeIf { it.isNotBlank() }
@@ -2729,23 +3034,30 @@ class AdminViewModel(
                 onResult(name, summary, runtimeStr, gList)
                 showToast("IMDb metadata loaded")
             }.onFailure { err -> showToast("IMDb fetch failed: ${err.message}") }
+            setBusyKey(key, false)
         }
     }
 
     fun detectLinkMetadataOnBlur(url: String, onDetected: (LinkCheckResult) -> Unit) {
         if (url.isBlank()) return
+        val key = "detect_$url"
         viewModelScope.launch {
+            setBusyKey(key, true)
             ApiClient.checkLinkHealth(url, force = false).onSuccess { onDetected(it) }
+            setBusyKey(key, false)
         }
     }
 
     fun shortenLinkTinyUrl(url: String, onResult: (String) -> Unit) {
         if (url.isBlank()) return
+        val key = "shorten_$url"
         viewModelScope.launch {
+            setBusyKey(key, true)
             ApiClient.shortenTinyUrl(url).onSuccess { short ->
                 onResult(short)
                 showToast("Shortened with TinyURL")
             }.onFailure { err -> showToast("TinyURL failed: ${err.message}") }
+            setBusyKey(key, false)
         }
     }
 
@@ -3494,19 +3806,131 @@ class AdminViewModel(
         }
     }
 
-    fun sendContentPushAlert(content: ContentItem) {
+    fun buildContentNotificationPreview(content: ContentItem): Pair<String, String> {
+        val st = _uiState.value
+        val typeLabel = if (content.type == "series") "Series" else "Movie"
+        val langNames = content.languageIds.mapNotNull { lid -> st.languages.find { it.id == lid }?.name }
+        val languageText = if (langNames.isNotEmpty()) "${langNames.joinToString("/")} " else ""
+        val secondTitleText = content.secondTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val yearText = if (content.year > 0) " (${content.year})" else ""
+        val title = "🎬 New $languageText$typeLabel Added: ${content.title}$secondTitleText$yearText"
+
+        val genreNames = content.genreIds.mapNotNull { gid -> st.genres.find { it.id == gid }?.name }
+        val qualityName = st.qualities.find { it.id == content.qualityId }?.name ?: "HD"
+        val body = if (genreNames.isNotEmpty()) {
+            "${genreNames.joinToString(", ")} $typeLabel in $qualityName"
+        } else {
+            "Watch or download $typeLabel in $qualityName on MovizNow!"
+        }
+        return title to body
+    }
+
+    fun sendContentPushAlert(
+        content: ContentItem,
+        customTitle: String? = null,
+        customBody: String? = null,
+        targetAudience: String = "all",
+        alsoSendEmail: Boolean = false,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (_uiState.value.isSendingContentPush) return
+        val (defaultTitle, defaultBody) = buildContentNotificationPreview(content)
+        val finalTitle = customTitle?.trim()?.takeIf { it.isNotBlank() } ?: defaultTitle
+        val finalBody = customBody?.trim()?.takeIf { it.isNotBlank() } ?: defaultBody
+        val buttonUrl = "/${if (content.type == "series") "series" else "movie"}/${content.id}"
+        val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
+
         viewModelScope.launch {
-            ApiClient.sendNotification(
-                title = "New Release: ${content.title}",
-                body = "Now streaming on MovizNow (${content.year}). Tap to watch or download!",
-                targetAudience = "all",
-                targetUserIds = emptyList(),
-                posterUrl = content.posterUrl.ifBlank { null },
-                contentId = content.id,
-                contentType = content.type
-            ).onSuccess {
-                showToast("Push notification sent for ${content.title}")
-            }.onFailure { showToast("Push failed: ${it.message}") }
+            _uiState.update { it.copy(isSendingContentPush = true) }
+            try {
+                val notif = AppNotification(
+                    title = finalTitle,
+                    body = finalBody,
+                    contentId = content.id,
+                    posterUrl = content.posterUrl.ifBlank { null },
+                    type = "new_content",
+                    targetAudience = targetAudience,
+                    buttonLabel = "Watch Now",
+                    buttonUrl = buttonUrl,
+                    createdBy = adminEmail
+                )
+                val saved = runCatching {
+                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = alsoSendEmail)
+                }.getOrNull()
+                if (saved != null) {
+                    _uiState.update { st ->
+                        val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
+                        LocalAdminCache.saveNotificationHistory(nextHistory)
+                        st.copy(notificationHistory = nextHistory)
+                    }
+                }
+
+                val fcmRes = ApiClient.sendNotification(
+                    title = finalTitle,
+                    body = finalBody,
+                    targetAudience = targetAudience,
+                    targetUserIds = emptyList(),
+                    posterUrl = content.posterUrl.ifBlank { null },
+                    contentId = content.id,
+                    contentType = content.type,
+                    buttonLabel = "Watch Now",
+                    buttonUrl = buttonUrl,
+                    sendFcm = true,
+                    sendEmail = alsoSendEmail
+                )
+
+                val summaryParts = mutableListOf<String>()
+                fcmRes.onSuccess { json ->
+                    val okCount = json.optInt("successCount", 0)
+                    summaryParts.add(if (okCount > 0) "Push sent ($okCount)" else "Push broadcast sent")
+                }.onFailure { err ->
+                    summaryParts.add("Push error: ${err.message}")
+                }
+
+                if (alsoSendEmail) {
+                    val recipients = _uiState.value.users.filter {
+                        it.email.isNotBlank() &&
+                            !it.email.endsWith("@moviznow.com") &&
+                            it.emailNotificationsEnabled &&
+                            !it.emailNotificationsDisabled &&
+                            !it.isEmailUnsubscribed &&
+                            it.status != "deleted"
+                    }.sortedBy { it.lastActive ?: "" }.take(50)
+
+                    if (recipients.isNotEmpty()) {
+                        val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
+                        ApiClient.sendMovieEmailNotification(
+                            movieTitle = content.title,
+                            secondTitle = content.secondTitle,
+                            moviePoster = content.posterUrl,
+                            movieDescription = content.description.ifBlank { finalBody },
+                            contentId = content.id,
+                            contentType = content.type,
+                            year = content.year,
+                            quality = qualName,
+                            recipientEmails = recipients.map { it.email },
+                            targetUserIds = recipients.map { it.uid },
+                            isManual = true,
+                            smtpSettings = _uiState.value.appSettings.emailSettings
+                        ).onSuccess { json ->
+                            val cnt = json.optInt("count", recipients.size)
+                            summaryParts.add("Email sent to $cnt")
+                        }.onFailure { err ->
+                            summaryParts.add("Email error: ${err.message}")
+                        }
+                    }
+                }
+
+                val msg = summaryParts.joinToString(" • ").ifBlank { "Push notification sent for ${content.title}" }
+                _uiState.update { it.copy(isSendingContentPush = false) }
+                showToast(msg)
+                onComplete?.invoke(fcmRes.isSuccess, msg)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSendingContentPush = false) }
+                val msg = "Push failed: ${e.message}"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
+            }
         }
     }
 
@@ -3517,42 +3941,69 @@ class AdminViewModel(
     fun sendContentEmailAlertCustom(
         content: ContentItem,
         customDescription: String? = null,
-        allSubscribers: Boolean = false
+        allSubscribers: Boolean = false,
+        customMessage: String? = null,
+        onComplete: ((Boolean, String) -> Unit)? = null
     ) {
+        if (_uiState.value.isSendingContentEmail) return
         viewModelScope.launch {
-            var description = customDescription?.takeIf { it.isNotBlank() } ?: content.description
-            if (description.isBlank()) {
-                val match = ApiClient.searchTmdb(content.title, if (content.type == "series") "tv" else "movie")
-                    .getOrNull()?.firstOrNull()
-                if (match != null && match.overview.isNotBlank()) description = match.overview
+            _uiState.update { it.copy(isSendingContentEmail = true) }
+            try {
+                var description = customDescription?.takeIf { it.isNotBlank() } ?: content.description
+                if (description.isBlank()) {
+                    val match = ApiClient.searchTmdb(content.title, if (content.type == "series") "tv" else "movie")
+                        .getOrNull()?.firstOrNull()
+                    if (match != null && match.overview.isNotBlank()) description = match.overview
+                }
+                val eligible = _uiState.value.users.filter {
+                    it.email.isNotBlank() &&
+                        !it.email.endsWith("@moviznow.com") &&
+                        it.emailNotificationsEnabled &&
+                        !it.emailNotificationsDisabled &&
+                        !it.isEmailUnsubscribed &&
+                        it.status != "deleted"
+                }
+                val recipients = if (allSubscribers) eligible else eligible.sortedBy { it.lastActive ?: "" }.take(50)
+                if (recipients.isEmpty()) {
+                    _uiState.update { it.copy(isSendingContentEmail = false) }
+                    val msg = "No eligible email subscribers found"
+                    showToast(msg)
+                    onComplete?.invoke(false, msg)
+                    return@launch
+                }
+                val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
+                ApiClient.sendMovieEmailNotification(
+                    movieTitle = content.title,
+                    secondTitle = content.secondTitle,
+                    moviePoster = content.posterUrl,
+                    movieDescription = description,
+                    contentId = content.id,
+                    contentType = content.type,
+                    year = content.year,
+                    quality = qualName,
+                    recipientEmails = recipients.map { it.email },
+                    targetUserIds = recipients.map { it.uid },
+                    customMessage = customMessage?.trim()?.takeIf { it.isNotBlank() },
+                    isManual = true,
+                    smtpSettings = _uiState.value.appSettings.emailSettings
+                ).onSuccess { json ->
+                    _uiState.update { it.copy(isSendingContentEmail = false) }
+                    val sentCount = json.optInt("count", recipients.size)
+                    val msg = json.optString("message").ifBlank { "Email alert sent to $sentCount subscriber(s)" }
+                    showToast(msg)
+                    onComplete?.invoke(true, msg)
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isSendingContentEmail = false) }
+                    val msg = err.message ?: "Email alert failed"
+                    showToast("Email alert failed: $msg")
+                    onComplete?.invoke(false, msg)
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSendingContentEmail = false) }
+                val msg = e.message ?: "Email alert failed"
+                showToast("Email alert failed: $msg")
+                onComplete?.invoke(false, msg)
             }
-            val eligible = _uiState.value.users.filter {
-                it.email.isNotBlank() &&
-                    !it.email.endsWith("@moviznow.com") &&
-                    it.emailNotificationsEnabled &&
-                    !it.emailNotificationsDisabled &&
-                    !it.isEmailUnsubscribed &&
-                    it.status != "deleted"
-            }
-            val recipients = if (allSubscribers) eligible else eligible.sortedBy { it.lastActive ?: "" }.take(50)
-            if (recipients.isEmpty()) {
-                showToast("No eligible email subscribers found")
-                return@launch
-            }
-            val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
-            ApiClient.sendMovieEmailNotification(
-                movieTitle = content.title,
-                moviePoster = content.posterUrl,
-                movieDescription = description,
-                contentId = content.id,
-                contentType = content.type,
-                year = content.year,
-                quality = qualName,
-                recipientEmails = recipients.map { it.email },
-                targetUserIds = recipients.map { it.uid }
-            ).onSuccess {
-                showToast("Movie email dispatched to ${recipients.size} user(s)")
-            }.onFailure { showToast("Email alert failed: ${it.message}") }
         }
     }
 
@@ -4883,7 +5334,10 @@ class AdminViewModel(
     }
 
     fun resolveReportedLink(report: ReportedLinkRecord) {
+        val key = "rep_res_${report.id}"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 val db = MovizNowFirebase.db
                 val user = _uiState.value.users.find { it.uid == report.userId } ?: return@launch
@@ -4912,12 +5366,19 @@ class AdminViewModel(
                     )
                 }
                 showToast("Report marked resolved")
-            } catch (e: Exception) { showToast("Failed: ${e.message}") }
+            } catch (e: Exception) {
+                showToast("Failed: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
         }
     }
 
     fun deleteReportedLink(report: ReportedLinkRecord) {
+        val key = "rep_del_${report.id}"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 val db = MovizNowFirebase.db
                 val user = _uiState.value.users.find { it.uid == report.userId } ?: return@launch
@@ -4946,19 +5407,26 @@ class AdminViewModel(
                     )
                 }
                 showToast("Report deleted")
-            } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
+            } catch (e: Exception) {
+                showToast("Delete failed: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
         }
     }
 
     fun checkLinkHealth(url: String) {
         if (url.isBlank()) return
+        val key = "check_link_$url"
         viewModelScope.launch {
+            setBusyKey(key, true)
             _uiState.update { it.copy(linkCheckOutput = "Checking $url...") }
             ApiClient.checkLinkHealth(url, force = true).onSuccess { r ->
                 _uiState.update { it.copy(linkCheckOutput = "${r.statusLabel} • ${r.message}".trim()) }
             }.onFailure { err ->
                 _uiState.update { it.copy(linkCheckOutput = "Check failed: ${err.message}") }
             }
+            setBusyKey(key, false)
         }
     }
 
@@ -4975,47 +5443,195 @@ class AdminViewModel(
         buttonLabel: String?,
         buttonUrl: String?,
         sendFcm: Boolean,
-        sendEmail: Boolean
+        sendEmail: Boolean,
+        onComplete: ((Boolean, String) -> Unit)? = null
     ) {
         if (title.isBlank() || body.isBlank()) {
-            showToast("Title and message body are required")
+            val msg = "Title and message body are required"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
             return
         }
         if (targetAudience == "specific" && targetUserIds.isEmpty()) {
-            showToast("Select at least one target user")
+            val msg = "Select at least one target user"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
             return
         }
+        if (_uiState.value.isSendingNotification) return
+
+        val st = _uiState.value
+        val adminEmail = st.currentAdmin?.email ?: "Admin"
+        val userMap = st.users.associateBy { it.uid }
+        val targetNames = targetUserIds.mapNotNull { uid -> userMap[uid]?.effectiveName }
+
         viewModelScope.launch {
-            ApiClient.sendNotification(
-                title = title,
-                body = body,
-                targetAudience = targetAudience,
-                targetUserIds = targetUserIds,
-                posterUrl = posterUrl,
-                contentId = contentId,
-                contentType = contentType,
-                buttonLabel = buttonLabel,
-                buttonUrl = buttonUrl,
-                sendFcm = sendFcm,
-                sendEmail = sendEmail
-            ).onSuccess {
-                showToast("Notification dispatched")
-                refreshNotificationsOnly()
-            }.onFailure { err ->
-                showToast("Send failed: ${err.message}")
+            _uiState.update { it.copy(isSendingNotification = true) }
+            try {
+                val notif = AppNotification(
+                    title = title.trim(),
+                    body = body.trim(),
+                    contentId = contentId?.takeIf { it.isNotBlank() },
+                    posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+                    type = if (!contentId.isNullOrBlank()) "new_content" else "custom",
+                    targetAudience = targetAudience,
+                    targetUserIds = targetUserIds,
+                    targetUserNames = targetNames,
+                    buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
+                    buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    createdBy = adminEmail
+                )
+                val saved = runCatching {
+                    repo.saveNotificationToChunks(notif, sendFcm = sendFcm, sendEmail = sendEmail)
+                }.getOrNull()
+                if (saved != null) {
+                    _uiState.update { state ->
+                        val nextHistory = listOf(saved) + state.notificationHistory.filterNot { it.id == saved.id }
+                        LocalAdminCache.saveNotificationHistory(nextHistory)
+                        state.copy(notificationHistory = nextHistory)
+                    }
+                }
+
+                val parts = mutableListOf<String>()
+                var allOk = true
+
+                if (sendFcm) {
+                    ApiClient.sendNotification(
+                        title = title.trim(),
+                        body = body.trim(),
+                        targetAudience = targetAudience,
+                        targetUserIds = targetUserIds,
+                        posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+                        contentId = contentId?.takeIf { it.isNotBlank() },
+                        contentType = contentType?.takeIf { it.isNotBlank() },
+                        buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
+                        buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                        sendFcm = true,
+                        sendEmail = sendEmail
+                    ).onSuccess { json ->
+                        val okCount = json.optInt("successCount", 0)
+                        parts.add(if (okCount > 0) "Push sent ($okCount)" else "Push sent")
+                    }.onFailure { err ->
+                        allOk = false
+                        parts.add("Push failed: ${err.message}")
+                    }
+                } else {
+                    parts.add("Saved in-app")
+                }
+
+                if (sendEmail) {
+                    val targetUsersForEmail = if (targetAudience == "specific") {
+                        targetUserIds.mapNotNull { userMap[it] }.filter {
+                            it.email.isNotBlank() && !it.email.endsWith("@moviznow.com")
+                        }
+                    } else {
+                        st.users.filter {
+                            it.email.isNotBlank() &&
+                                !it.email.endsWith("@moviznow.com") &&
+                                it.emailNotificationsEnabled &&
+                                !it.emailNotificationsDisabled &&
+                                !it.isEmailUnsubscribed &&
+                                it.status != "deleted"
+                        }.sortedBy { it.lastActive ?: "" }.take(50)
+                    }
+
+                    if (targetUsersForEmail.isNotEmpty()) {
+                        ApiClient.sendMovieEmailNotification(
+                            movieTitle = title.trim(),
+                            moviePoster = posterUrl.orEmpty(),
+                            movieDescription = body.trim(),
+                            customMessage = body.trim(),
+                            contentId = contentId?.takeIf { it.isNotBlank() },
+                            contentType = contentType ?: "movie",
+                            recipientEmails = targetUsersForEmail.map { it.email },
+                            targetUserIds = targetUsersForEmail.map { it.uid },
+                            isManual = true,
+                            smtpSettings = st.appSettings.emailSettings
+                        ).onSuccess { json ->
+                            val cnt = json.optInt("count", targetUsersForEmail.size)
+                            parts.add("Email sent ($cnt)")
+                        }.onFailure { err ->
+                            allOk = false
+                            parts.add("Email failed: ${err.message}")
+                        }
+                    } else {
+                        parts.add("No eligible emails")
+                    }
+                }
+
+                val summary = parts.joinToString(" • ").ifBlank { "Notification dispatched" }
+                _uiState.update { it.copy(isSendingNotification = false) }
+                showToast(summary)
+                onComplete?.invoke(allOk, summary)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSendingNotification = false) }
+                val msg = "Send failed: ${e.message}"
+                showToast(msg)
+                onComplete?.invoke(false, msg)
             }
         }
     }
 
-    fun runExpiryCheck(force: Boolean = false) {
+    fun deleteNotificationHistoryItem(id: String) {
+        val key = "del_notif_$id"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
-            showToast("Running automated expiry check...")
+            setBusyKey(key, true)
+            try {
+                repo.deleteNotificationFromChunks(id)
+                _uiState.update { state ->
+                    val updated = state.notificationHistory.filterNot { it.id == id }
+                    LocalAdminCache.saveNotificationHistory(updated)
+                    state.copy(notificationHistory = updated)
+                }
+                showToast("Notification deleted")
+            } catch (e: Exception) {
+                showToast("Delete failed: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
+        }
+    }
+
+    fun clearExpiryCheckSummary() {
+        _uiState.update { it.copy(lastExpiryCheckSummary = null) }
+    }
+
+    fun runExpiryCheck(
+        force: Boolean = false,
+        targetUserId: String? = null,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (_uiState.value.isRunningExpiryCheck) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningExpiryCheck = true) }
             val adminUid = _uiState.value.currentAdmin?.uid
-            ApiClient.runExpiryCheck(adminUid = adminUid, force = force).onSuccess { json ->
-                val sent = json.optInt("sentCount", json.optInt("notified", 0))
-                showToast("Expiry check complete ($sent notified)")
+            ApiClient.runExpiryCheck(
+                adminUid = adminUid,
+                force = force,
+                targetUserId = targetUserId
+            ).onSuccess { json ->
+                val sent = json.optInt("sentCount", json.optInt("notified", json.optInt("count", 0)))
+                val checked = json.optInt("checkedCount", json.optInt("checked", 0))
+                val rawMsg = json.optString("message").takeIf { it.isNotBlank() }
+                val summary = rawMsg ?: if (checked > 0) {
+                    "Expiry check complete: $sent user(s) notified out of $checked checked"
+                } else {
+                    "Expiry check complete ($sent notified)"
+                }
+                _uiState.update {
+                    it.copy(
+                        isRunningExpiryCheck = false,
+                        lastExpiryCheckSummary = summary
+                    )
+                }
+                showToast(summary)
+                onComplete?.invoke(true, summary)
             }.onFailure { err ->
-                showToast("Expiry check failed: ${err.message}")
+                val msg = "Expiry check failed: ${err.message}"
+                _uiState.update { it.copy(isRunningExpiryCheck = false) }
+                showToast(msg)
+                onComplete?.invoke(false, msg)
             }
         }
     }
@@ -5047,7 +5663,10 @@ class AdminViewModel(
     }
 
     fun deleteTemplate(id: String) {
+        val key = "del_tpl_$id"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 repo.deleteNotificationTemplate(id)
                 _uiState.update { state ->
@@ -5056,32 +5675,50 @@ class AdminViewModel(
                     state.copy(notificationTemplates = updated)
                 }
                 showToast("Template removed")
-            } catch (e: Exception) { showToast("Delete failed: ${e.message}") }
+            } catch (e: Exception) {
+                showToast("Delete failed: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
         }
     }
 
     // ==================== INCOME ====================
 
     fun addIncomeRecord(amount: Double, description: String, userName: String, dateIso: String) {
+        val key = "add_income"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 val newRec = IncomeRecord("inc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}", null, userName.ifBlank { "Anonymous" }, amount, description, dateIso)
                 val updated = (listOf(newRec) + _uiState.value.incomeRecords).sortedByDescending { it.date }
                 repo.saveIncomeRecords(updated)
                 _uiState.update { it.copy(incomeRecords = updated) }
                 showToast("Income recorded")
-            } catch (e: Exception) { showToast("Error: ${e.message}") }
+            } catch (e: Exception) {
+                showToast("Error: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
         }
     }
 
     fun deleteIncomeRecord(id: String) {
+        val key = "del_income_$id"
+        if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
+            setBusyKey(key, true)
             try {
                 val updated = _uiState.value.incomeRecords.filterNot { it.id == id }
                 repo.saveIncomeRecords(updated)
                 _uiState.update { it.copy(incomeRecords = updated) }
                 showToast("Income entry deleted")
-            } catch (e: Exception) { showToast("Error: ${e.message}") }
+            } catch (e: Exception) {
+                showToast("Error: ${e.message}")
+            } finally {
+                setBusyKey(key, false)
+            }
         }
     }
 
@@ -5108,10 +5745,18 @@ class AdminViewModel(
             showToast("Enter a recipient email address to test")
             return
         }
+        if (_uiState.value.isTestingSmtp) return
         viewModelScope.launch {
-            ApiClient.testSmtpSettings(toEmail)
-                .onSuccess { showToast("Test email sent to $toEmail") }
-                .onFailure { showToast("SMTP test failed: ${it.message}") }
+            _uiState.update { it.copy(isTestingSmtp = true) }
+            ApiClient.testSmtpSettings(toEmail, _uiState.value.appSettings.emailSettings)
+                .onSuccess {
+                    _uiState.update { it.copy(isTestingSmtp = false) }
+                    showToast("Test email sent to $toEmail")
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isTestingSmtp = false) }
+                    showToast("SMTP test failed: ${err.message}")
+                }
         }
     }
 

@@ -191,11 +191,19 @@ fun ContentFormDialog(
 
     var showAutoFill by remember { mutableStateOf(false) }
     var autoFillRawText by remember { mutableStateOf("") }
-    var showDescCastSection by remember { mutableStateOf(description.isNotBlank() || castText.isNotBlank()) }
+    var showDescSection by remember { mutableStateOf(description.isNotBlank()) }
+    var showCastSection by remember { mutableStateOf(castText.isNotBlank()) }
+    var showCountrySection by remember { mutableStateOf(country.isNotBlank()) }
     var showMultiTrailers by remember { mutableStateOf(trailers.isNotEmpty() || trailerYoutubeTitle.isNotBlank() || trailerSeasonNumber.isNotBlank()) }
     var newExtraTrailerTitle by remember { mutableStateOf("") }
     var newExtraTrailerUrl by remember { mutableStateOf("") }
     var newExtraTrailerSeason by remember { mutableStateOf("") }
+
+    val isRestrictedManager = state.currentAdmin?.role?.lowercase() in listOf("content_manager", "manager")
+    val allowedStatuses = if (isRestrictedManager) listOf("draft") else listOf("published", "draft", "selected_content")
+    if (isRestrictedManager && status != "draft") {
+        status = "draft"
+    }
 
     var extractSourceUrl by remember { mutableStateOf("") }
     var showMasterFetchModal by remember { mutableStateOf(false) }
@@ -253,7 +261,7 @@ fun ContentFormDialog(
         )
     }
 
-    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(onDismissRequest = { if (!state.isSavingContent) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -262,27 +270,43 @@ fun ContentFormDialog(
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Sticky Header (Unified with Web ContentFormModal)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (initial.id.isBlank()) "Add Content" else "Edit ${initial.title}",
-                        color = MovizColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (initial.id.isBlank()) "Add Content" else "Edit Content",
+                            color = MovizColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!initial.addedByName.isNullOrBlank()) {
+                            Text(
+                                text = "By ${initial.addedByName}${if (initial.title.isNotBlank()) " • ${initial.title}" else ""}",
+                                color = MovizColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (initial.title.isNotBlank()) {
+                            Text(
+                                text = initial.title,
+                                color = MovizColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (title.isNotBlank()) {
                             IconButton(
                                 onClick = {
@@ -314,23 +338,25 @@ fun ContentFormDialog(
                             Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Amber)
                             Text(" Auto-Fill", fontSize = 11.sp, color = MovizColors.Amber)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Button(
-                            onClick = { showMasterFetchModal = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text(" Master Fetch", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { if (!state.isSavingContent) onDismiss() }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
                         }
-                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                     }
                 }
+                HorizontalDivider(color = MovizColors.Border)
 
-                if (showAutoFill) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Auto-Fill from Raw Description / Post Text (Movie & Multi-Season)", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                // Scrollable 12-Step Form Body (Unified with Web ContentFormModal)
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (showAutoFill) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Auto-Fill from Raw Description / Post Text (Movie & Multi-Season)", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             OutlinedTextField(
                                 value = autoFillRawText,
                                 onValueChange = { autoFillRawText = it },
@@ -378,28 +404,41 @@ fun ContentFormDialog(
                     }
                 }
 
-                // Type & Status
+                // 1. Type & Status (Web Section 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    listOf("movie", "series").forEach { t ->
-                        FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.uppercase(), fontSize = 11.sp) })
+                    listOf("movie" to "Movie", "series" to "Series").forEach { (t, lbl) ->
+                        FilterChip(selected = type == t, onClick = { type = t }, label = { Text(lbl, fontSize = 11.sp) })
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    listOf("published", "draft", "selected_content").forEach { s ->
-                        FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.replace("_", " ").uppercase(), fontSize = 11.sp) })
+                    allowedStatuses.forEach { s ->
+                        FilterChip(
+                            selected = status == s,
+                            onClick = { status = s },
+                            label = {
+                                Text(
+                                    when (s) {
+                                        "published" -> "Published"
+                                        "selected_content" -> "Selected Content"
+                                        else -> "Draft"
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                        )
                     }
                 }
+                if (isRestrictedManager) {
+                    Text(
+                        "Content managers save items as Draft for Admin review.",
+                        color = MovizColors.Amber,
+                        fontSize = 11.sp
+                    )
+                }
 
-                // Titles & Swap
+                // 2. Title + Release Year + Similar Suggestions + 2nd Title & Swap (Web Section 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title *") }, singleLine = true, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        val tmp = title
-                        title = secondTitle
-                        secondTitle = tmp
-                    }) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = "Swap Title & 2nd Title", tint = MovizColors.Emerald)
-                    }
-                    OutlinedTextField(value = secondTitle, onValueChange = { secondTitle = it }, label = { Text("2nd Title") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title *") }, singleLine = true, modifier = Modifier.weight(1.4f))
+                    OutlinedTextField(value = year, onValueChange = { year = it.filter { ch -> ch.isDigit() }.take(4) }, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.65f))
                 }
 
                 // Similar Title Suggestions (Clickable Duplicate Guard with Hide / Dismiss)
@@ -470,35 +509,218 @@ fun ContentFormDialog(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = year, onValueChange = { year = it }, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.8f))
-                    OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("Release Date") }, singleLine = true, modifier = Modifier.weight(1.2f))
-                    OutlinedTextField(value = orderText, onValueChange = { orderText = it.filter { ch -> ch.isDigit() } }, label = { Text("Order") }, placeholder = { Text("Auto") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = imdbRating, onValueChange = { imdbRating = it }, label = { Text("IMDb ★") }, singleLine = true, modifier = Modifier.weight(0.8f))
-                    OutlinedTextField(value = runtime, onValueChange = { runtime = it }, label = { Text("Runtime") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = country, onValueChange = { country = it }, label = { Text("Country") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = ottPlatform, onValueChange = { ottPlatform = it }, label = { Text("OTT") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = imdbLink, onValueChange = { imdbLink = it }, label = { Text("IMDb URL or ttID") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        onFetchImdb(imdbLink.ifBlank { title }) { fTitle, fSummary, fRuntime, fGenres ->
-                            if (title.isBlank() && !fTitle.isNullOrBlank()) title = fTitle
-                            if (!fSummary.isNullOrBlank()) description = fSummary
-                            if (!fRuntime.isNullOrBlank()) runtime = fRuntime
-                            if (fGenres.isNotEmpty()) {
-                                val matched = state.genres.filter { g -> fGenres.any { fg -> fg.equals(g.name, true) } }.map { it.id }
-                                if (matched.isNotEmpty()) selectedGenres = selectedGenres + matched
+                    OutlinedTextField(value = secondTitle, onValueChange = { secondTitle = it }, label = { Text("2nd Title / Original Name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            val tmp = title
+                            title = secondTitle
+                            secondTitle = tmp
+                        },
+                        enabled = title.isNotBlank() || secondTitle.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = "Swap Titles", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
+                        Text(" Swap", fontSize = 11.sp, color = MovizColors.Emerald)
+                    }
+                }
+
+                // 3. Order + Quick Action Bar: Add Links (LinkChecker) & Master Fetch (Web Section 3)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = orderText,
+                        onValueChange = { orderText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Order") },
+                        placeholder = { Text("Auto") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Button(
+                        onClick = { showLinkCheckerModal = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(" Add Links", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = { showMasterFetchModal = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(" Master Fetch", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // 4. Release Date, Runtime, OTT Platform (Web Section 4)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("Release Date") }, singleLine = true, modifier = Modifier.weight(1.1f))
+                    OutlinedTextField(value = runtime, onValueChange = { runtime = it }, label = { Text("Runtime") }, singleLine = true, modifier = Modifier.weight(0.9f))
+                    OutlinedTextField(value = ottPlatform, onValueChange = { ottPlatform = it }, label = { Text("OTT Platform") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+
+                // 5. Trailers (YouTube) (Web Section 5)
+                val isSearchingYt = "yt_search" in state.busyActionKeys
+                val isFetchingPrimaryYtTitle = "yt_title_$trailerUrl" in state.busyActionKeys
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = trailerUrl, onValueChange = { trailerUrl = it }, label = { Text("Primary Trailer URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    LoadingIconButton(
+                        onClick = {
+                            if (trailerUrl.isNotBlank()) {
+                                onFetchYoutubeTitle(trailerUrl) { fetchedTitle ->
+                                    trailerYoutubeTitle = fetchedTitle
+                                    if (trailerTitle.isBlank()) trailerTitle = fetchedTitle
+                                }
+                            }
+                        },
+                        isLoading = isFetchingPrimaryYtTitle,
+                        enabled = trailerUrl.isNotBlank(),
+                        spinnerColor = MovizColors.Amber
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "Fetch YT Title", tint = MovizColors.Amber)
+                    }
+                    LoadingOutlinedButton(
+                        onClick = {
+                            onSearchYoutube(title) { url, vTitle ->
+                                trailerUrl = url
+                                if (!vTitle.isNullOrBlank()) {
+                                    trailerYoutubeTitle = vTitle
+                                    if (trailerTitle.isBlank()) trailerTitle = vTitle
+                                }
+                            }
+                        },
+                        isLoading = isSearchingYt,
+                        enabled = title.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" YT", fontSize = 11.sp)
+                    }
+                    TextButton(onClick = { showMultiTrailers = !showMultiTrailers }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text("+${trailers.size}", fontSize = 11.sp, color = MovizColors.Sky)
+                    }
+                }
+
+                if (showMultiTrailers) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Trailer Details & Extra Trailers (${trailers.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = trailerTitle, onValueChange = { trailerTitle = it }, label = { Text("Primary Label") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = trailerSeasonNumber, onValueChange = { trailerSeasonNumber = it.filter { ch -> ch.isDigit() } }, label = { Text("Season #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(88.dp))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = trailerYoutubeTitle, onValueChange = { trailerYoutubeTitle = it }, label = { Text("YouTube Video Title") }, singleLine = true, modifier = Modifier.weight(1f))
+                                LoadingOutlinedButton(
+                                    onClick = {
+                                        if (trailerUrl.isNotBlank()) {
+                                            onFetchYoutubeTitle(trailerUrl) { yt ->
+                                                trailerYoutubeTitle = yt
+                                                if (trailerTitle.isBlank()) trailerTitle = yt
+                                            }
+                                        }
+                                    },
+                                    isLoading = isFetchingPrimaryYtTitle,
+                                    enabled = trailerUrl.isNotBlank(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Fetch", fontSize = 10.sp) }
+                            }
+
+                            trailers.forEachIndexed { idx, tr ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${tr.title.ifBlank { "Trailer ${idx + 1}" }}${tr.seasonNumber?.let { " [S$it]" }.orEmpty()}", color = MovizColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${tr.youtubeTitle?.let { "$it • " } ?: ""}${tr.url}", color = MovizColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row {
+                                        LoadingIconButton(
+                                            onClick = {
+                                                onFetchYoutubeTitle(tr.url) { yt ->
+                                                    trailers = trailers.mapIndexed { i, x ->
+                                                        if (i == idx) x.copy(youtubeTitle = yt, title = x.title.ifBlank { yt }) else x
+                                                    }
+                                                }
+                                            },
+                                            isLoading = "yt_title_${tr.url}" in state.busyActionKeys,
+                                            modifier = Modifier.size(26.dp),
+                                            spinnerSize = 13.dp,
+                                            spinnerColor = MovizColors.Amber
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = "Fetch YT Title", tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
+                                        }
+                                        IconButton(onClick = { trailers = trailers.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(26.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = newExtraTrailerTitle, onValueChange = { newExtraTrailerTitle = it }, label = { Text("Label") }, singleLine = true, modifier = Modifier.weight(0.9f))
+                                OutlinedTextField(value = newExtraTrailerSeason, onValueChange = { newExtraTrailerSeason = it.filter { ch -> ch.isDigit() } }, label = { Text("S#") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(56.dp))
+                                OutlinedTextField(value = newExtraTrailerUrl, onValueChange = { newExtraTrailerUrl = it }, label = { Text("YouTube URL") }, singleLine = true, modifier = Modifier.weight(1.2f))
+                                LoadingIconButton(
+                                    onClick = {
+                                        if (newExtraTrailerUrl.isNotBlank()) {
+                                            onFetchYoutubeTitle(newExtraTrailerUrl.trim()) { yt ->
+                                                newExtraTrailerTitle = yt
+                                            }
+                                        }
+                                    },
+                                    isLoading = "yt_title_${newExtraTrailerUrl.trim()}" in state.busyActionKeys,
+                                    enabled = newExtraTrailerUrl.isNotBlank(),
+                                    modifier = Modifier.size(28.dp),
+                                    spinnerSize = 13.dp,
+                                    spinnerColor = MovizColors.Amber
+                                ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Auto-title", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
+                                Button(onClick = {
+                                    if (newExtraTrailerUrl.isNotBlank()) {
+                                        trailers = trailers + TrailerItem(
+                                            id = "tr_${System.currentTimeMillis()}",
+                                            title = newExtraTrailerTitle.ifBlank { "Trailer ${trailers.size + 1}" },
+                                            url = newExtraTrailerUrl.trim(),
+                                            youtubeTitle = newExtraTrailerTitle.trim().ifBlank { null },
+                                            seasonNumber = newExtraTrailerSeason.toIntOrNull()
+                                        )
+                                        newExtraTrailerTitle = ""
+                                        newExtraTrailerUrl = ""
+                                        newExtraTrailerSeason = ""
+                                    }
+                                }) { Text("Add", fontSize = 11.sp) }
                             }
                         }
-                    }) { Text("IMDb Fetch", fontSize = 11.sp) }
+                    }
                 }
 
-                // Poster & Backdrop with previews
+                // 6. IMDb Link & Rating (Web Section 6)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = imdbLink, onValueChange = { imdbLink = it }, label = { Text("IMDb URL or ttID") }, singleLine = true, modifier = Modifier.weight(1.3f))
+                    OutlinedTextField(value = imdbRating, onValueChange = { imdbRating = it }, label = { Text("IMDb ★") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                    LoadingOutlinedButton(
+                        onClick = {
+                            onFetchImdb(imdbLink.ifBlank { title }) { fTitle, fSummary, fRuntime, fGenres ->
+                                if (title.isBlank() && !fTitle.isNullOrBlank()) title = fTitle
+                                if (!fSummary.isNullOrBlank()) {
+                                    description = fSummary
+                                    showDescSection = true
+                                }
+                                if (!fRuntime.isNullOrBlank()) runtime = fRuntime
+                                if (fGenres.isNotEmpty()) {
+                                    val matched = state.genres.filter { g -> fGenres.any { fg -> fg.equals(g.name, true) } }.map { it.id }
+                                    if (matched.isNotEmpty()) selectedGenres = selectedGenres + matched
+                                }
+                            }
+                        },
+                        isLoading = "imdb_fetch" in state.busyActionKeys,
+                        enabled = imdbLink.isNotBlank() || title.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Fetch", fontSize = 11.sp) }
+                }
+
+                // 7. Poster & Backdrop with previews (Web Section 7)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (posterUrl.isNotBlank()) {
                         AsyncImage(
@@ -522,137 +744,37 @@ fun ContentFormDialog(
                     OutlinedTextField(value = backdropUrl, onValueChange = { backdropUrl = it }, label = { Text("Backdrop URL") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
 
-                // Trailers
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = trailerUrl, onValueChange = { trailerUrl = it }, label = { Text("Primary Trailer URL") }, singleLine = true, modifier = Modifier.weight(1f))
-                    IconButton(
-                        onClick = {
-                            if (trailerUrl.isNotBlank()) {
-                                onFetchYoutubeTitle(trailerUrl) { fetchedTitle ->
-                                    trailerYoutubeTitle = fetchedTitle
-                                    if (trailerTitle.isBlank()) trailerTitle = fetchedTitle
-                                }
-                            }
-                        },
-                        enabled = trailerUrl.isNotBlank()
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "Fetch YT Title", tint = MovizColors.Amber)
-                    }
-                    OutlinedButton(onClick = {
-                        onSearchYoutube(title) { url, vTitle ->
-                            trailerUrl = url
-                            if (!vTitle.isNullOrBlank()) {
-                                trailerYoutubeTitle = vTitle
-                                if (trailerTitle.isBlank()) trailerTitle = vTitle
-                            }
-                        }
-                    }) {
-                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" YT", fontSize = 11.sp)
-                    }
-                    TextButton(onClick = { showMultiTrailers = !showMultiTrailers }) {
-                        Text("+${trailers.size}", fontSize = 11.sp, color = MovizColors.Sky)
-                    }
+                // 8. Collapsible Description, Cast & Country (Web Section 8)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FilterChip(
+                        selected = showDescSection,
+                        onClick = { showDescSection = !showDescSection },
+                        label = { Text(if (description.isNotBlank()) "Description ✓" else "+ Description", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = showCastSection,
+                        onClick = { showCastSection = !showCastSection },
+                        label = { Text(if (castText.isNotBlank()) "Cast ✓" else "+ Cast", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = showCountrySection,
+                        onClick = { showCountrySection = !showCountrySection },
+                        label = { Text(if (country.isNotBlank()) "Country ✓" else "+ Country", fontSize = 11.sp) }
+                    )
                 }
-
-                if (showMultiTrailers) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Trailer Details & Extra Trailers (${trailers.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(value = trailerTitle, onValueChange = { trailerTitle = it }, label = { Text("Primary Label") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = trailerSeasonNumber, onValueChange = { trailerSeasonNumber = it.filter { ch -> ch.isDigit() } }, label = { Text("Season #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(88.dp))
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = trailerYoutubeTitle, onValueChange = { trailerYoutubeTitle = it }, label = { Text("YouTube Video Title") }, singleLine = true, modifier = Modifier.weight(1f))
-                                OutlinedButton(
-                                    onClick = {
-                                        if (trailerUrl.isNotBlank()) {
-                                            onFetchYoutubeTitle(trailerUrl) { yt ->
-                                                trailerYoutubeTitle = yt
-                                                if (trailerTitle.isBlank()) trailerTitle = yt
-                                            }
-                                        }
-                                    },
-                                    enabled = trailerUrl.isNotBlank()
-                                ) { Text("Fetch", fontSize = 10.sp) }
-                            }
-
-                            trailers.forEachIndexed { idx, tr ->
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${tr.title.ifBlank { "Trailer ${idx + 1}" }}${tr.seasonNumber?.let { " [S$it]" }.orEmpty()}", color = MovizColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${tr.youtubeTitle?.let { "$it • " } ?: ""}${tr.url}", color = MovizColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Row {
-                                        IconButton(onClick = {
-                                            onFetchYoutubeTitle(tr.url) { yt ->
-                                                trailers = trailers.mapIndexed { i, x ->
-                                                    if (i == idx) x.copy(youtubeTitle = yt, title = x.title.ifBlank { yt }) else x
-                                                }
-                                            }
-                                        }, modifier = Modifier.size(26.dp)) {
-                                            Icon(Icons.Default.AutoAwesome, contentDescription = "Fetch YT Title", tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
-                                        }
-                                        IconButton(onClick = { trailers = trailers.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(26.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
-                                        }
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = newExtraTrailerTitle, onValueChange = { newExtraTrailerTitle = it }, label = { Text("Label") }, singleLine = true, modifier = Modifier.weight(0.9f))
-                                OutlinedTextField(value = newExtraTrailerSeason, onValueChange = { newExtraTrailerSeason = it.filter { ch -> ch.isDigit() } }, label = { Text("S#") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(56.dp))
-                                OutlinedTextField(value = newExtraTrailerUrl, onValueChange = { newExtraTrailerUrl = it }, label = { Text("YouTube URL") }, singleLine = true, modifier = Modifier.weight(1.2f))
-                                IconButton(
-                                    onClick = {
-                                        if (newExtraTrailerUrl.isNotBlank()) {
-                                            onFetchYoutubeTitle(newExtraTrailerUrl.trim()) { yt ->
-                                                newExtraTrailerTitle = yt
-                                            }
-                                        }
-                                    },
-                                    enabled = newExtraTrailerUrl.isNotBlank(),
-                                    modifier = Modifier.size(28.dp)
-                                ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Auto-title", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
-                                Button(onClick = {
-                                    if (newExtraTrailerUrl.isNotBlank()) {
-                                        trailers = trailers + TrailerItem(
-                                            id = "tr_${System.currentTimeMillis()}",
-                                            title = newExtraTrailerTitle.ifBlank { "Trailer ${trailers.size + 1}" },
-                                            url = newExtraTrailerUrl.trim(),
-                                            youtubeTitle = newExtraTrailerTitle.trim().ifBlank { null },
-                                            seasonNumber = newExtraTrailerSeason.toIntOrNull()
-                                        )
-                                        newExtraTrailerTitle = ""
-                                        newExtraTrailerUrl = ""
-                                        newExtraTrailerSeason = ""
-                                    }
-                                }) { Text("Add", fontSize = 11.sp) }
-                            }
-                        }
-                    }
-                }
-
-                // Collapsible Description & Cast
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MovizColors.BgElevated,
-                    modifier = Modifier.fillMaxWidth().clickable { showDescCastSection = !showDescCastSection }
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Description & Cast", color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Icon(if (showDescCastSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                    }
-                }
-                if (showDescCastSection) {
+                if (showDescSection) {
                     OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Synopsis / Description") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                }
+                if (showCastSection) {
                     OutlinedTextField(value = castText, onValueChange = { castText = it }, label = { Text("Cast (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
+                if (showCountrySection) {
+                    OutlinedTextField(value = country, onValueChange = { country = it }, label = { Text("Country (e.g. USA, India, South Korea)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
 
-                // Taxonomy + Manage button
+                // 9-11. Genres, Languages & Print Quality + Manage Taxonomy (Web Sections 9-11)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Genres, Languages & Quality", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Genres, Languages & Print Quality", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { showTaxonomyModal = true }) {
                         Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
                         Text(" Manage Taxonomy", fontSize = 11.sp, color = MovizColors.Emerald)
@@ -693,10 +815,13 @@ fun ContentFormDialog(
                     }
                 }
 
-                // Toggles & Sample
+                // 11.5 Subtitles Yes/No Chips (Unified with Web) + Upcoming + Sample URL
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Subtitles Available", color = MovizColors.TextPrimary, fontSize = 13.sp)
-                    Switch(checked = subtitles, onCheckedChange = { subtitles = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                    Text("Subtitles Available", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = subtitles, onClick = { subtitles = true }, label = { Text("Yes", fontSize = 11.sp) })
+                        FilterChip(selected = !subtitles, onClick = { subtitles = false }, label = { Text("No", fontSize = 11.sp) })
+                    }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Mark as Upcoming", color = MovizColors.TextPrimary, fontSize = 13.sp)
@@ -746,18 +871,6 @@ fun ContentFormDialog(
                 }
 
                 HorizontalDivider(color = MovizColors.Border)
-
-                // Link Checker Modal & MDrive/HubCloud Extractor
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = { showLinkCheckerModal = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Open LinkCheckerModal", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
 
                 Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -816,6 +929,7 @@ fun ContentFormDialog(
                     EditableLinkListSection(
                         links = movieLinks,
                         hubcloudDomain = state.domainSettings.hubcloud,
+                        busyActionKeys = state.busyActionKeys,
                         onLinksChange = { movieLinks = it },
                         onDetectLinkMeta = onDetectLinkMeta,
                         onShortenUrl = onShortenUrl
@@ -853,19 +967,29 @@ fun ContentFormDialog(
                                 }
                             }
                         )
-                        IconButton(onClick = {
-                            if (newLinkUrl.isNotBlank()) {
-                                onDetectLinkMeta(newLinkUrl) { res ->
-                                    if (newLinkName.isBlank()) newLinkName = ChunkCodec.getItemQualityCategory(res)
-                                    if (!res.fileSizeText.isNullOrBlank()) {
-                                        val sz = res.fileSizeText
-                                        newLinkSize = sz.replace(Regex("[^0-9.]"), "")
-                                        newLinkUnit = if (sz.contains("GB", true)) "GB" else "MB"
+                        LoadingIconButton(
+                            onClick = {
+                                if (newLinkUrl.isNotBlank()) {
+                                    onDetectLinkMeta(newLinkUrl) { res ->
+                                        if (newLinkName.isBlank()) newLinkName = ChunkCodec.getItemQualityCategory(res)
+                                        if (!res.fileSizeText.isNullOrBlank()) {
+                                            val sz = res.fileSizeText
+                                            newLinkSize = sz.replace(Regex("[^0-9.]"), "")
+                                            newLinkUnit = if (sz.contains("GB", true)) "GB" else "MB"
+                                        }
                                     }
                                 }
-                            }
-                        }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect", tint = MovizColors.Amber) }
-                        IconButton(onClick = { if (newLinkUrl.isNotBlank()) onShortenUrl(newLinkUrl) { newLinkUrl = it } }) {
+                            },
+                            isLoading = "detect_$newLinkUrl" in state.busyActionKeys,
+                            enabled = newLinkUrl.isNotBlank(),
+                            spinnerColor = MovizColors.Amber
+                        ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect", tint = MovizColors.Amber) }
+                        LoadingIconButton(
+                            onClick = { if (newLinkUrl.isNotBlank()) onShortenUrl(newLinkUrl) { newLinkUrl = it } },
+                            isLoading = "shorten_$newLinkUrl" in state.busyActionKeys,
+                            enabled = newLinkUrl.isNotBlank(),
+                            spinnerColor = MovizColors.Sky
+                        ) {
                             Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky)
                         }
                         OutlinedButton(onClick = {
@@ -944,13 +1068,28 @@ fun ContentFormDialog(
                         }) { Text("+ Add Season") }
                     }
                 }
+                }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
+                // Sticky Footer with Loading Spinner (Unified with Web ContentFormModal)
+                HorizontalDivider(color = MovizColors.Border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !state.isSavingContent
+                    ) { Text("Cancel", color = MovizColors.TextSecondary) }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    LoadingButton(
                         onClick = {
-                            if (title.isBlank()) return@Button
+                            if (title.isBlank()) {
+                                Toast.makeText(context, "Title is required", Toast.LENGTH_SHORT).show()
+                                return@LoadingButton
+                            }
                             val draft = buildDraftContent()
                             if (initial.id.isBlank() && onSaveWithCollections != null) {
                                 onSaveWithCollections(draft, notifyUsersOnPublish, addToTrending, addToNewlyAdded)
@@ -958,6 +1097,9 @@ fun ContentFormDialog(
                                 onSave(draft, notifyUsersOnPublish)
                             }
                         },
+                        isLoading = state.isSavingContent,
+                        enabled = title.isNotBlank(),
+                        loadingText = "Saving...",
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) { Text("Save Content", fontWeight = FontWeight.Bold) }
                 }
@@ -1156,6 +1298,7 @@ fun ContentFormDialog(
 private fun EditableLinkListSection(
     links: List<LinkDef>,
     hubcloudDomain: String,
+    busyActionKeys: Set<String> = emptySet(),
     onLinksChange: (List<LinkDef>) -> Unit,
     onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
     onShortenUrl: (String, (String) -> Unit) -> Unit
@@ -1247,26 +1390,40 @@ private fun EditableLinkListSection(
                                 cb.setPrimaryClip(ClipData.newPlainText("Link", l.url))
                                 Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
                             }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp)) }
-                            IconButton(onClick = {
-                                onDetectLinkMeta(l.url) { res ->
-                                    val q = ChunkCodec.getItemQualityCategory(res)
-                                    val sz = res.fileSizeText.orEmpty()
-                                    val num = sz.replace(Regex("[^0-9.]"), "")
-                                    val un = if (sz.contains("GB", true)) "GB" else "MB"
-                                    onLinksChange(links.mapIndexed { i, item ->
-                                        if (i == idx) item.copy(
-                                            name = item.name.ifBlank { q },
-                                            size = num.ifBlank { item.size },
-                                            unit = if (num.isNotBlank()) un else item.unit
-                                        ) else item
-                                    })
-                                }
-                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
-                            IconButton(onClick = {
-                                onShortenUrl(l.url) { shortUrl ->
-                                    onLinksChange(links.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item })
-                                }
-                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
+                            LoadingIconButton(
+                                onClick = {
+                                    onDetectLinkMeta(l.url) { res ->
+                                        val q = ChunkCodec.getItemQualityCategory(res)
+                                        val sz = res.fileSizeText.orEmpty()
+                                        val num = sz.replace(Regex("[^0-9.]"), "")
+                                        val un = if (sz.contains("GB", true)) "GB" else "MB"
+                                        onLinksChange(links.mapIndexed { i, item ->
+                                            if (i == idx) item.copy(
+                                                name = item.name.ifBlank { q },
+                                                size = num.ifBlank { item.size },
+                                                unit = if (num.isNotBlank()) un else item.unit
+                                            ) else item
+                                        })
+                                    }
+                                },
+                                isLoading = "detect_${l.url}" in busyActionKeys,
+                                enabled = l.url.isNotBlank(),
+                                modifier = Modifier.size(28.dp),
+                                spinnerSize = 13.dp,
+                                spinnerColor = MovizColors.Amber
+                            ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
+                            LoadingIconButton(
+                                onClick = {
+                                    onShortenUrl(l.url) { shortUrl ->
+                                        onLinksChange(links.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item })
+                                    }
+                                },
+                                isLoading = "shorten_${l.url}" in busyActionKeys,
+                                enabled = l.url.isNotBlank(),
+                                modifier = Modifier.size(28.dp),
+                                spinnerSize = 13.dp,
+                                spinnerColor = MovizColors.Sky
+                            ) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
                             IconButton(onClick = { onLinksChange(links.filterIndexed { i, _ -> i != idx }) }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
                             }
@@ -1371,9 +1528,10 @@ private fun MediaMasterFetchDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = secondTitleQuery, onValueChange = { secondTitleQuery = it }, label = { Text("2nd / Romanized Title (Optional)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(
+                    LoadingButton(
                         onClick = { onSearchTmdb(query, searchType, yearQuery.toIntOrNull(), secondTitleQuery.ifBlank { null }) },
-                        enabled = !state.isSearchingTmdb && (query.isNotBlank() || secondTitleQuery.isNotBlank())
+                        isLoading = state.isSearchingTmdb,
+                        enabled = query.isNotBlank() || secondTitleQuery.isNotBlank()
                     ) {
                         Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
@@ -1381,7 +1539,7 @@ private fun MediaMasterFetchDialog(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = imdbInput, onValueChange = { imdbInput = it }, label = { Text("Or Paste IMDb URL / ttID / TMDB ID") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedButton(
+                    LoadingOutlinedButton(
                         onClick = {
                             val trimmed = imdbInput.trim()
                             val numericOnly = trimmed.toIntOrNull()
@@ -1396,7 +1554,8 @@ private fun MediaMasterFetchDialog(
                                 onMasterFetchByImdb(trimmed, forcedType) { details, sea -> initializePreview(details, sea) }
                             }
                         },
-                        enabled = !state.isSearchingTmdb && imdbInput.isNotBlank()
+                        isLoading = state.isSearchingTmdb,
+                        enabled = imdbInput.isNotBlank()
                     ) { Text("Lookup", fontSize = 11.sp) }
                 }
 
@@ -1753,6 +1912,7 @@ private fun FullSeasonEditorDialog(
                 EditableLinkListSection(
                     links = zipLinks,
                     hubcloudDomain = state.domainSettings.hubcloud,
+                    busyActionKeys = state.busyActionKeys,
                     onLinksChange = { zipLinks = it },
                     onDetectLinkMeta = onDetectLinkMeta,
                     onShortenUrl = onShortenUrl
@@ -1808,6 +1968,7 @@ private fun FullSeasonEditorDialog(
                 EditableLinkListSection(
                     links = mkvLinks,
                     hubcloudDomain = state.domainSettings.hubcloud,
+                    busyActionKeys = state.busyActionKeys,
                     onLinksChange = { mkvLinks = it },
                     onDetectLinkMeta = onDetectLinkMeta,
                     onShortenUrl = onShortenUrl
@@ -1982,6 +2143,7 @@ private fun FullSeasonEditorDialog(
             EpisodeDetailDialog(
                 episode = ep,
                 hubcloudDomain = state.domainSettings.hubcloud,
+                busyActionKeys = state.busyActionKeys,
                 onShortenUrl = onShortenUrl,
                 onDetectLinkMeta = onDetectLinkMeta,
                 onDismiss = { editingEpIdx = null },
@@ -2037,6 +2199,7 @@ private fun FullSeasonEditorDialog(
 private fun EpisodeDetailDialog(
     episode: Episode,
     hubcloudDomain: String,
+    busyActionKeys: Set<String> = emptySet(),
     onShortenUrl: (String, (String) -> Unit) -> Unit,
     onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
     onDismiss: () -> Unit,
@@ -2084,6 +2247,7 @@ private fun EpisodeDetailDialog(
                 EditableLinkListSection(
                     links = links,
                     hubcloudDomain = hubcloudDomain,
+                    busyActionKeys = busyActionKeys,
                     onLinksChange = { links = it },
                     onDetectLinkMeta = onDetectLinkMeta,
                     onShortenUrl = onShortenUrl
@@ -2157,13 +2321,18 @@ private fun EpisodeDetailDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = newLUrl, onValueChange = { newLUrl = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        if (newLUrl.isNotBlank()) {
-                            onDetectLinkMeta(newLUrl) { res ->
-                                if (!res.fileSizeText.isNullOrBlank()) newLSize = res.fileSizeText
+                    LoadingIconButton(
+                        onClick = {
+                            if (newLUrl.isNotBlank()) {
+                                onDetectLinkMeta(newLUrl) { res ->
+                                    if (!res.fileSizeText.isNullOrBlank()) newLSize = res.fileSizeText
+                                }
                             }
-                        }
-                    }) { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Amber) }
+                        },
+                        isLoading = "detect_$newLUrl" in busyActionKeys,
+                        enabled = newLUrl.isNotBlank(),
+                        spinnerColor = MovizColors.Amber
+                    ) { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MovizColors.Amber) }
                     OutlinedButton(onClick = {
                         if (newLUrl.isNotBlank()) {
                             links = links + LinkDef(

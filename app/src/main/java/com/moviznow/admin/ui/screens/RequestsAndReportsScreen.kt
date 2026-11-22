@@ -75,6 +75,9 @@ import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.ui.components.LinkCheckerModalDialog
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingIconButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -466,7 +469,11 @@ fun RequestsAndReportsScreen(
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Button(onClick = { onCheckLinkHealth(testUrl) }) {
+                                LoadingButton(
+                                    onClick = { onCheckLinkHealth(testUrl) },
+                                    isLoading = "check_link_$testUrl" in state.busyActionKeys,
+                                    enabled = testUrl.isNotBlank()
+                                ) {
                                     Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -504,7 +511,13 @@ fun RequestsAndReportsScreen(
                                 ) {
                                     Text(rep.contentTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                     StatusBadge(text = rep.status.uppercase(), color = statusColor(rep.status))
-                                    IconButton(onClick = { onDeleteReport(rep) }, modifier = Modifier.size(28.dp)) {
+                                    LoadingIconButton(
+                                        onClick = { onDeleteReport(rep) },
+                                        isLoading = "rep_del_${rep.id}" in state.busyActionKeys,
+                                        spinnerSize = 14.dp,
+                                        spinnerColor = MovizColors.Red,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -521,7 +534,11 @@ fun RequestsAndReportsScreen(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    OutlinedButton(onClick = { onCheckLinkHealth(rep.linkUrl) }) {
+                                    LoadingOutlinedButton(
+                                        onClick = { onCheckLinkHealth(rep.linkUrl) },
+                                        isLoading = "check_link_${rep.linkUrl}" in state.busyActionKeys,
+                                        loadingText = "Checking..."
+                                    ) {
                                         Text("Check", fontSize = 11.sp)
                                     }
                                     OutlinedButton(onClick = { fixingReport = rep }) {
@@ -536,8 +553,10 @@ fun RequestsAndReportsScreen(
                                         Text(" Notify User", color = MovizColors.Sky, fontSize = 11.sp)
                                     }
                                     if (rep.status == "pending") {
-                                        Button(
+                                        LoadingButton(
                                             onClick = { onResolveReport(rep) },
+                                            isLoading = "rep_res_${rep.id}" in state.busyActionKeys,
+                                            loadingText = "Resolving...",
                                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                                         ) {
                                             Text("Resolve", fontWeight = FontWeight.Bold, fontSize = 11.sp)
@@ -742,7 +761,7 @@ fun RequestsAndReportsScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        LoadingOutlinedButton(
                             onClick = {
                                 if (newUrl.isNotBlank()) {
                                     onDetectLinkMeta(newUrl) { res ->
@@ -760,6 +779,8 @@ fun RequestsAndReportsScreen(
                                     }
                                 }
                             },
+                            isLoading = "detect_$newUrl" in state.busyActionKeys,
+                            loadingText = "Detecting...",
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))

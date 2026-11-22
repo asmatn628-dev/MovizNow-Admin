@@ -3,6 +3,7 @@ package com.moviznow.admin.data.remote
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.CatalogPostItem
+import com.moviznow.admin.data.model.EmailSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.LinkCheckCandidate
@@ -245,6 +246,11 @@ object ApiClient {
         sendFcm: Boolean = true,
         sendEmail: Boolean = false
     ): Result<JSONObject> {
+        val resolvedUrl = buttonUrl?.takeIf { it.isNotBlank() }
+            ?: if (!contentId.isNullOrBlank()) {
+                val pathPrefix = if (contentType.equals("series", ignoreCase = true)) "/series/" else "/movie/"
+                "$pathPrefix$contentId"
+            } else "/"
         val payload = JSONObject().apply {
             put("title", title)
             put("body", body)
@@ -260,6 +266,7 @@ object ApiClient {
             if (!contentType.isNullOrBlank()) put("contentType", contentType)
             if (!buttonLabel.isNullOrBlank()) put("buttonLabel", buttonLabel)
             if (!buttonUrl.isNullOrBlank()) put("buttonUrl", buttonUrl)
+            put("url", resolvedUrl)
             put("sendFcm", sendFcm)
             put("sendEmail", sendEmail)
         }
@@ -268,44 +275,100 @@ object ApiClient {
 
     suspend fun sendMovieEmailNotification(
         movieTitle: String,
-        moviePoster: String,
-        movieDescription: String,
-        contentId: String,
-        contentType: String,
-        year: Int?,
-        quality: String?,
-        recipientEmails: List<String>,
-        targetUserIds: List<String> = emptyList()
+        moviePoster: String = "",
+        movieDescription: String = "",
+        contentId: String? = null,
+        contentType: String = "movie",
+        year: Int? = null,
+        quality: String? = null,
+        recipientEmails: List<String> = emptyList(),
+        targetUserIds: List<String> = emptyList(),
+        secondTitle: String? = null,
+        customMessage: String? = null,
+        isManual: Boolean = true,
+        smtpSettings: EmailSettings? = null,
+        appUrl: String = "https://MovizNow.com"
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
-            put("movieTitle", movieTitle)
             put("title", movieTitle)
-            put("posterUrl", moviePoster)
-            put("moviePoster", moviePoster)
-            put("description", movieDescription)
-            put("movieDescription", movieDescription)
-            put("contentId", contentId)
+            put("movieTitle", movieTitle)
+            if (!secondTitle.isNullOrBlank()) put("secondTitle", secondTitle)
+            if (moviePoster.isNotBlank()) {
+                put("posterUrl", moviePoster)
+                put("moviePoster", moviePoster)
+            }
+            if (movieDescription.isNotBlank()) {
+                put("description", movieDescription)
+                put("movieDescription", movieDescription)
+            }
+            if (!contentId.isNullOrBlank()) put("contentId", contentId)
+            put("type", contentType)
             put("contentType", contentType)
             if (year != null && year > 0) put("year", year)
             if (!quality.isNullOrBlank()) put("quality", quality)
-            put("recipientEmails", JSONArray(recipientEmails))
+            if (!customMessage.isNullOrBlank()) put("customMessage", customMessage)
+            if (recipientEmails.isNotEmpty()) {
+                val arr = JSONArray(recipientEmails)
+                put("targetEmails", arr)
+                put("recipientEmails", arr)
+            }
             if (targetUserIds.isNotEmpty()) put("targetUserIds", JSONArray(targetUserIds))
+            put("isManual", isManual)
+            put("appUrl", appUrl)
+            if (smtpSettings != null) {
+                put(
+                    "smtpSettings",
+                    JSONObject().apply {
+                        put("resendApiKey", smtpSettings.resendApiKey)
+                        put("emailProvider", smtpSettings.emailProvider)
+                        put("smtpHost", smtpSettings.smtpHost)
+                        put("smtpPort", smtpSettings.smtpPort)
+                        put("smtpUser", smtpSettings.smtpUser)
+                        put("smtpPass", smtpSettings.smtpPass)
+                        put("smtpSecure", smtpSettings.smtpSecure)
+                        put("senderName", smtpSettings.senderName)
+                        put("senderEmail", smtpSettings.senderEmail)
+                    }
+                )
+            }
         }
         return postJson("/api/email/send-movie-notification", payload)
     }
 
-    suspend fun testSmtpSettings(toEmail: String): Result<JSONObject> {
+    suspend fun testSmtpSettings(
+        toEmail: String,
+        emailSettings: EmailSettings? = null
+    ): Result<JSONObject> {
+        val clean = toEmail.trim()
         val payload = JSONObject().apply {
-            put("to", toEmail.trim())
-            put("testEmail", toEmail.trim())
+            put("recipientEmail", clean)
+            put("to", clean)
+            put("testEmail", clean)
+            if (emailSettings != null) {
+                if (emailSettings.resendApiKey.isNotBlank()) put("resendApiKey", emailSettings.resendApiKey)
+                if (emailSettings.smtpHost.isNotBlank()) put("host", emailSettings.smtpHost)
+                if (emailSettings.smtpPort > 0) put("port", emailSettings.smtpPort)
+                put("secure", emailSettings.smtpSecure)
+                if (emailSettings.smtpUser.isNotBlank()) put("user", emailSettings.smtpUser)
+                if (emailSettings.smtpPass.isNotBlank()) put("pass", emailSettings.smtpPass)
+                if (emailSettings.senderName.isNotBlank()) put("senderName", emailSettings.senderName)
+                if (emailSettings.senderEmail.isNotBlank()) put("senderEmail", emailSettings.senderEmail)
+            }
         }
         return postJson("/api/email/test-smtp", payload)
     }
 
-    suspend fun runExpiryCheck(adminUid: String? = null, force: Boolean = false): Result<JSONObject> {
+    suspend fun runExpiryCheck(
+        adminUid: String? = null,
+        force: Boolean = false,
+        targetUserId: String? = null,
+        targetUserIds: List<String> = emptyList()
+    ): Result<JSONObject> {
         val payload = JSONObject().apply {
             if (!adminUid.isNullOrBlank()) put("adminUid", adminUid)
             put("force", force)
+            if (!targetUserId.isNullOrBlank()) put("targetUserId", targetUserId)
+            if (targetUserIds.isNotEmpty()) put("targetUserIds", JSONArray(targetUserIds))
         }
         return postJson("/api/notifications/check-expiry", payload)
     }

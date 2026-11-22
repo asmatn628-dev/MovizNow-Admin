@@ -564,12 +564,12 @@ fun MovizNowAdminRoot(
                             onQueueBulkUserUpdates = vm::queueBulkUserUpdates,
                             onSyncPending = vm::syncPendingUserChanges,
                             onToggleWhitelist = vm::toggleUserWhitelist,
-                            onDeleteUser = vm::deleteUser,
-                            onDeleteUsersBulk = vm::deleteUsers,
-                            onCreateManualUser = vm::createManualUser,
-                            onClaimPendingUser = vm::claimPendingUser,
+                            onDeleteUser = { uid -> vm.deleteUser(uid) },
+                            onDeleteUsersBulk = { uids -> vm.deleteUsers(uids) },
+                            onCreateManualUser = { e, n, p, c, r, s, ex, cs -> vm.createManualUser(e, n, p, c, r, s, ex, cs) },
+                            onClaimPendingUser = { uid, e, n, p, c, r, s, ex, cs -> vm.claimPendingUser(uid, e, n, p, c, r, s, ex, cs) },
                             onAdminResetPassword = vm::adminResetUserPassword,
-                            onSendStatusEmail = vm::notifyUserMembershipEmail,
+                            onSendStatusEmail = { u -> vm.notifyUserMembershipEmail(u) },
                             onSetManagedByFilter = vm::setManagedByFilter,
                             onClearManagedByFilter = { vm.setManagedByFilter(null) },
                             onLoadUserReviews = vm::loadReviewsForUser,
@@ -602,7 +602,21 @@ fun MovizNowAdminRoot(
                             onShowToast = vm::showToast,
                             onDiscardPending = vm::discardPendingUserChanges,
                             onOpenPendingReview = { showPendingReviewModal = true },
-                            onRefreshUsersDelta = { forceFull -> vm.refreshUsersDelta(forceFull) }
+                            onRefreshUsersDelta = { forceFull -> vm.refreshUsersDelta(forceFull) },
+                            onSendUserEmailRich = { user, cb -> vm.notifyUserMembershipEmail(user, cb) },
+                            onSendUserMembershipUpdate = { user, prevExp, cb -> vm.sendUserMembershipUpdateAlert(user, prevExp, cb) },
+                            onSendUserCustomEmail = { user, title, body, cb -> vm.sendDirectUserCustomEmail(user, title, body, cb) },
+                            onSendUserPush = { user, title, body, btnLabel, btnUrl, alsoEmail, cb ->
+                                vm.sendDirectUserPush(user, title, body, btnLabel, btnUrl, alsoEmail, cb)
+                            },
+                            onRunUserExpiryCheck = { user, cb -> vm.runExpiryCheck(force = true, targetUserId = user.uid, onComplete = cb) },
+                            onCreateManualUserRich = { e, n, p, c, r, s, ex, cs, cb ->
+                                vm.createManualUser(e, n, p, c, r, s, ex, cs, cb)
+                            },
+                            onClaimPendingUserRich = { uid, e, n, p, c, r, s, ex, cs, cb ->
+                                vm.claimPendingUser(uid, e, n, p, c, r, s, ex, cs, cb)
+                            },
+                            onDeleteUsersRich = { uids, cb -> vm.deleteUsers(uids, cb) }
                         )
                         AdminNavDestination.USER_MANAGERS -> UserManagersScreen(
                             state = state,
@@ -619,11 +633,17 @@ fun MovizNowAdminRoot(
                         )
                         AdminNavDestination.ORDERS -> OrdersScreen(
                             state = state,
-                            onApproveOrder = vm::approveOrder,
-                            onDeclineOrder = vm::declineOrder,
-                            onEditOrder = vm::editOrder,
-                            onDeleteOrder = vm::deleteOrder,
-                            onClearReviewOrder = vm::clearReviewOrderId
+                            onApproveOrder = { o, p, e -> vm.approveOrder(o, p, e) },
+                            onDeclineOrder = { o -> vm.declineOrder(o) },
+                            onEditOrder = { o, a, t, sb, at, l4, pd, m, s -> vm.editOrder(o, a, t, sb, at, l4, pd, m, s) },
+                            onDeleteOrder = { o -> vm.deleteOrder(o) },
+                            onClearReviewOrder = vm::clearReviewOrderId,
+                            onApproveOrderRich = { o, p, e, cb -> vm.approveOrder(o, p, e, cb) },
+                            onDeclineOrderRich = { o, cb -> vm.declineOrder(o, cb) },
+                            onEditOrderRich = { o, a, t, sb, at, l4, pd, m, s, cb ->
+                                vm.editOrder(o, a, t, sb, at, l4, pd, m, s, cb)
+                            },
+                            onDeleteOrderRich = { o, cb -> vm.deleteOrder(o, cb) }
                         )
                         AdminNavDestination.CONTENT -> ContentScreen(
                             state = state,
@@ -668,8 +688,14 @@ fun MovizNowAdminRoot(
                             onAddAllUpgradesAsNew = vm::addAllSelectedCandidatesAsNew,
                             onPrepareShare = vm::prepareContentShare,
                             onPrepareShareMultiSeason = vm::prepareContentShareMultiSeason,
-                            onSendContentPushAlert = vm::sendContentPushAlert,
-                            onSendContentEmailAlertCustom = vm::sendContentEmailAlertCustom,
+                            onSendContentPushAlert = { c -> vm.sendContentPushAlert(c) },
+                            onSendContentEmailAlertCustom = { c, d, a -> vm.sendContentEmailAlertCustom(c, d, a) },
+                            onSendContentPushRich = { c, title, body, audience, alsoEmail, cb ->
+                                vm.sendContentPushAlert(c, title, body, audience, alsoEmail, cb)
+                            },
+                            onSendContentEmailRich = { c, desc, allSubs, customMsg, cb ->
+                                vm.sendContentEmailAlertCustom(c, desc, allSubs, customMsg, cb)
+                            },
                             onResolveTelegramLink = vm::resolveTelegramLink,
                             onClearTelegramResult = vm::clearTelegramResult,
                             onTriggerGitHubExport = vm::triggerGitHubExport,
@@ -773,10 +799,17 @@ fun MovizNowAdminRoot(
                         )
                         AdminNavDestination.NOTIFICATIONS -> NotificationsScreen(
                             state = state,
-                            onSendNotification = vm::sendNotification,
-                            onRunExpiryCheck = vm::runExpiryCheck,
+                            onSendNotification = { t, b, a, u, p, cid, ct, bl, bu, fcm, em ->
+                                vm.sendNotification(t, b, a, u, p, cid, ct, bl, bu, fcm, em)
+                            },
+                            onRunExpiryCheck = { force -> vm.runExpiryCheck(force) },
                             onSaveTemplate = vm::saveTemplate,
-                            onDeleteTemplate = vm::deleteTemplate
+                            onDeleteTemplate = vm::deleteTemplate,
+                            onSendNotificationRich = { t, b, a, u, p, cid, ct, bl, bu, fcm, em, cb ->
+                                vm.sendNotification(t, b, a, u, p, cid, ct, bl, bu, fcm, em, cb)
+                            },
+                            onDeleteNotificationHistory = vm::deleteNotificationHistoryItem,
+                            onClearExpirySummary = vm::clearExpiryCheckSummary
                         )
                         AdminNavDestination.ANALYTICS_INCOME -> AnalyticsAndIncomeScreen(
                             state = state,

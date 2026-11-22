@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -94,12 +95,16 @@ import com.moviznow.admin.ui.components.ChunkMetaDocModal
 import com.moviznow.admin.ui.components.CreateOrEditUserModal
 import com.moviznow.admin.ui.components.GoogleContactsCompareModal
 import com.moviznow.admin.ui.components.GranularAssignContentModal
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingIconButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.MergeTwoUsersDialog
 import com.moviznow.admin.ui.components.PhoneWhitelistManagerModal
 import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.components.SendEmailConfirmModal
 import com.moviznow.admin.ui.components.UserDataFieldsViewModal
 import com.moviznow.admin.ui.components.UserEditModal
+import com.moviznow.admin.ui.components.UserPushNotificationModal
 import com.moviznow.admin.ui.components.UserViewModal
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -180,7 +185,36 @@ fun UsersScreen(
     onDiscardPending: () -> Unit = {},
     onOpenPendingReview: () -> Unit = {},
     onRefreshUsersDelta: (Boolean) -> Unit = {},
-    onSaveNotificationPreferences: (String, NotificationPreferences, () -> Unit) -> Unit = { _, _, done -> done() }
+    onSaveNotificationPreferences: (String, NotificationPreferences, () -> Unit) -> Unit = { _, _, done -> done() },
+    onSendUserEmailRich: (UserProfile, (Boolean, String) -> Unit) -> Unit = { u, cb ->
+        onSendStatusEmail(u)
+        cb(true, "Status email dispatched")
+    },
+    onSendUserMembershipUpdate: (UserProfile, String?, (Boolean, String) -> Unit) -> Unit = { _, _, cb ->
+        cb(false, "Membership update endpoint not connected")
+    },
+    onSendUserCustomEmail: (UserProfile, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, cb ->
+        cb(false, "Custom email endpoint not connected")
+    },
+    onSendUserPush: (UserProfile, String, String, String?, String?, Boolean, (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _, _, cb ->
+        cb(false, "Direct push endpoint not connected")
+    },
+    onRunUserExpiryCheck: (UserProfile, (Boolean, String) -> Unit) -> Unit = { _, cb ->
+        onRunExpiryCheck()
+        cb(true, "Expiry check triggered")
+    },
+    onCreateManualUserRich: (String, String, String?, String?, String, String, String?, Boolean, (Boolean, String) -> Unit) -> Unit = { e, n, p, c, r, s, ex, cs, cb ->
+        onCreateManualUser(e, n, p, c, r, s, ex, cs)
+        cb(true, "User created")
+    },
+    onClaimPendingUserRich: (String, String, String, String?, String?, String, String, String?, Boolean, (Boolean, String) -> Unit) -> Unit = { uid, e, n, p, c, r, s, ex, cs, cb ->
+        onClaimPendingUser(uid, e, n, p, c, r, s, ex, cs)
+        cb(true, "Pending user claimed")
+    },
+    onDeleteUsersRich: (List<String>, (Boolean) -> Unit) -> Unit = { uids, cb ->
+        onDeleteUsersBulk(uids)
+        cb(true)
+    }
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -196,6 +230,7 @@ fun UsersScreen(
     var rawFieldsUser by remember { mutableStateOf<UserProfile?>(null) }
     var passwordResetUser by remember { mutableStateOf<UserProfile?>(null) }
     var sendEmailUser by remember { mutableStateOf<UserProfile?>(null) }
+    var pushAlertUser by remember { mutableStateOf<UserProfile?>(null) }
     var assigningUser by remember { mutableStateOf<UserProfile?>(null) }
     var userToDelete by remember { mutableStateOf<UserProfile?>(null) }
 
@@ -275,11 +310,57 @@ fun UsersScreen(
     ) {
         item(key = "users_header") {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Web-Parity Admin User Tools Toolbar
+                // Web-Parity KPI Summary Strip
+                val nonDeleted = remember(state.users) { state.users.filter { it.status != "deleted" } }
+                val activeCount = remember(nonDeleted) { nonDeleted.count { it.status == "active" } }
+                val onlineCount = remember(nonDeleted) { nonDeleted.count { ChunkCodec.isUserOnline(it.lastActive) } }
+                val expiredCount = remember(nonDeleted) { nonDeleted.count { it.status == "expired" } }
+                val pendingCount = remember(nonDeleted) { nonDeleted.count { it.status == "pending" } }
+                val fcmReadyCount = remember(nonDeleted) { nonDeleted.count { it.fcmStatus == FcmStatus.ACTIVE } }
+
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple("TOTAL", nonDeleted.size, MovizColors.TextPrimary to UserFilter.ALL),
+                        Triple("ACTIVE", activeCount, MovizColors.Emerald to UserFilter.ACTIVE),
+                        Triple("ONLINE", onlineCount, MovizColors.Sky to UserFilter.ALL),
+                        Triple("EXPIRED", expiredCount, MovizColors.Red to UserFilter.EXPIRED),
+                        Triple("PENDING", pendingCount, MovizColors.Amber to UserFilter.PENDING),
+                        Triple("FCM", fcmReadyCount, MovizColors.Purple to UserFilter.FCM_ACTIVE)
+                    ).forEach { (label, count, pair) ->
+                        val (accent, targetFilter) = pair
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeFilter == targetFilter && label != "ONLINE") accent.copy(alpha = 0.5f) else MovizColors.Border
+                            ),
+                            modifier = Modifier.clickable {
+                                activeFilter = targetFilter
+                                if (label == "ONLINE") activeSort = UserSort.LAST_ACTIVE
+                            }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(label, color = MovizColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("$count", color = accent, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+
+                // Web-Parity Admin User Tools Toolbar
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
@@ -289,6 +370,15 @@ fun UsersScreen(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(" Create User", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    LoadingOutlinedButton(
+                        onClick = onRunExpiryCheck,
+                        isLoading = state.isRunningExpiryCheck,
+                        loadingText = "Checking...",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Timer, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                        Text(" Check Expiry", fontSize = 12.sp, color = MovizColors.Amber)
                     }
                     OutlinedButton(
                         onClick = {
@@ -324,17 +414,19 @@ fun UsersScreen(
                         Icon(Icons.Default.Storage, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
                         Text(" ChunkMeta", fontSize = 12.sp)
                     }
-                    OutlinedButton(
+                    LoadingOutlinedButton(
                         onClick = { onRefreshUsersDelta(false) },
-                        enabled = !state.isRefreshing,
+                        isLoading = state.isRefreshing,
+                        loadingText = "Syncing...",
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
                         Text(" Delta", fontSize = 12.sp, color = MovizColors.Emerald)
                     }
-                    OutlinedButton(
+                    LoadingOutlinedButton(
                         onClick = { onRefreshUsersDelta(true) },
-                        enabled = !state.isRefreshing,
+                        isLoading = state.isRefreshing,
+                        loadingText = "Loading...",
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Sync, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
@@ -391,15 +483,16 @@ fun UsersScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
-                                Button(
+                                LoadingButton(
                                     onClick = onSyncPending,
-                                    enabled = !state.isSyncingUsers,
+                                    isLoading = state.isSyncingUsers,
+                                    loadingText = "Syncing...",
                                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
                                     Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text(if (state.isSyncingUsers) " Syncing..." else " Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(" Sync Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -656,6 +749,8 @@ fun UsersScreen(
                         }
                     },
                     onSendEmail = { sendEmailUser = user },
+                    onSendPush = { pushAlertUser = user },
+                    isSyncingContact = "contact_${user.uid}" in state.busyActionKeys,
                     onAssignContent = { assigningUser = user },
                     onPasswordReset = { passwordResetUser = user },
                     onDataFields = { rawFieldsUser = user },
@@ -698,7 +793,12 @@ fun UsersScreen(
             onFilterByManager = onSetManagedByFilter,
             onShowToast = onShowToast,
             isSavingNotifPrefs = state.isSavingNotifPrefs,
-            onSaveNotificationPreferences = onSaveNotificationPreferences
+            onSaveNotificationPreferences = onSaveNotificationPreferences,
+            isCheckingFcm = state.isCheckingFcm,
+            isRunningExpiryCheck = state.isRunningExpiryCheck,
+            busyActionKeys = state.busyActionKeys,
+            onOpenPushModal = { pushAlertUser = it },
+            onRunUserExpiryCheck = { u -> onRunUserExpiryCheck(u) { _, _ -> } }
         )
     }
 
@@ -713,13 +813,20 @@ fun UsersScreen(
                 onQueueUserUpdate(uid, fields)
                 editingUser = null
                 if (alsoEmail) {
-                    sendEmailUser = fresh
+                    sendEmailUser = fresh.copy(
+                        displayName = (fields["displayName"] as? String) ?: fresh.displayName,
+                        email = (fields["email"] as? String) ?: fresh.email,
+                        role = (fields["role"] as? String) ?: fresh.role,
+                        status = (fields["status"] as? String) ?: fresh.status,
+                        expiryDate = (fields["expiryDate"] as? String)?.takeUnless { it == "__DELETE_FIELD__" }
+                    )
                 }
             },
             onToggleWhitelist = onToggleWhitelist,
             onOpenPasswordReset = { passwordResetUser = it },
             onOpenAssignContent = { assigningUser = it },
-            onOpenRawFields = { rawFieldsUser = it }
+            onOpenRawFields = { rawFieldsUser = it },
+            busyActionKeys = state.busyActionKeys
         )
     }
 
@@ -728,21 +835,24 @@ fun UsersScreen(
         CreateOrEditUserModal(
             initialUser = null,
             allUsers = state.users,
-            onDismiss = { showCreateUserModal = false },
+            onDismiss = { if (!state.isCreatingUser) showCreateUserModal = false },
             onCreateUser = { email, name, phone, city, role, status, expiry, conshare ->
-                onCreateManualUser(email, name, phone, city, role, status, expiry, conshare)
-                showCreateUserModal = false
+                onCreateManualUserRich(email, name, phone, city, role, status, expiry, conshare) { ok, _ ->
+                    if (ok) showCreateUserModal = false
+                }
             },
             onClaimPendingUser = { pendingUid, email, name, phone, city, role, status, expiry, conshare ->
-                onClaimPendingUser(pendingUid, email, name, phone, city, role, status, expiry, conshare)
-                showCreateUserModal = false
+                onClaimPendingUserRich(pendingUid, email, name, phone, city, role, status, expiry, conshare) { ok, _ ->
+                    if (ok) showCreateUserModal = false
+                }
             },
             onQueueUpdate = { _, _ -> },
             onToggleWhitelist = onToggleWhitelist,
             onOpenPasswordReset = { passwordResetUser = it },
             onOpenSendEmail = { sendEmailUser = it },
             onOpenAssignContent = { assigningUser = it },
-            onOpenRawFields = { rawFieldsUser = it }
+            onOpenRawFields = { rawFieldsUser = it },
+            isSubmitting = state.isCreatingUser
         )
     }
 
@@ -774,12 +884,37 @@ fun UsersScreen(
     }
 
     sendEmailUser?.let { target ->
+        val fresh = state.users.find { it.uid == target.uid } ?: target
         SendEmailConfirmModal(
-            user = target,
+            user = fresh,
             onDismiss = { sendEmailUser = null },
             onConfirmSend = {
-                onSendStatusEmail(target)
+                onSendStatusEmail(fresh)
                 sendEmailUser = null
+            },
+            isSendingEmail = state.isSendingUserEmail,
+            isSendingPush = state.isSendingUserPush,
+            onSendStatusEmailRich = { cb -> onSendUserEmailRich(fresh, cb) },
+            onSendMembershipUpdateRich = { cb -> onSendUserMembershipUpdate(fresh, null, cb) },
+            onSendCustomEmailRich = { subj, body, cb -> onSendUserCustomEmail(fresh, subj, body, cb) }
+        )
+    }
+
+    pushAlertUser?.let { target ->
+        val fresh = state.users.find { it.uid == target.uid } ?: target
+        UserPushNotificationModal(
+            user = fresh,
+            isSendingPush = state.isSendingUserPush,
+            isRunningExpiryCheck = state.isRunningExpiryCheck,
+            onDismiss = { pushAlertUser = null },
+            onSendDirectPush = { t, b, btnLbl, btnUrl, alsoEmail, cb ->
+                onSendUserPush(fresh, t, b, btnLbl, btnUrl, alsoEmail, cb)
+            },
+            onSendMembershipUpdate = { cb ->
+                onSendUserMembershipUpdate(fresh, null, cb)
+            },
+            onRunUserExpiryCheck = { cb ->
+                onRunUserExpiryCheck(fresh, cb)
             }
         )
     }
@@ -848,42 +983,53 @@ fun UsersScreen(
 
     if (showBulkDeleteConfirm) {
         SelectableAlertDialog(
-            onDismissRequest = { showBulkDeleteConfirm = false },
+            onDismissRequest = { if (!state.isDeletingUsers) showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedUids.size} Users?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("This permanently deletes the selected accounts from Firebase Auth & Firestore.", color = MovizColors.TextSecondary) },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
-                        onDeleteUsersBulk(selectedUids.toList())
-                        selectedUids = emptySet()
-                        selectionMode = false
-                        showBulkDeleteConfirm = false
+                        val targets = selectedUids.toList()
+                        onDeleteUsersRich(targets) { ok ->
+                            if (ok) {
+                                selectedUids = emptySet()
+                                selectionMode = false
+                                showBulkDeleteConfirm = false
+                            }
+                        }
                     },
+                    isLoading = state.isDeletingUsers,
+                    loadingText = "Deleting...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) { Text("Delete All") }
             },
-            dismissButton = { TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }, enabled = !state.isDeletingUsers) { Text("Cancel") }
+            }
         )
     }
 
     userToDelete?.let { target ->
         SelectableAlertDialog(
-            onDismissRequest = { userToDelete = null },
+            onDismissRequest = { if (!state.isDeletingUsers) userToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete User?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Permanently delete ${target.effectiveName} (${target.email})?", color = MovizColors.TextSecondary) },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
-                        onDeleteUser(target.uid)
-                        userToDelete = null
+                        onDeleteUsersRich(listOf(target.uid)) { ok ->
+                            if (ok) userToDelete = null
+                        }
                     },
+                    isLoading = state.isDeletingUsers,
+                    loadingText = "Deleting...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { userToDelete = null }) { Text("Cancel", color = MovizColors.TextSecondary) }
+                TextButton(onClick = { userToDelete = null }, enabled = !state.isDeletingUsers) { Text("Cancel", color = MovizColors.TextSecondary) }
             }
         )
     }
@@ -903,6 +1049,8 @@ private fun UserAdminCard(
     onSyncSingleContact: () -> Unit,
     onWhatsApp: () -> Unit,
     onSendEmail: () -> Unit,
+    onSendPush: () -> Unit,
+    isSyncingContact: Boolean = false,
     onAssignContent: () -> Unit,
     onPasswordReset: () -> Unit,
     onDataFields: () -> Unit,
@@ -1092,7 +1240,15 @@ private fun UserAdminCard(
                         Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
                     }
                     IconButton(onClick = onSendEmail, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Email, contentDescription = "Status Email", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Email, contentDescription = "Email & Alert", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onSendPush, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.NotificationsActive,
+                            contentDescription = "Send Push",
+                            tint = if (user.fcmStatus == FcmStatus.ACTIVE) MovizColors.Purple else MovizColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                     IconButton(onClick = onAssignContent, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Movie, contentDescription = "Assign Content", tint = MovizColors.Pink, modifier = Modifier.size(16.dp))
@@ -1103,7 +1259,14 @@ private fun UserAdminCard(
                     IconButton(onClick = onDataFields, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Storage, contentDescription = "Data Fields", tint = MovizColors.Purple, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onSyncSingleContact, enabled = !user.phone.isNullOrBlank(), modifier = Modifier.size(30.dp)) {
+                    LoadingIconButton(
+                        onClick = onSyncSingleContact,
+                        isLoading = isSyncingContact,
+                        enabled = !user.phone.isNullOrBlank(),
+                        spinnerSize = 14.dp,
+                        spinnerColor = MovizColors.Emerald,
+                        modifier = Modifier.size(30.dp)
+                    ) {
                         Icon(Icons.Default.Sync, contentDescription = "Sync Contact", tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
                     }
                 }

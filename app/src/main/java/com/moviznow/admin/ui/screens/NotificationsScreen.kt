@@ -60,7 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.FcmStatus
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingIconButton
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -84,7 +88,26 @@ fun NotificationsScreen(
     ) -> Unit,
     onRunExpiryCheck: (Boolean) -> Unit,
     onSaveTemplate: (String, String, String, String?, String?, () -> Unit) -> Unit,
-    onDeleteTemplate: (String) -> Unit
+    onDeleteTemplate: (String) -> Unit,
+    onSendNotificationRich: (
+        title: String,
+        body: String,
+        targetAudience: String,
+        targetUserIds: List<String>,
+        posterUrl: String?,
+        contentId: String?,
+        contentType: String?,
+        buttonLabel: String?,
+        buttonUrl: String?,
+        sendFcm: Boolean,
+        sendEmail: Boolean,
+        onComplete: (Boolean, String) -> Unit
+    ) -> Unit = { t, b, a, u, p, cid, ct, bl, bu, fcm, em, cb ->
+        onSendNotification(t, b, a, u, p, cid, ct, bl, bu, fcm, em)
+        cb(true, "Notification dispatched")
+    },
+    onDeleteNotificationHistory: (String) -> Unit = {},
+    onClearExpirySummary: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
@@ -100,6 +123,8 @@ fun NotificationsScreen(
     var sendEmail by remember { mutableStateOf(true) }
     var forceExpiryCheck by remember { mutableStateOf(false) }
     var tplName by remember { mutableStateOf("") }
+    var sendResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var viewingHistoryItem by remember { mutableStateOf<AppNotification?>(null) }
 
     var showUserPicker by remember { mutableStateOf(false) }
     var showContentPicker by remember { mutableStateOf(false) }
@@ -182,8 +207,10 @@ fun NotificationsScreen(
                                 colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Amber)
                             )
                         }
-                        Button(
+                        LoadingButton(
                             onClick = { onRunExpiryCheck(forceExpiryCheck) },
+                            isLoading = state.isRunningExpiryCheck,
+                            loadingText = "Running Expiry Check...",
                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.BgElevated, contentColor = MovizColors.Amber),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -248,7 +275,7 @@ fun NotificationsScreen(
                     }
                 }
 
-                // Quick audience selection presets
+                // Quick audience selection presets (Web-parity with Notifications.tsx)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = {
                         val leastActive = state.users
@@ -264,12 +291,33 @@ fun NotificationsScreen(
                     OutlinedButton(onClick = {
                         selectedUserIds = state.users.filter { it.status == "active" }.map { it.uid }.toSet()
                         targetType = "specific"
-                    }) { Text("Active Only", fontSize = 11.sp, color = MovizColors.Emerald) }
+                    }) { Text("Active", fontSize = 11.sp, color = MovizColors.Emerald) }
 
                     OutlinedButton(onClick = {
                         selectedUserIds = state.users.filter { it.status == "expired" }.map { it.uid }.toSet()
                         targetType = "specific"
-                    }) { Text("Expired Only", fontSize = 11.sp, color = MovizColors.Amber) }
+                    }) { Text("Expired", fontSize = 11.sp, color = MovizColors.Red) }
+
+                    OutlinedButton(onClick = {
+                        selectedUserIds = state.users.filter { it.status == "pending" }.map { it.uid }.toSet()
+                        targetType = "specific"
+                    }) { Text("Pending", fontSize = 11.sp, color = MovizColors.Amber) }
+
+                    OutlinedButton(onClick = {
+                        selectedUserIds = state.users.filter { it.role == "user" && it.status != "deleted" }.map { it.uid }.toSet()
+                        targetType = "specific"
+                    }) { Text("User Role", fontSize = 11.sp, color = MovizColors.TextSecondary) }
+
+                    OutlinedButton(onClick = {
+                        selectedUserIds = state.users.filter { it.role == "selected_content" && it.status != "deleted" }.map { it.uid }.toSet()
+                        targetType = "specific"
+                    }) { Text("Selected Content", fontSize = 11.sp, color = MovizColors.Pink) }
+
+                    if (selectedUserIds.isNotEmpty()) {
+                        TextButton(onClick = { selectedUserIds = emptySet() }) {
+                            Text("Clear", fontSize = 11.sp, color = MovizColors.TextMuted)
+                        }
+                    }
                 }
 
                 if (targetType == "specific") {
@@ -335,9 +383,36 @@ fun NotificationsScreen(
                     Switch(checked = sendEmail, onCheckedChange = { sendEmail = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
                 }
 
-                Button(
+                sendResult?.let { (ok, msg) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (ok) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.Red.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, if (ok) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Red.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { sendResult = null }, modifier = Modifier.size(22.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MovizColors.TextMuted, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+
+                LoadingButton(
                     onClick = {
-                        onSendNotification(
+                        sendResult = null
+                        onSendNotificationRich(
                             title,
                             body,
                             targetType,
@@ -349,8 +424,22 @@ fun NotificationsScreen(
                             buttonUrl.ifBlank { null },
                             sendFcm,
                             sendEmail
-                        )
+                        ) { ok, msg ->
+                            sendResult = ok to msg
+                            if (ok) {
+                                title = ""
+                                body = ""
+                                posterUrl = ""
+                                contentId = null
+                                contentType = null
+                                buttonLabel = ""
+                                buttonUrl = ""
+                            }
+                        }
                     },
+                    isLoading = state.isSendingNotification,
+                    loadingText = "Sending Notification...",
+                    enabled = title.isNotBlank() && body.isNotBlank() && (targetType != "specific" || selectedUserIds.isNotEmpty()),
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -388,19 +477,45 @@ fun NotificationsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(state.notificationHistory, key = { it.id }) { notif ->
+                    val deleting = "del_notif_${notif.id}" in state.busyActionKeys
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MovizColors.BgSurface,
                         border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewingHistoryItem = notif }
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(notif.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                StatusBadge(text = notif.targetAudience.uppercase(), color = MovizColors.Sky)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(notif.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    StatusBadge(text = notif.targetAudience.uppercase(), color = MovizColors.Sky)
+                                    LoadingIconButton(
+                                        onClick = { onDeleteNotificationHistory(notif.id) },
+                                        isLoading = deleting,
+                                        spinnerSize = 14.dp,
+                                        spinnerColor = MovizColors.Red,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
-                            Text(notif.body, color = MovizColors.TextSecondary, fontSize = 12.sp)
-                            Text(notif.createdAt.take(16).replace("T", " "), color = MovizColors.TextMuted, fontSize = 11.sp)
+                            Text(notif.body, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                buildString {
+                                    append(notif.createdAt.take(16).replace("T", " "))
+                                    if (!notif.sentBy.isNullOrBlank()) append(" • By ${notif.sentBy}")
+                                    if (notif.targetUserIds.isNotEmpty()) append(" • ${notif.targetUserIds.size} user(s)")
+                                },
+                                color = MovizColors.TextMuted,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                 }
@@ -412,6 +527,7 @@ fun NotificationsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(state.notificationTemplates, key = { it.id }) { tpl ->
+                    val deletingTpl = "del_tpl_${tpl.id}" in state.busyActionKeys
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MovizColors.BgSurface,
@@ -432,7 +548,12 @@ fun NotificationsScreen(
                                 Text(tpl.title, color = MovizColors.TextPrimary, fontSize = 13.sp)
                                 Text(tpl.body, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 2)
                             }
-                            IconButton(onClick = { onDeleteTemplate(tpl.id) }) {
+                            LoadingIconButton(
+                                onClick = { onDeleteTemplate(tpl.id) },
+                                isLoading = deletingTpl,
+                                spinnerSize = 16.dp,
+                                spinnerColor = MovizColors.Red
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red)
                             }
                         }
@@ -459,14 +580,92 @@ fun NotificationsScreen(
             state = state,
             onDismiss = { showContentPicker = false },
             onSelect = { item ->
-                title = "New Release: ${item.title}"
-                body = "${item.title} (${item.year}) is now available on ${state.appSettings.headerText}. Watch or download now!"
+                val genres = item.genreIds.mapNotNull { gid -> state.genres.find { it.id == gid }?.name }.take(3)
+                val langs = item.languageIds.mapNotNull { lid -> state.languages.find { it.id == lid }?.name }.take(3)
+                val tag = if (item.type == "series") "New Series" else "New Movie"
+                title = "$tag: ${item.title}${if (item.year > 0) " (${item.year})" else ""}"
+                body = buildString {
+                    val meta = listOfNotNull(
+                        genres.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                        langs.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                    ).joinToString(" • ")
+                    if (meta.isNotBlank()) append("$meta\n")
+                    append(
+                        item.description.takeIf { it.isNotBlank() }?.take(140)
+                            ?: "Now available on ${state.appSettings.headerText}. Watch or download now!"
+                    )
+                }
                 posterUrl = item.posterUrl
                 contentId = item.id
                 contentType = item.type
                 buttonLabel = "Watch Now"
-                buttonUrl = "/${item.type}/${item.id}"
+                buttonUrl = "/${if (item.type == "series") "series" else "movie"}/${item.id}"
                 showContentPicker = false
+            }
+        )
+    }
+
+    viewingHistoryItem?.let { item ->
+        SelectableAlertDialog(
+            onDismissRequest = { viewingHistoryItem = null },
+            containerColor = MovizColors.BgSurface,
+            title = { Text(item.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusBadge(text = item.targetAudience.uppercase(), color = MovizColors.Sky)
+                        if (item.targetUserIds.isNotEmpty()) {
+                            StatusBadge(text = "${item.targetUserIds.size} user(s)", color = MovizColors.Purple)
+                        }
+                    }
+                    Text(item.body, color = MovizColors.TextSecondary, fontSize = 13.sp)
+                    if (!item.buttonLabel.isNullOrBlank() || !item.buttonUrl.isNullOrBlank()) {
+                        Text(
+                            "Action: ${item.buttonLabel ?: "Open"} → ${item.buttonUrl ?: "/"}",
+                            color = MovizColors.Emerald,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Text(
+                        "Sent: ${item.createdAt.take(19).replace("T", " ")}${item.sentBy?.let { " by $it" } ?: ""}",
+                        color = MovizColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        title = item.title
+                        body = item.body
+                        posterUrl = item.posterUrl.orEmpty()
+                        contentId = item.contentId
+                        contentType = item.contentType
+                        buttonLabel = item.buttonLabel.orEmpty()
+                        buttonUrl = item.buttonUrl.orEmpty()
+                        viewingHistoryItem = null
+                        selectedTab = 0
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                ) { Text("Reuse in Composer", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewingHistoryItem = null }) { Text("Close") }
+            }
+        )
+    }
+
+    state.lastExpiryCheckSummary?.let { summary ->
+        SelectableAlertDialog(
+            onDismissRequest = onClearExpirySummary,
+            containerColor = MovizColors.BgSurface,
+            title = { Text("Expiry Check Result", color = MovizColors.Amber, fontWeight = FontWeight.Bold) },
+            text = { Text(summary, color = MovizColors.TextPrimary, fontSize = 13.sp) },
+            confirmButton = {
+                Button(
+                    onClick = onClearExpirySummary,
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                ) { Text("OK", fontWeight = FontWeight.Bold) }
             }
         )
     }

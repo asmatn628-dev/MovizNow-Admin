@@ -35,6 +35,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.statusColor
@@ -86,9 +88,10 @@ fun DashboardScreen(
                                 fontSize = 12.sp
                             )
                         }
-                        Button(
+                        LoadingButton(
                             onClick = onSyncUsers,
-                            enabled = !state.isSyncingUsers,
+                            isLoading = state.isSyncingUsers,
+                            loadingText = "Syncing...",
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MovizColors.Amber,
                                 contentColor = Color.Black
@@ -97,7 +100,7 @@ fun DashboardScreen(
                         ) {
                             Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
-                                text = if (state.isSyncingUsers) " Syncing..." else " Sync Now",
+                                text = " Sync Now",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
@@ -212,9 +215,11 @@ fun DashboardScreen(
                     Icon(Icons.Default.Notifications, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(16.dp))
                     Text(" Send Alert", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Button(
+                LoadingOutlinedButton(
                     onClick = onRunExpiryCheck,
-                    colors = ButtonDefaults.buttonColors(
+                    isLoading = state.isRunningExpiryCheck,
+                    loadingText = "Checking...",
+                    colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = MovizColors.BgSurface,
                         contentColor = MovizColors.TextPrimary
                     ),

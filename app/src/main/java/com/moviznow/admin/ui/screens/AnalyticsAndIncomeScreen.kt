@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingIconButton
 import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
@@ -283,7 +285,11 @@ fun AnalyticsAndIncomeScreen(
                                     Text("${rec.userName} • ${rec.date.take(10)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
                                 }
                                 Text("Rs ${rec.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold)
-                                IconButton(onClick = { onDeleteIncome(rec.id) }) {
+                                LoadingIconButton(
+                                    onClick = { onDeleteIncome(rec.id) },
+                                    isLoading = "del_income_${rec.id}" in state.busyActionKeys,
+                                    spinnerColor = MovizColors.Red
+                                ) {
                                     Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red)
                                 }
                             }
@@ -327,9 +333,9 @@ fun AnalyticsAndIncomeScreen(
                 }
             },
             confirmButton = {
-                Button(
+                LoadingButton(
                     onClick = {
-                        val amt = amount.toDoubleOrNull() ?: return@Button
+                        val amt = amount.toDoubleOrNull() ?: return@LoadingButton
                         if (desc.isNotBlank()) {
                             val trimmedDate = dateInput.trim()
                             val isoDate = if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmedDate)) {
@@ -341,11 +347,17 @@ fun AnalyticsAndIncomeScreen(
                             isAddDialogOpen = false
                         }
                     },
+                    isLoading = "add_income" in state.busyActionKeys,
+                    loadingText = "Saving...",
+                    enabled = amount.toDoubleOrNull() != null && desc.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { isAddDialogOpen = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = { isAddDialogOpen = false },
+                    enabled = "add_income" !in state.busyActionKeys
+                ) { Text("Cancel") }
             }
         )
     }

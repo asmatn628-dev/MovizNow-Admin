@@ -50,11 +50,14 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -170,7 +173,12 @@ fun UserViewModal(
     onFilterByManager: (String) -> Unit,
     onShowToast: (String) -> Unit,
     isSavingNotifPrefs: Boolean = false,
-    onSaveNotificationPreferences: (uid: String, prefs: NotificationPreferences, onDone: () -> Unit) -> Unit = { _, _, done -> done() }
+    onSaveNotificationPreferences: (uid: String, prefs: NotificationPreferences, onDone: () -> Unit) -> Unit = { _, _, done -> done() },
+    isCheckingFcm: Boolean = false,
+    isRunningExpiryCheck: Boolean = false,
+    busyActionKeys: Set<String> = emptySet(),
+    onOpenPushModal: ((UserProfile) -> Unit)? = null,
+    onRunUserExpiryCheck: ((UserProfile) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -323,10 +331,15 @@ fun UserViewModal(
                                     ) {
                                         Text("Phone: ${user.phone ?: "Not set"}", color = MovizColors.TextPrimary, fontSize = 12.sp)
                                         if (!user.phone.isNullOrBlank()) {
+                                            val wlBusy = "wl_${user.uid}" in busyActionKeys
                                             FilterChip(
                                                 selected = user.isWhitelisted,
+                                                enabled = !wlBusy,
                                                 onClick = { onToggleWhitelist(user) },
-                                                label = { Text(if (user.isWhitelisted) "Whitelisted ✓" else "Whitelist Phone", fontSize = 10.sp) },
+                                                leadingIcon = if (wlBusy) {
+                                                    { CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = MovizColors.Emerald) }
+                                                } else null,
+                                                label = { Text(if (wlBusy) "Updating..." else if (user.isWhitelisted) "Whitelisted ✓" else "Whitelist Phone", fontSize = 10.sp) },
                                                 colors = FilterChipDefaults.filterChipColors(
                                                     selectedContainerColor = MovizColors.Emerald.copy(alpha = 0.2f),
                                                     selectedLabelColor = MovizColors.Emerald
@@ -382,8 +395,10 @@ fun UserViewModal(
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Notification Services Configured", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        OutlinedButton(
+                                        LoadingOutlinedButton(
                                             onClick = { onCheckFcmRegistry(user.uid) },
+                                            isLoading = isCheckingFcm,
+                                            loadingText = "Checking...",
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) { Text("Check fcm_tokens", fontSize = 10.sp, color = MovizColors.Emerald) }
                                     }
@@ -600,10 +615,15 @@ fun UserViewModal(
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Telemetry & Presence", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        OutlinedButton(
-                                            onClick = onRunExpiryCheck,
+                                        LoadingOutlinedButton(
+                                            onClick = {
+                                                if (onRunUserExpiryCheck != null) onRunUserExpiryCheck(user)
+                                                else onRunExpiryCheck()
+                                            },
+                                            isLoading = isRunningExpiryCheck,
+                                            loadingText = "Checking...",
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) { Text("Scan Activity / Expiry", fontSize = 10.sp, color = MovizColors.Sky) }
+                                        ) { Text("Check Expiry", fontSize = 10.sp, color = MovizColors.Sky) }
                                     }
                                     Text(
                                         "Last Active: ${if (isOnline) "Online now" else ChunkCodec.formatRelativeTime(user.lastActive)} • Sessions: ${user.sessionsCount} • Time: ${ChunkCodec.formatTimeSpent(user.timeSpent)}",
@@ -697,9 +717,19 @@ fun UserViewModal(
                     }
                     OutlinedButton(onClick = { onOpenSendEmail(user) }) {
                         Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
-                        Text(" Send Email", fontSize = 11.sp, color = MovizColors.Sky)
+                        Text(" Email / Alert", fontSize = 11.sp, color = MovizColors.Sky)
                     }
-                    OutlinedButton(onClick = { onSyncSingleContact(user) }) {
+                    if (onOpenPushModal != null) {
+                        OutlinedButton(onClick = { onOpenPushModal(user) }) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Purple)
+                            Text(" Push", fontSize = 11.sp, color = MovizColors.Purple)
+                        }
+                    }
+                    LoadingOutlinedButton(
+                        onClick = { onSyncSingleContact(user) },
+                        isLoading = "contact_${user.uid}" in busyActionKeys,
+                        loadingText = "Syncing..."
+                    ) {
                         Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Amber)
                         Text(" Sync Contact", fontSize = 11.sp, color = MovizColors.Amber)
                     }
@@ -963,7 +993,8 @@ fun UserEditModal(
     onToggleWhitelist: (UserProfile) -> Unit,
     onOpenPasswordReset: (UserProfile) -> Unit,
     onOpenAssignContent: (UserProfile) -> Unit,
-    onOpenRawFields: (UserProfile) -> Unit
+    onOpenRawFields: (UserProfile) -> Unit,
+    busyActionKeys: Set<String> = emptySet()
 ) {
     var displayName by remember(user.uid) { mutableStateOf(user.displayName) }
     var email by remember(user.uid) { mutableStateOf(user.email) }
@@ -1138,7 +1169,12 @@ fun UserEditModal(
                         Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
                     }
 
-                    OutlinedButton(onClick = { onToggleWhitelist(user) }, modifier = Modifier.fillMaxWidth()) {
+                    LoadingOutlinedButton(
+                        onClick = { onToggleWhitelist(user) },
+                        isLoading = "wl_${user.uid}" in busyActionKeys,
+                        loadingText = "Updating Whitelist...",
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald)
                         Text(
                             if (user.isWhitelisted) " Remove Phone From Whitelist" else " Whitelist User Phone",
@@ -1225,7 +1261,8 @@ fun CreateOrEditUserModal(
     onOpenPasswordReset: (UserProfile) -> Unit,
     onOpenSendEmail: (UserProfile) -> Unit,
     onOpenAssignContent: (UserProfile) -> Unit,
-    onOpenRawFields: (UserProfile) -> Unit
+    onOpenRawFields: (UserProfile) -> Unit,
+    isSubmitting: Boolean = false
 ) {
     val isCreate = initialUser == null
     val user = initialUser ?: UserProfile()
@@ -1421,11 +1458,11 @@ fun CreateOrEditUserModal(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    LoadingButton(
                         onClick = {
                             val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
                             if (isCreate) {
-                                if (displayName.isBlank() && email.isBlank() && phone.isBlank()) return@Button
+                                if (displayName.isBlank() && email.isBlank() && phone.isBlank()) return@LoadingButton
                                 val claimId = pendingClaimUid
                                 if (claimId != null) {
                                     onClaimPendingUser(
@@ -1466,9 +1503,11 @@ fun CreateOrEditUserModal(
                                         "managedBy" to (managedBy.trim().ifBlank { "__DELETE_FIELD__" })
                                     )
                                 )
+                                onDismiss()
                             }
-                            onDismiss()
                         },
+                        isLoading = isSubmitting,
+                        loadingText = if (pendingClaimUid != null) "Claiming..." else "Creating...",
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) {
                         Text(if (isCreate) (if (pendingClaimUid != null) "Claim & Activate" else "Create User") else "Stage Changes", fontWeight = FontWeight.Bold)
@@ -1688,7 +1727,7 @@ fun AdminPasswordResetModal(
                     Text("Done", fontWeight = FontWeight.Bold)
                 }
             } else if (modeTab == 0) {
-                Button(
+                LoadingButton(
                     onClick = {
                         if (tempPassword.length >= 6 && !isSubmitting) {
                             isSubmitting = true
@@ -1703,11 +1742,13 @@ fun AdminPasswordResetModal(
                             }
                         }
                     },
-                    enabled = !isSubmitting && tempPassword.length >= 6,
+                    isLoading = isSubmitting,
+                    loadingText = "Saving...",
+                    enabled = tempPassword.length >= 6,
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                ) { Text(if (isSubmitting) "Saving..." else "Set Password", fontWeight = FontWeight.Bold) }
+                ) { Text("Set Password", fontWeight = FontWeight.Bold) }
             } else {
-                Button(
+                LoadingButton(
                     onClick = {
                         if (!isSubmitting) {
                             isSubmitting = true
@@ -1717,14 +1758,15 @@ fun AdminPasswordResetModal(
                             }
                         }
                     },
-                    enabled = !isSubmitting,
+                    isLoading = isSubmitting,
+                    loadingText = "Clearing...",
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
-                ) { Text(if (isSubmitting) "Clearing..." else "Clear Password", fontWeight = FontWeight.Bold) }
+                ) { Text("Clear Password", fontWeight = FontWeight.Bold) }
             }
         },
         dismissButton = {
             if (resultTempPassword == null && resultMessage == null) {
-                TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
+                TextButton(onClick = onDismiss, enabled = !isSubmitting) { Text("Cancel", color = MovizColors.TextSecondary) }
             }
         }
     )
@@ -1734,66 +1776,515 @@ fun AdminPasswordResetModal(
 fun SendEmailConfirmModal(
     user: UserProfile,
     onDismiss: () -> Unit,
-    onConfirmSend: () -> Unit
+    onConfirmSend: () -> Unit,
+    isSendingEmail: Boolean = false,
+    isSendingPush: Boolean = false,
+    onSendStatusEmailRich: (((Boolean, String) -> Unit) -> Unit)? = null,
+    onSendMembershipUpdateRich: (((Boolean, String) -> Unit) -> Unit)? = null,
+    onSendCustomEmailRich: ((String, String, (Boolean, String) -> Unit) -> Unit)? = null
 ) {
     val isSynthetic = user.email.isBlank() || user.email.endsWith("@moviznow.com")
+    val isExpired = user.status == "expired" || (user.expiryDate != null && user.expiryDate != "Lifetime" && ChunkCodec.isUserExpired(user.expiryDate))
     val templateName = when {
-        user.status == "expired" -> "Membership Expired Alert"
+        isExpired -> "Membership Expired Notice"
         user.status == "suspended" -> "Account Suspended Notice"
-        user.role == "vip" && user.status == "active" -> "VIP Membership Activated"
-        user.status == "active" -> "Membership Activated / Renewed"
-        else -> "Account Status Update"
+        else -> "Active Access Confirmation"
     }
-    val subjectPreview = "MovizNow: $templateName (${user.effectiveName})"
+    val subjectPreview = when {
+        isExpired -> "MovizNow: Membership Expired Notice (${user.effectiveName})"
+        user.status == "suspended" -> "MovizNow: Account Suspended Notice (${user.effectiveName})"
+        else -> "MovizNow: Active Access Confirmation (${roleLabel(user.role)})"
+    }
 
-    SelectableAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MovizColors.BgSurface,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!user.photoURL.isNullOrBlank()) {
-                    AsyncImage(model = user.photoURL, contentDescription = null, modifier = Modifier.size(36.dp).clip(CircleShape))
-                } else {
-                    Surface(shape = CircleShape, color = MovizColors.BgElevated, modifier = Modifier.size(36.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(user.effectiveName.firstOrNull()?.uppercase() ?: "?", color = MovizColors.Sky, fontWeight = FontWeight.Bold)
+    var modeTab by remember(user.uid) { mutableIntStateOf(0) } // 0 = Status Email, 1 = Membership Push+Email, 2 = Custom Email
+    var customSubject by remember(user.uid) { mutableStateOf("Update regarding your MovizNow account") }
+    var customMessage by remember(user.uid) {
+        mutableStateOf(
+            "Hello ${user.effectiveName},\n\nYour account (${roleLabel(user.role)}) status is ${user.status.uppercase()}." +
+                (user.expiryDate?.takeIf { it.isNotBlank() }?.let { " Expiry: ${it.take(10)}." } ?: "") +
+                "\n\nThank you for using MovizNow!"
+        )
+    }
+    var resultState by remember(user.uid) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val isBusy = isSendingEmail || isSendingPush
+
+    SelectableDialog(onDismissRequest = { if (!isBusy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                        if (!user.photoURL.isNullOrBlank()) {
+                            AsyncImage(model = user.photoURL, contentDescription = null, modifier = Modifier.size(38.dp).clip(CircleShape))
+                        } else {
+                            Surface(shape = CircleShape, color = MovizColors.BgElevated, modifier = Modifier.size(38.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(user.effectiveName.firstOrNull()?.uppercase() ?: "?", color = MovizColors.Sky, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Email & Membership Alert", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(user.effectiveName, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IconButton(onClick = { if (!isBusy) onDismiss() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = MovizColors.TextSecondary)
+                    }
+                }
+
+                // Recipient Summary
+                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isSynthetic) "No valid external email" else user.email,
+                                color = if (isSynthetic) MovizColors.Red else MovizColors.Emerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            StatusBadge(
+                                text = if (user.fcmStatus == FcmStatus.ACTIVE) "FCM Active" else "No FCM",
+                                color = if (user.fcmStatus == FcmStatus.ACTIVE) MovizColors.Emerald else MovizColors.TextMuted
+                            )
+                        }
+                        Text(
+                            "Role: ${roleLabel(user.role)} • Status: ${user.status.uppercase()} • Expiry: ${user.expiryDate?.take(10) ?: "None"}",
+                            color = MovizColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                TabRow(selectedTabIndex = modeTab, containerColor = MovizColors.BgElevated, contentColor = MovizColors.Sky) {
+                    Tab(selected = modeTab == 0, onClick = { modeTab = 0; resultState = null }, text = { Text("Status Email", fontSize = 11.sp) })
+                    Tab(selected = modeTab == 1, onClick = { modeTab = 1; resultState = null }, text = { Text("Push + Email", fontSize = 11.sp) })
+                    Tab(selected = modeTab == 2, onClick = { modeTab = 2; resultState = null }, text = { Text("Custom Email", fontSize = 11.sp) })
+                }
+
+                Column(
+                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (modeTab) {
+                        0 -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MovizColors.BgElevated,
+                                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("WEB-UNIFIED EMAIL PREVIEW", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                    Text("Template: $templateName", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Subject: $subjectPreview", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text(
+                                        "Sends the official formatted membership status email via backend /api/email/send-membership-status.",
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (isSynthetic) {
+                                Text("Warning: Synthetic @moviznow.com phone email cannot receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
+                            }
+                        }
+                        1 -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MovizColors.BgElevated,
+                                border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("MEMBERSHIP UPDATE ALERT (PUSH + EMAIL)", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                    Text("Triggers /api/notifications/notify-membership-update", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Automatically dispatches a Push Notification (if FCM active) and a Membership Update Email (if valid email & opted-in) reflecting ${roleLabel(user.role)} / ${user.status.uppercase()} / Expiry ${user.expiryDate?.take(10) ?: "None"}.",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                        2 -> {
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = {
+                                    customSubject = "Your MovizNow Membership is Active!"
+                                    customMessage = "Hello ${user.effectiveName},\n\nYour ${roleLabel(user.role)} membership is active until ${user.expiryDate?.take(10) ?: "Lifetime"}. Enjoy unlimited streaming & downloads!"
+                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                    Text("Active Preset", fontSize = 10.sp, color = MovizColors.Emerald)
+                                }
+                                OutlinedButton(onClick = {
+                                    customSubject = "MovizNow Membership Renewal Reminder"
+                                    customMessage = "Hello ${user.effectiveName},\n\nYour MovizNow access is expiring or has expired (${user.expiryDate?.take(10) ?: "N/A"}). Please renew from Top-Up to continue uninterrupted access."
+                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                    Text("Renewal Preset", fontSize = 10.sp, color = MovizColors.Amber)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = customSubject,
+                                onValueChange = { customSubject = it },
+                                label = { Text("Email Subject / Heading") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = customMessage,
+                                onValueChange = { customMessage = it },
+                                label = { Text("Custom Message Body") },
+                                minLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (isSynthetic) {
+                                Text("Warning: Synthetic @moviznow.com phone email cannot receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    resultState?.let { (ok, msg) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (ok) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.Red.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, if (ok) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Red.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
                         }
                     }
                 }
-                Text("Send Membership Email?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Recipient: ${user.effectiveName}", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("Email: ${user.email.ifBlank { "None" }}", color = if (isSynthetic) MovizColors.Red else MovizColors.Emerald, fontSize = 12.sp)
-                Text("Role: ${roleLabel(user.role)} • Status: ${user.status.uppercase()} • Expiry: ${user.expiryDate ?: "None"}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Email Notification Preview", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Text("Template: $templateName", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Subject: $subjectPreview", color = MovizColors.TextSecondary, fontSize = 11.sp)
+
+                HorizontalDivider(color = MovizColors.Border)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss, enabled = !isBusy) {
+                        Text(if (resultState?.first == true) "Close" else "Cancel", color = MovizColors.TextSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    when (modeTab) {
+                        0 -> LoadingButton(
+                            onClick = {
+                                resultState = null
+                                if (onSendStatusEmailRich != null) {
+                                    onSendStatusEmailRich { ok, msg -> resultState = ok to msg }
+                                } else {
+                                    onConfirmSend()
+                                    onDismiss()
+                                }
+                            },
+                            isLoading = isSendingEmail,
+                            loadingText = "Sending...",
+                            enabled = !isSynthetic,
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
+                        ) {
+                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" Send Status Email", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        1 -> LoadingButton(
+                            onClick = {
+                                resultState = null
+                                if (onSendMembershipUpdateRich != null) {
+                                    onSendMembershipUpdateRich { ok, msg -> resultState = ok to msg }
+                                } else {
+                                    onConfirmSend()
+                                    onDismiss()
+                                }
+                            },
+                            isLoading = isSendingPush,
+                            loadingText = "Sending...",
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" Send Push + Email", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        2 -> LoadingButton(
+                            onClick = {
+                                resultState = null
+                                if (onSendCustomEmailRich != null) {
+                                    onSendCustomEmailRich(customSubject.trim(), customMessage.trim()) { ok, msg ->
+                                        resultState = ok to msg
+                                    }
+                                }
+                            },
+                            isLoading = isSendingEmail,
+                            loadingText = "Sending...",
+                            enabled = !isSynthetic && customSubject.isNotBlank() && customMessage.isNotBlank() && onSendCustomEmailRich != null,
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" Send Custom Email", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
-                if (isSynthetic) {
-                    Text("Warning: Synthetic @moviznow.com phone email cannot receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun UserPushNotificationModal(
+    user: UserProfile,
+    isSendingPush: Boolean,
+    isRunningExpiryCheck: Boolean,
+    onDismiss: () -> Unit,
+    onSendDirectPush: (
+        title: String,
+        body: String,
+        buttonLabel: String?,
+        buttonUrl: String?,
+        alsoSendEmail: Boolean,
+        onComplete: (Boolean, String) -> Unit
+    ) -> Unit,
+    onSendMembershipUpdate: ((Boolean, String) -> Unit) -> Unit,
+    onRunUserExpiryCheck: ((Boolean, String) -> Unit) -> Unit
+) {
+    val hasValidEmail = user.email.isNotBlank() && !user.email.endsWith("@moviznow.com")
+    var title by remember(user.uid) { mutableStateOf("MovizNow Notification") }
+    var body by remember(user.uid) { mutableStateOf("") }
+    var buttonLabel by remember(user.uid) { mutableStateOf("") }
+    var buttonUrl by remember(user.uid) { mutableStateOf("") }
+    var alsoSendEmail by remember(user.uid) { mutableStateOf(false) }
+    var resultState by remember(user.uid) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val isBusy = isSendingPush || isRunningExpiryCheck
+
+    SelectableDialog(onDismissRequest = { if (!isBusy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MovizColors.Purple)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Send Push to User", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(user.effectiveName, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IconButton(onClick = { if (!isBusy) onDismiss() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = MovizColors.TextSecondary)
+                    }
+                }
+
+                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "FCM: ${user.fcmStatus.name.replace("_", " ")}",
+                                color = when (user.fcmStatus) {
+                                    FcmStatus.ACTIVE -> MovizColors.Emerald
+                                    FcmStatus.DISABLED_IN_SETTINGS -> MovizColors.Amber
+                                    else -> MovizColors.Red
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Target: user_${user.uid} • ${if (hasValidEmail) user.email else "No external email"}",
+                                color = MovizColors.TextMuted,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (user.fcmStatus == FcmStatus.ACTIVE) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+                            contentDescription = null,
+                            tint = if (user.fcmStatus == FcmStatus.ACTIVE) MovizColors.Emerald else MovizColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Quick Message Presets", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            title = "Membership Activated!"
+                            body = "Hi ${user.effectiveName}, your ${roleLabel(user.role)} membership is active${user.expiryDate?.take(10)?.let { " until $it" } ?: ""}. Enjoy MovizNow!"
+                            buttonLabel = "Open App"
+                            buttonUrl = "/"
+                        }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("Active", fontSize = 10.sp, color = MovizColors.Emerald)
+                        }
+                        OutlinedButton(onClick = {
+                            title = "Membership Expiring Soon"
+                            body = "Hi ${user.effectiveName}, your membership expires on ${user.expiryDate?.take(10) ?: "soon"}. Renew now to keep watching without interruption."
+                            buttonLabel = "Renew Now"
+                            buttonUrl = "/top-up"
+                        }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("Expiry Warning", fontSize = 10.sp, color = MovizColors.Amber)
+                        }
+                        OutlinedButton(onClick = {
+                            title = "Your Requested Content is Live!"
+                            body = "Hi ${user.effectiveName}, your requested movie/series is now available on MovizNow. Tap below to watch!"
+                            buttonLabel = "Browse Now"
+                            buttonUrl = "/"
+                        }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("Request Live", fontSize = 10.sp, color = MovizColors.Sky)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Notification Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        label = { Text("Message Body") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = buttonLabel,
+                            onValueChange = { buttonLabel = it },
+                            label = { Text("Button Label") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = buttonUrl,
+                            onValueChange = { buttonUrl = it },
+                            label = { Text("URL / Path") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Also Send Email Copy", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (hasValidEmail) "Send to ${user.email}" else "Unavailable (no external email)",
+                                color = MovizColors.TextMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = alsoSendEmail && hasValidEmail,
+                            onCheckedChange = { alsoSendEmail = it },
+                            enabled = hasValidEmail,
+                            colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Sky)
+                        )
+                    }
+
+                    HorizontalDivider(color = MovizColors.Border)
+                    Text("Quick Automated Alerts", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LoadingOutlinedButton(
+                            onClick = {
+                                resultState = null
+                                onSendMembershipUpdate { ok, msg -> resultState = ok to msg }
+                            },
+                            isLoading = isSendingPush,
+                            loadingText = "Sending...",
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("Membership Alert", fontSize = 11.sp, color = MovizColors.Emerald)
+                        }
+                        LoadingOutlinedButton(
+                            onClick = {
+                                resultState = null
+                                onRunUserExpiryCheck { ok, msg -> resultState = ok to msg }
+                            },
+                            isLoading = isRunningExpiryCheck,
+                            loadingText = "Checking...",
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(13.dp), tint = MovizColors.Amber)
+                            Text(" Expiry Check", fontSize = 11.sp, color = MovizColors.Amber)
+                        }
+                    }
+
+                    resultState?.let { (ok, msg) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (ok) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.Red.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, if (ok) MovizColors.Emerald.copy(alpha = 0.4f) else MovizColors.Red.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MovizColors.Border)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss, enabled = !isBusy) {
+                        Text(if (resultState?.first == true) "Close" else "Cancel", color = MovizColors.TextSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LoadingButton(
+                        onClick = {
+                            resultState = null
+                            onSendDirectPush(
+                                title.trim(),
+                                body.trim(),
+                                buttonLabel.trim().ifBlank { null },
+                                buttonUrl.trim().ifBlank { null },
+                                alsoSendEmail && hasValidEmail
+                            ) { ok, msg ->
+                                resultState = ok to msg
+                            }
+                        },
+                        isLoading = isSendingPush,
+                        loadingText = "Sending...",
+                        enabled = title.isNotBlank() && body.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple, contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(" Send Push", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onConfirmSend()
-                    onDismiss()
-                },
-                enabled = !isSynthetic,
-                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
-            ) { Text("Send Status Email", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = MovizColors.TextSecondary) }
         }
-    )
+    }
 }
 
 @Composable

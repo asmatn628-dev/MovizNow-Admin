@@ -117,6 +117,8 @@ import com.moviznow.admin.ui.components.ContentShareDialog
 import com.moviznow.admin.ui.components.DomainSettingsDialog
 import com.moviznow.admin.ui.components.GitHubExportDialog
 import com.moviznow.admin.ui.components.LinkCheckerModalDialog
+import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.ManageTaxonomyDialog
 import com.moviznow.admin.ui.components.MergeDuplicatesDialog
 import com.moviznow.admin.ui.components.QualityUpgradeAlertsDialog
@@ -205,7 +207,15 @@ fun ContentScreen(
     onSetLanguageOrder: (String, Int) -> Unit = { _, _ -> },
     onMoveQuality: (String, Boolean) -> Unit = { _, _ -> },
     onSetQualityOrder: (String, Int) -> Unit = { _, _ -> },
-    onSetCollectionOrder: (String, Int) -> Unit = { _, _ -> }
+    onSetCollectionOrder: (String, Int) -> Unit = { _, _ -> },
+    onSendContentPushRich: (ContentItem, String?, String?, String, Boolean, (Boolean, String) -> Unit) -> Unit = { c, _, _, _, _, cb ->
+        onSendContentPushAlert(c)
+        cb(true, "Push dispatched")
+    },
+    onSendContentEmailRich: (ContentItem, String?, Boolean, String?, (Boolean, String) -> Unit) -> Unit = { c, d, a, _, cb ->
+        onSendContentEmailAlertCustom(c, d, a)
+        cb(true, "Email dispatched")
+    }
 ) {
     val context = LocalContext.current
 
@@ -229,6 +239,7 @@ fun ContentScreen(
     var contentToDelete by remember { mutableStateOf<ContentItem?>(null) }
     var mergeConfirmTarget by remember { mutableStateOf<ContentItem?>(null) }
     var sharingState by remember { mutableStateOf<Pair<ContentItem, Boolean>?>(null) } // item to whatsappMode
+    var pushAlertTarget by remember { mutableStateOf<ContentItem?>(null) }
     var emailAlertTarget by remember { mutableStateOf<ContentItem?>(null) }
     var telegramTargetTitle by remember { mutableStateOf<String?>(null) }
 
@@ -538,14 +549,15 @@ fun ContentScreen(
                                                     fontSize = 12.sp,
                                                     modifier = Modifier.weight(1f)
                                                 )
-                                                Button(
+                                                LoadingButton(
                                                     onClick = onSyncPendingContent,
-                                                    enabled = !state.isSyncingContent,
+                                                    isLoading = state.isSyncingContent,
+                                                    loadingText = "Syncing...",
                                                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                                 ) {
                                                     Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                    Text(if (state.isSyncingContent) " Syncing..." else " Sync Now", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                    Text(" Sync Now", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                                 }
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1206,8 +1218,8 @@ fun ContentScreen(
                                                         }
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Send Push Alert") },
-                                                        onClick = { showMoreMenu = false; onSendContentPushAlert(item) }
+                                                        text = { Text("Send Push Notification...") },
+                                                        onClick = { showMoreMenu = false; pushAlertTarget = item }
                                                     )
                                                     DropdownMenuItem(
                                                         text = { Text("Send Email Alert...") },
@@ -1630,11 +1642,31 @@ fun ContentScreen(
         )
     }
 
-    emailAlertTarget?.let { target ->
-        var customDesc by remember(target.id) { mutableStateOf(target.description) }
-        var allSubs by remember(target.id) { mutableStateOf(false) }
+    pushAlertTarget?.let { target ->
+        val typeLabel = if (target.type == "series") "Series" else "Movie"
+        val langNames = target.languageIds.mapNotNull { lid -> state.languages.find { it.id == lid }?.name }
+        val langText = if (langNames.isNotEmpty()) "${langNames.joinToString("/")} " else ""
+        val secondTitleText = target.secondTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val yearText = if (target.year > 0) " (${target.year})" else ""
+        val defaultTitle = "🎬 New $langText$typeLabel Added: ${target.title}$secondTitleText$yearText"
+        val genreNames = target.genreIds.mapNotNull { gid -> state.genres.find { it.id == gid }?.name }
+        val qualName = state.qualities.find { it.id == target.qualityId }?.name ?: "HD"
+        val defaultBody = if (genreNames.isNotEmpty()) {
+            "${genreNames.joinToString(", ")} $typeLabel in $qualName"
+        } else {
+            "Watch or download $typeLabel in $qualName on MovizNow!"
+        }
 
-        SelectableDialog(onDismissRequest = { emailAlertTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        var notifTitle by remember(target.id) { mutableStateOf(defaultTitle) }
+        var notifBody by remember(target.id) { mutableStateOf(defaultBody) }
+        var targetAudience by remember(target.id) { mutableStateOf("all") }
+        var alsoSendEmail by remember(target.id) { mutableStateOf(false) }
+        var statusResult by remember(target.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+        SelectableDialog(
+            onDismissRequest = { if (!state.isSendingContentPush) pushAlertTarget = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1643,34 +1675,266 @@ fun ContentScreen(
                 color = MovizColors.BgSurface,
                 border = BorderStroke(1.dp, MovizColors.Border)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Send Release Email Alert", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        IconButton(onClick = { emailAlertTarget = null }) { Icon(Icons.Default.Close, contentDescription = null) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Notifications, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(20.dp))
+                            Text("Send Content Push Notification", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                        IconButton(onClick = { if (!state.isSendingContentPush) pushAlertTarget = null }) {
+                            Icon(Icons.Default.Close, contentDescription = null)
+                        }
                     }
-                    Text("${target.title} (${target.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+
+                    // Rich Preview Card (Unified with Web ContentManagement.tsx)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (target.posterUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = target.posterUrl,
+                                    contentDescription = target.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.width(46.dp).height(66.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(notifTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(notifBody, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusBadge(text = "WATCH NOW", color = MovizColors.Emerald)
+                                    StatusBadge(text = targetAudience.uppercase(), color = MovizColors.Sky)
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Target Audience", color = MovizColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        listOf("all" to "All Users", "registered" to "Registered", "guests" to "Guests").forEach { (k, lbl) ->
+                            FilterChip(
+                                selected = targetAudience == k,
+                                onClick = { targetAudience = k },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = notifTitle,
+                        onValueChange = { notifTitle = it },
+                        label = { Text("Notification Title") },
+                        singleLine = false,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = notifBody,
+                        onValueChange = { notifBody = it },
+                        label = { Text("Notification Message") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Also Send Release Email", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("Sends to next 50 least-recently-active subscribers", color = MovizColors.TextMuted, fontSize = 10.sp)
+                        }
+                        Switch(checked = alsoSendEmail, onCheckedChange = { alsoSendEmail = it })
+                    }
+
+                    statusResult?.let { (ok, msg) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { pushAlertTarget = null },
+                            enabled = !state.isSendingContentPush
+                        ) { Text(if (statusResult?.first == true) "Close" else "Cancel") }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LoadingButton(
+                            onClick = {
+                                statusResult = null
+                                onSendContentPushRich(target, notifTitle, notifBody, targetAudience, alsoSendEmail) { ok, msg ->
+                                    statusResult = ok to msg
+                                }
+                            },
+                            isLoading = state.isSendingContentPush,
+                            enabled = notifTitle.isNotBlank() && notifBody.isNotBlank(),
+                            loadingText = "Sending...",
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) {
+                            Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" Send Push", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    emailAlertTarget?.let { target ->
+        var customDesc by remember(target.id) { mutableStateOf(target.description) }
+        var customNote by remember(target.id) { mutableStateOf("") }
+        var allSubs by remember(target.id) { mutableStateOf(false) }
+        var statusResult by remember(target.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+        val eligibleCount = remember(state.users) {
+            state.users.count {
+                it.email.isNotBlank() &&
+                    !it.email.endsWith("@moviznow.com") &&
+                    it.emailNotificationsEnabled &&
+                    !it.emailNotificationsDisabled &&
+                    !it.isEmailUnsubscribed &&
+                    it.status != "deleted"
+            }
+        }
+        val batchCount = if (allSubs) eligibleCount else eligibleCount.coerceAtMost(50)
+
+        SelectableDialog(
+            onDismissRequest = { if (!state.isSendingContentEmail) emailAlertTarget = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MovizColors.BgSurface,
+                border = BorderStroke(1.dp, MovizColors.Border)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Email, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(20.dp))
+                            Text("Send Release Email Alert", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                        IconButton(onClick = { if (!state.isSendingContentEmail) emailAlertTarget = null }) {
+                            Icon(Icons.Default.Close, contentDescription = null)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (target.posterUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = target.posterUrl,
+                                contentDescription = target.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.width(44.dp).height(64.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${target.title} (${target.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Will deliver to $batchCount of $eligibleCount eligible subscriber(s)", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !allSubs, onClick = { allSubs = false }, label = { Text("Next 50 Inactive", fontSize = 11.sp) })
-                        FilterChip(selected = allSubs, onClick = { allSubs = true }, label = { Text("All Subscribers", fontSize = 11.sp) })
+                        FilterChip(
+                            selected = !allSubs,
+                            onClick = { allSubs = false },
+                            label = { Text("Next 50 Inactive (${eligibleCount.coerceAtMost(50)})", fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = allSubs,
+                            onClick = { allSubs = true },
+                            label = { Text("All Subscribers ($eligibleCount)", fontSize = 11.sp) }
+                        )
                     }
+
                     OutlinedTextField(
                         value = customDesc,
                         onValueChange = { customDesc = it },
-                        label = { Text("Custom Email Description Preview") },
+                        label = { Text("Email Description Preview (auto-fetches TMDB if blank)") },
                         minLines = 3,
-                        maxLines = 6,
+                        maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { emailAlertTarget = null }) { Text("Cancel") }
+                    OutlinedTextField(
+                        value = customNote,
+                        onValueChange = { customNote = it },
+                        label = { Text("Optional Custom Note / Banner Message") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    statusResult?.let { (ok, msg) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { emailAlertTarget = null },
+                            enabled = !state.isSendingContentEmail
+                        ) { Text(if (statusResult?.first == true) "Close" else "Cancel") }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Button(
+                        LoadingButton(
                             onClick = {
-                                onSendContentEmailAlertCustom(target, customDesc.trim().ifBlank { null }, allSubs)
-                                emailAlertTarget = null
+                                statusResult = null
+                                onSendContentEmailRich(
+                                    target,
+                                    customDesc.trim().ifBlank { null },
+                                    allSubs,
+                                    customNote.trim().ifBlank { null }
+                                ) { ok, msg ->
+                                    statusResult = ok to msg
+                                }
                             },
+                            isLoading = state.isSendingContentEmail,
+                            enabled = batchCount > 0,
+                            loadingText = "Sending...",
                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
-                        ) { Text("Dispatch Email", fontWeight = FontWeight.Bold) }
+                        ) {
+                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" Dispatch Email", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
