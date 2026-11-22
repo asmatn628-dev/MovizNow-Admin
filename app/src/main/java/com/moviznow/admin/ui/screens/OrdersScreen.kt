@@ -101,7 +101,8 @@ fun OrdersScreen(
     onApproveOrder: (OrderRecord, String?, String?) -> Unit,
     onDeclineOrder: (OrderRecord) -> Unit,
     onEditOrder: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String) -> Unit,
-    onDeleteOrder: (OrderRecord) -> Unit
+    onDeleteOrder: (OrderRecord) -> Unit,
+    onClearReviewOrder: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var statusFilter by remember { mutableStateOf("pending") }
@@ -113,6 +114,20 @@ fun OrdersScreen(
     var approvingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var editingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var deletingOrder by remember { mutableStateOf<OrderRecord?>(null) }
+
+    LaunchedEffect(state.reviewOrderId, state.orders) {
+        val targetOrderId = state.reviewOrderId?.trim()
+        if (!targetOrderId.isNullOrBlank()) {
+            statusFilter = "all"
+            roleFilter = "all"
+            searchQuery = targetOrderId
+            val matched = state.orders.firstOrNull { it.id == targetOrderId }
+            if (matched != null) {
+                selectedOrder = matched
+                onClearReviewOrder()
+            }
+        }
+    }
 
     val filtered = remember(state.orders, state.users, statusFilter, roleFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()

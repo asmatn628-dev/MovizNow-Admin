@@ -121,6 +121,7 @@ data class AdminUiState(
     val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
 
     val orders: List<OrderRecord> = emptyList(),
+    val reviewOrderId: String? = null,
 
     val movieRequests: List<MovieRequestRecord> = emptyList(),
     val reportedLinks: List<ReportedLinkRecord> = emptyList(),
@@ -744,11 +745,20 @@ class AdminViewModel(
         return overlaid
     }
 
+    private var autoRegisteredFcmUid: String? = null
+
     fun loadAllAdminData(
         isManualRefresh: Boolean = false,
         forceFull: Boolean = false,
         cacheOnly: Boolean = !isManualRefresh
     ) {
+        val signedInAdmin = _uiState.value.currentAdmin
+        if (signedInAdmin != null && autoRegisteredFcmUid != signedInAdmin.uid) {
+            autoRegisteredFcmUid = signedInAdmin.uid
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { repo.registerAdminFcmToken(signedInAdmin.uid, signedInAdmin.email) }
+            }
+        }
         viewModelScope.launch {
             val savedBundle = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingContentBundle() }
             val savedUserPending = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingUserUpdates() }
@@ -1946,14 +1956,18 @@ class AdminViewModel(
         }
     }
 
+    fun clearReviewOrderId() {
+        _uiState.update { it.copy(reviewOrderId = null) }
+    }
+
     fun handleOrderDeepLink(orderId: String, userId: String?, action: String?) {
         val cleanOrderId = orderId.trim()
         if (cleanOrderId.isBlank()) return
         val cleanUserId = userId?.trim()?.takeIf { it.isNotBlank() }
-        val cleanAction = action?.trim()?.lowercase()?.takeIf { it == "approve" || it == "decline" }
+        val cleanAction = action?.trim()?.lowercase()?.takeIf { it == "approve" || it == "decline" || it == "review" }
 
-        val key = "$cleanOrderId:${cleanAction ?: "view"}"
-        if (lastProcessedDeepLinkKey == key) return
+        val key = "$cleanOrderId:${cleanAction ?: "review"}"
+        if (cleanAction != "review" && cleanAction != null && lastProcessedDeepLinkKey == key) return
 
         pendingOrderDeepLink = OrderDeepLinkRequest(
             orderId = cleanOrderId,
@@ -1973,11 +1987,12 @@ class AdminViewModel(
         val req = pendingOrderDeepLink ?: return
         if (_uiState.value.currentAdmin == null) return
         pendingOrderDeepLink = null
-        val key = "${req.orderId}:${req.action ?: "view"}"
+        val key = "${req.orderId}:${req.action ?: "review"}"
         lastProcessedDeepLinkKey = key
 
-        if (req.action == null) {
-            showToast("Viewing Order #${req.orderId}")
+        if (req.action == null || req.action == "review") {
+            _uiState.update { it.copy(reviewOrderId = req.orderId) }
+            showToast("Reviewing Order #${req.orderId}")
             refreshUsersDelta(forceFull = false, silent = true)
             return
         }
@@ -2033,7 +2048,7 @@ class AdminViewModel(
                 }
 
                 refreshUsersDelta(forceFull = false, silent = true)
-                showToast("Order #${req.orderId} $targetStatus via email shortcut!")
+                showToast("Order #${req.orderId} $targetStatus!")
             } catch (e: Exception) {
                 showToast("Shortcut ${req.action} failed: ${e.message}")
             }
@@ -2121,8 +2136,9 @@ class AdminViewModel(
     fun registerDeviceFcmToken() {
         val admin = _uiState.value.currentAdmin ?: return
         viewModelScope.launch {
-            runCatching { repo.registerAdminFcmToken(admin.uid) }
+            runCatching { repo.registerAdminFcmToken(admin.uid, admin.email) }
                 .onSuccess { token ->
+                    autoRegisteredFcmUid = admin.uid
                     _uiState.update {
                         it.copy(
                             fcmRegistryInfo = FcmRegistryInfo(

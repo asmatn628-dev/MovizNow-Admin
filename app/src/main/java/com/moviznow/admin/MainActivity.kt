@@ -1,10 +1,17 @@
 package com.moviznow.admin
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -100,10 +107,22 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var latestIntent by mutableStateOf<Intent?>(null)
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         latestIntent = intent
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
         enableEdgeToEdge()
         setContent {
             MovizNowAdminTheme {
@@ -132,7 +151,16 @@ fun MovizNowAdminRoot(
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
     var showPendingReviewModal by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+
     LaunchedEffect(incomingIntent) {
+        val notifId = incomingIntent?.getIntExtra("notification_id", -1) ?: -1
+        if (notifId > 0) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(notifId)
+            }
+        }
         val uri = incomingIntent?.data
         if (uri != null) {
             val isOrderUri =
@@ -160,8 +188,6 @@ fun MovizNowAdminRoot(
             }
         }
     }
-
-    val context = LocalContext.current
     val updateManager = remember(context) { AdminUpdateManager(context) }
     var pendingUpdateInfo by remember { mutableStateOf<AdminUpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -596,7 +622,8 @@ fun MovizNowAdminRoot(
                             onApproveOrder = vm::approveOrder,
                             onDeclineOrder = vm::declineOrder,
                             onEditOrder = vm::editOrder,
-                            onDeleteOrder = vm::deleteOrder
+                            onDeleteOrder = vm::deleteOrder,
+                            onClearReviewOrder = vm::clearReviewOrderId
                         )
                         AdminNavDestination.CONTENT -> ContentScreen(
                             state = state,

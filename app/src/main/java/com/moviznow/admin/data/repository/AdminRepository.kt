@@ -893,16 +893,62 @@ class AdminRepository {
 
     suspend fun checkFcmRegistryToken(uid: String): FcmRegistryInfo {
         val snap = db.collection("fcm_tokens").document(uid).get().await()
-        if (!snap.exists()) return FcmRegistryInfo(tokenFound = false)
-        val data = snap.data ?: emptyMap()
-        val token = (data["token"] ?: data["fcmToken"])?.toString().orEmpty()
-        val preview = if (token.length > 24) "${token.take(12)}...${token.takeLast(8)}" else token
-        return FcmRegistryInfo(
-            tokenFound = token.isNotBlank(),
-            tokenPreview = preview.ifBlank { null },
-            updatedAt = data["updatedAt"]?.toString(),
-            deviceInfo = data["deviceInfo"]?.toString()
-        )
+        if (snap.exists()) {
+            val data = snap.data ?: emptyMap()
+            val androidToken = (data["androidAdminFcmToken"] ?: data["androidFcmToken"] ?: data["token"] ?: data["fcmToken"])?.toString().orEmpty()
+            val webToken = data["webFcmToken"]?.toString().orEmpty()
+            val primaryToken = androidToken.ifBlank { webToken }
+            if (primaryToken.isNotBlank()) {
+                val preview = if (primaryToken.length > 24) "${primaryToken.take(12)}...${primaryToken.takeLast(8)}" else primaryToken
+                val label = when {
+                    androidToken.isNotBlank() && webToken.isNotBlank() -> "Android Admin + Web"
+                    else -> data["deviceInfo"]?.toString()
+                }
+                return FcmRegistryInfo(
+                    tokenFound = true,
+                    tokenPreview = preview,
+                    updatedAt = data["updatedAt"]?.toString(),
+                    deviceInfo = label
+                )
+            }
+        }
+
+        // Fallback: inspect fcm_tokens/registry for this uid
+        val regSnap = runCatching { db.collection("fcm_tokens").document("registry").get().await() }.getOrNull()
+        val tokensMap = (regSnap?.get("tokens") as? Map<*, *>) ?: emptyMap<Any, Any>()
+        var matchedToken = ""
+        var hasAndroid = false
+        var hasWeb = false
+        for ((k, v) in tokensMap) {
+            val tKey = k?.toString().orEmpty()
+            val entry = v as? Map<*, *> ?: continue
+            if (entry["u"]?.toString() == uid) {
+                val p = entry["p"]?.toString()?.lowercase().orEmpty()
+                val did = entry["did"]?.toString()?.lowercase().orEmpty()
+                if (p == "android_admin" || did == "android_admin") {
+                    hasAndroid = true
+                    matchedToken = tKey
+                } else {
+                    hasWeb = true
+                    if (matchedToken.isBlank()) matchedToken = tKey
+                }
+            }
+        }
+        if (matchedToken.isNotBlank()) {
+            val preview = if (matchedToken.length > 24) "${matchedToken.take(12)}...${matchedToken.takeLast(8)}" else matchedToken
+            val label = when {
+                hasAndroid && hasWeb -> "Android Admin + Web"
+                hasAndroid -> "Android Admin"
+                else -> "Web"
+            }
+            return FcmRegistryInfo(
+                tokenFound = true,
+                tokenPreview = preview,
+                updatedAt = regSnap?.getString("updatedAt"),
+                deviceInfo = label
+            )
+        }
+        return FcmRegistryInfo(tokenFound = false)
     }
 
     suspend fun commitPendingUserUpdates(pending: Map<String, Map<String, Any?>>) {
@@ -2137,34 +2183,180 @@ class AdminRepository {
         )
     }
 
-    suspend fun registerAdminFcmToken(uid: String, deviceLabel: String = "Android Admin"): String {
+    suspend fun registerAdminFcmToken(
+        uid: String,
+        email: String? = null,
+        deviceLabel: String = "Android Admin"
+    ): String {
         val token = FirebaseMessaging.getInstance().token.await()
+        return saveAdminFcmToken(
+            uid = uid,
+            email = email,
+            token = token,
+            deviceLabel = deviceLabel
+        )
+    }
+
+    suspend fun saveAdminFcmToken(
+        uid: String,
+        email: String? = null,
+        token: String,
+        deviceLabel: String = "Android Admin"
+    ): String {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return cleanToken
+
         val nowUtc = ChunkCodec.getNowUtcIso()
         val nowPkt = ChunkCodec.getNowPktIso()
-        db.collection("fcm_tokens").document(uid).set(
-            mapOf(
-                "uid" to uid,
-                "token" to token,
-                "fcmToken" to token,
-                "deviceInfo" to deviceLabel,
-                "updatedAt" to nowUtc
-            ),
-            SetOptions.merge()
-        ).await()
-        db.collection("users").document(uid).set(
-            mapOf(
-                "fcmToken" to token,
-                "notification" to "yes",
-                "isFcmDisabled" to false,
-                "updatedAt" to nowUtc
-            ),
-            SetOptions.merge()
-        ).await()
+        val nowPktDate = nowPkt.take(10)
+
+        val userDocRef = db.collection("users").document(uid)
+        val existingUserSnap = runCatching { userDocRef.get().await() }.getOrNull()
+        val resolvedEmail = (
+            email?.trim()?.takeIf { it.isNotBlank() }
+                ?: MovizNowFirebase.auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+                ?: existingUserSnap?.getString("email")?.trim().orEmpty()
+        ).lowercase()
+        val isOwner = resolvedEmail.equals(MovizNowFirebase.OWNER_EMAIL, ignoreCase = true)
+
+        // 1. Update fcm_tokens/registry* chunks:
+        //    - For owner asmatn628@gmail.com: NEVER remove existing Web tokens; ONLY replace previous Android Admin token(s).
+        //    - Keeps Web token and Android Admin token separately in fcm_tokens/registry.
+        val tokenEntry = mapOf(
+            "u" to uid,
+            "e" to resolvedEmail.ifBlank { "n" },
+            "d" to nowPktDate,
+            "did" to "android_admin",
+            "p" to "android_admin",
+            "deviceInfo" to deviceLabel
+        )
+
+        runCatching {
+            val allFcmDocs = db.collection("fcm_tokens").get().await().documents
+            val registryDocs = allFcmDocs.filter { it.id.startsWith("registry") }
+            var targetRegistryRef = registryDocs.firstOrNull { it.id == "registry" }?.reference
+                ?: registryDocs.firstOrNull()?.reference
+                ?: db.collection("fcm_tokens").document("registry")
+            var targetDocExistingCount = 0
+            var tokenAlreadyInTargetDoc = false
+
+            for (regDoc in registryDocs) {
+                val rawTokens = (regDoc.get("tokens") as? Map<*, *>) ?: emptyMap<Any, Any>()
+                val docCount = (regDoc.get("count") as? Number)?.toInt() ?: rawTokens.size
+                val deletes = mutableMapOf<String, Any>()
+                var deletedCount = 0
+
+                for ((k, v) in rawTokens) {
+                    val tKey = k?.toString().orEmpty()
+                    if (tKey.isBlank()) continue
+                    val entry = v as? Map<*, *> ?: continue
+
+                    if (tKey == cleanToken) {
+                        targetRegistryRef = regDoc.reference
+                        targetDocExistingCount = docCount
+                        tokenAlreadyInTargetDoc = true
+                        continue
+                    }
+
+                    val entryUid = entry["u"]?.toString()?.trim().orEmpty()
+                    val entryEmail = entry["e"]?.toString()?.trim()?.lowercase().orEmpty()
+                    val entryPlatform = entry["p"]?.toString()?.trim()?.lowercase().orEmpty()
+                    val entryDid = entry["did"]?.toString()?.trim()?.lowercase().orEmpty()
+                    val entryDeviceInfo = entry["deviceInfo"]?.toString()?.trim()?.lowercase().orEmpty()
+
+                    val matchesThisAdmin = entryUid == uid || (isOwner && entryEmail == MovizNowFirebase.OWNER_EMAIL)
+                    val isExistingAndroidAdmin = entryPlatform == "android_admin" ||
+                        entryDid == "android_admin" ||
+                        entryDeviceInfo == "android admin"
+
+                    // Replace ONLY previous Android Admin token; preserve Web tokens untouched!
+                    if (matchesThisAdmin && isExistingAndroidAdmin) {
+                        deletes["tokens.$tKey"] = FieldValue.delete()
+                        deletedCount++
+                    }
+                }
+
+                if (deletedCount > 0) {
+                    val updatedCount = (docCount - deletedCount).coerceAtLeast(0)
+                    deletes["count"] = updatedCount
+                    deletes["updatedAt"] = nowUtc
+                    regDoc.reference.update(deletes).await()
+                    if (regDoc.reference.id == targetRegistryRef.id) {
+                        targetDocExistingCount = updatedCount
+                    }
+                } else if (regDoc.reference.id == targetRegistryRef.id && !tokenAlreadyInTargetDoc) {
+                    targetDocExistingCount = docCount
+                }
+            }
+
+            val newCount = if (tokenAlreadyInTargetDoc) targetDocExistingCount else (targetDocExistingCount + 1)
+            targetRegistryRef.set(
+                mapOf(
+                    "tokens" to mapOf(cleanToken to tokenEntry),
+                    "count" to newCount,
+                    "updatedAt" to nowUtc
+                ),
+                SetOptions.merge()
+            ).await()
+        }
+
+        // 2. Update direct fcm_tokens/{uid} doc (replaces Android Admin token while preserving any webFcmToken)
+        val directDocRef = db.collection("fcm_tokens").document(uid)
+        val existingDirectSnap = runCatching { directDocRef.get().await() }.getOrNull()
+        val directUpdates = mutableMapOf<String, Any>(
+            "uid" to uid,
+            "email" to resolvedEmail,
+            "token" to cleanToken,
+            "fcmToken" to cleanToken,
+            "androidFcmToken" to cleanToken,
+            "androidAdminFcmToken" to cleanToken,
+            "platform" to "android_admin",
+            "deviceInfo" to deviceLabel,
+            "updatedAt" to nowUtc
+        )
+        if (isOwner) {
+            val prevDirectPlatform = existingDirectSnap?.getString("platform")?.lowercase().orEmpty()
+            val prevDirectDevice = existingDirectSnap?.getString("deviceInfo")?.lowercase().orEmpty()
+            val prevDirectToken = (existingDirectSnap?.getString("webFcmToken")
+                ?: existingDirectSnap?.getString("token")
+                ?: existingDirectSnap?.getString("fcmToken")).orEmpty().trim()
+            val prevWasWeb = existingDirectSnap?.getString("webFcmToken")?.isNotBlank() == true ||
+                (prevDirectToken.isNotBlank() && prevDirectToken != cleanToken && prevDirectPlatform != "android_admin" && prevDirectDevice != "android admin")
+            if (prevWasWeb && prevDirectToken.isNotBlank()) {
+                directUpdates["webFcmToken"] = prevDirectToken
+            }
+        }
+        directDocRef.set(directUpdates, SetOptions.merge()).await()
+
+        // 3. Update users/{uid}:
+        //    - For owner asmatn628@gmail.com: store Android Admin token in androidAdminFcmToken WITHOUT overwriting existing Web fcmToken!
+        val userUpdates = mutableMapOf<String, Any>(
+            "androidAdminFcmToken" to cleanToken,
+            "androidAdminFcmTokenUpdatedAt" to nowUtc,
+            "notification" to "yes",
+            "isFcmDisabled" to false,
+            "updatedAt" to nowUtc
+        )
+        if (isOwner) {
+            val existingUserFcmToken = existingUserSnap?.getString("fcmToken")?.trim().orEmpty()
+            val existingWebFcmToken = existingUserSnap?.getString("webFcmToken")?.trim().orEmpty()
+            if (existingUserFcmToken.isBlank()) {
+                // Only populate fcmToken if user doc has no token at all yet
+                userUpdates["fcmToken"] = cleanToken
+            } else if (existingWebFcmToken.isBlank() && existingUserFcmToken != cleanToken) {
+                // Explicitly preserve the existing Web token in webFcmToken too
+                userUpdates["webFcmToken"] = existingUserFcmToken
+            }
+        } else {
+            userUpdates["fcmToken"] = cleanToken
+        }
+        userDocRef.set(userUpdates, SetOptions.merge()).await()
+
         db.collection("chunk_meta").document("versions").set(
             mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
-        return token
+        return cleanToken
     }
 
     // ==================== INCOME, NOTIFICATIONS & SETTINGS ====================
