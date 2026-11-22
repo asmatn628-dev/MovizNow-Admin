@@ -11,6 +11,7 @@ if (file("google-services.json").exists()) {
 android {
     namespace = "com.moviznow.admin"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.moviznow.admin"
@@ -43,10 +44,13 @@ android {
     }
 
     buildTypes {
+        val fastTest = providers.gradleProperty("fastTest")
+            .map { it.equals("true", ignoreCase = true) }
+            .getOrElse(false)
         release {
-            val enableMinify = (project.findProperty("enableMinify") as? String)?.toBoolean() ?: true
-            isMinifyEnabled = enableMinify
-            isShrinkResources = enableMinify
+            isMinifyEnabled = !fastTest
+            isShrinkResources = !fastTest
+            isCrunchPngs = !fastTest
             ndk {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             }
@@ -57,8 +61,10 @@ android {
             )
         }
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            if (!fastTest) {
+                applicationIdSuffix = ".debug"
+                versionNameSuffix = "-debug"
+            }
         }
     }
 
