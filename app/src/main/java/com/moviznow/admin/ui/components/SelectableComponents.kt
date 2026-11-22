@@ -193,9 +193,6 @@ fun ExpiryDateSettingField(
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(enabled = enabled) {
                             onExpiryChange("")
-                            if (role != "owner" && role != "admin") {
-                                onStatusChange("pending")
-                            }
                         }
                 ) {
                     Text(
@@ -259,8 +256,6 @@ fun ExpiryDateSettingField(
                         val trimmed = next.trim()
                         if (trimmed.equals("Lifetime", ignoreCase = true)) {
                             onStatusChange("active")
-                        } else if (trimmed.isBlank()) {
-                            if (role != "owner" && role != "admin") onStatusChange("pending")
                         } else if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmed)) {
                             val exp = ChunkCodec.isUserExpired(trimmed) && role != "owner" && role != "admin"
                             onStatusChange(if (exp) "expired" else "active")

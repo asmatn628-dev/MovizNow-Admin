@@ -746,9 +746,7 @@ class AdminRepository {
             if (digits.isNotBlank()) "$digits@moviznow.com" else "user_${System.currentTimeMillis()}@moviznow.com"
         }
         val newUid = "u_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate) ?: run {
-            if (status == "active" && role != "owner" && role != "admin") ChunkCodec.addDaysToExpiryIso(null, 30) else null
-        }
+        val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
         val payload = buildMap<String, Any> {
             put("uid", newUid)
             put("email", cleanEmail)
