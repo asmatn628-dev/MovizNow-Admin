@@ -639,15 +639,15 @@ class AdminViewModel(
     }
 
     fun allowedDestinations(): List<AdminNavDestination> {
-        val role = _uiState.value.currentAdmin?.role ?: return emptyList()
+        val role = _uiState.value.currentAdmin?.role?.trim()?.lowercase(Locale.US) ?: return emptyList()
         val settings = _uiState.value.appSettings
-        val hidden = settings.hiddenAdminTabs
+        val normalizedHidden = settings.hiddenAdminTabs.map { it.trim().lowercase(Locale.US) }.toSet()
 
         val baseList = when (role) {
             "content_manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.CONTENT, AdminNavDestination.TAXONOMY, AdminNavDestination.ERROR_LINKS)
             "user_manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.USERS, AdminNavDestination.SELECTED_CONTENT)
             "manager" -> listOf(AdminNavDestination.DASHBOARD, AdminNavDestination.USERS, AdminNavDestination.SELECTED_CONTENT, AdminNavDestination.CONTENT, AdminNavDestination.TAXONOMY)
-            "owner" -> AdminNavDestination.entries
+            "owner", "admin", "super_admin", "superadmin" -> AdminNavDestination.entries
             else -> AdminNavDestination.entries.filter { it != AdminNavDestination.SETTINGS_SYNC }
         }
 
@@ -660,8 +660,11 @@ class AdminViewModel(
         }
         baseList.forEach { dest -> if (dest !in ordered) ordered.add(dest) }
 
-        return if (role == "owner") ordered else ordered.filterNot { dest ->
-            hidden.contains(dest.id) || hidden.contains(dest.name.lowercase(Locale.US))
+        return if (role == "owner" || role == "super_admin" || role == "superadmin") ordered else ordered.filterNot { dest ->
+            dest != AdminNavDestination.SETTINGS_SYNC && (
+                normalizedHidden.contains(dest.id.lowercase(Locale.US)) ||
+                normalizedHidden.contains(dest.name.lowercase(Locale.US))
+            )
         }
     }
 
@@ -2851,52 +2854,66 @@ class AdminViewModel(
         year: Int? = null,
         secondTitle: String? = null
     ): List<TmdbSearchResult> = coroutineScope {
-        val clean = query.replace(Regex("[^a-zA-Z0-9\\u00C0-\\u024F\\u0600-\\u06FF\\u0900-\\u097F\\s]"), " ")
+        fun cleanQuery(raw: String): String = raw
+            .replace(Regex("[^a-zA-Z0-9\\u00C0-\\u024F\\u0600-\\u06FF\\u0900-\\u097F\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .ifBlank { query.trim() }
-        if (clean.isBlank()) return@coroutineScope emptyList()
+            .ifBlank { raw.trim() }
+
+        val queriesToRun = listOfNotNull(
+            query.trim().takeIf { it.isNotBlank() }?.let { cleanQuery(it) },
+            secondTitle?.trim()?.takeIf { it.isNotBlank() }?.let { cleanQuery(it) }
+        ).distinctBy { it.lowercase(Locale.US) }
+        if (queriesToRun.isEmpty()) return@coroutineScope emptyList()
 
         val seen = LinkedHashMap<String, TmdbSearchResult>()
         fun addAll(items: List<TmdbSearchResult>) {
-            items.forEach { it ->
-                val k = "${it.type}_${it.id}"
-                if (!seen.containsKey(k)) seen[k] = it
+            items.forEach { item ->
+                val k = "${item.type}_${item.id}"
+                if (!seen.containsKey(k)) seen[k] = item
             }
         }
 
-        val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<TmdbSearchResult>>>()
-        if (type == "all" || type == "multi" || type == "movie") {
-            tasks.add(async { ApiClient.searchTmdb(clean, "movie", year).getOrDefault(emptyList()) })
+        suspend fun runBatch(qList: List<String>, y: Int?) {
+            val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<TmdbSearchResult>>>()
+            qList.forEach { q ->
+                if (type == "all" || type == "multi" || type == "movie") {
+                    tasks.add(async { ApiClient.searchTmdb(q, "movie", y).getOrDefault(emptyList()) })
+                }
+                if (type == "all" || type == "multi" || type == "series" || type == "tv") {
+                    tasks.add(async { ApiClient.searchTmdb(q, "tv", y).getOrDefault(emptyList()) })
+                }
+            }
+            tasks.awaitAll().forEach { addAll(it) }
         }
-        if (type == "all" || type == "multi" || type == "series" || type == "tv") {
-            tasks.add(async { ApiClient.searchTmdb(clean, "tv", year).getOrDefault(emptyList()) })
-        }
-        tasks.awaitAll().forEach { addAll(it) }
+
+        runBatch(queriesToRun, year)
 
         if (seen.isEmpty() && year != null) {
-            val fbTasks = mutableListOf<kotlinx.coroutines.Deferred<List<TmdbSearchResult>>>()
-            if (type == "all" || type == "multi" || type == "movie") {
-                fbTasks.add(async { ApiClient.searchTmdb(clean, "movie", null).getOrDefault(emptyList()) })
-            }
-            if (type == "all" || type == "multi" || type == "series" || type == "tv") {
-                fbTasks.add(async { ApiClient.searchTmdb(clean, "tv", null).getOrDefault(emptyList()) })
-            }
-            fbTasks.awaitAll().forEach { addAll(it) }
+            runBatch(queriesToRun, null)
         }
 
         if (seen.isEmpty()) {
-            addAll(ApiClient.searchTmdb(clean, "multi", null).getOrDefault(emptyList()))
+            val splitBase = query.split(Regex("[:\\-/\\(|\\–]")).firstOrNull()?.trim().orEmpty()
+            val cleanedSplit = cleanQuery(splitBase)
+            if (cleanedSplit.length >= 2 && !cleanedSplit.equals(queriesToRun.first(), ignoreCase = true)) {
+                runBatch(listOf(cleanedSplit), null)
+            }
         }
 
-        val ranked = ChunkCodec.rankTMDBResults(
+        if (seen.isEmpty()) {
+            queriesToRun.forEach { q ->
+                addAll(ApiClient.searchTmdb(q, "multi", null).getOrDefault(emptyList()))
+            }
+        }
+
+        ChunkCodec.rankTMDBResults(
             results = seen.values.toList(),
             searchTitle = query,
             searchYear = year?.toString(),
             forceType = if (type == "multi") "all" else type,
             searchSecondTitle = secondTitle
         )
-        ranked
     }
 
     fun searchTmdb(query: String, type: String = "multi", year: Int? = null, secondTitle: String? = null) {
@@ -2920,58 +2937,188 @@ class AdminViewModel(
         _uiState.update { it.copy(tmdbResults = emptyList()) }
     }
 
-    fun masterFetchTmdbDetails(tmdbId: Int, type: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSearchingTmdb = true) }
-            val detailRes = ApiClient.getTmdbFullDetails(tmdbId, type)
-            detailRes.onSuccess { details ->
-                var finalDetails = details
-                // OMDB IMDb rating enrichment
-                if (!finalDetails.imdbId.isNullOrBlank()) {
-                    val omdbRating = ApiClient.fetchOmdbRating(finalDetails.imdbId!!)
-                    if (!omdbRating.isNullOrBlank()) {
-                        finalDetails = finalDetails.copy(voteAverage = omdbRating)
-                    }
-                }
-                // Trailer fallback waterfall: TMDB -> KinoCheck -> YouTube multi-option
-                if (finalDetails.trailerUrl.isNullOrBlank()) {
-                    val kc = ApiClient.fetchKinocheckTrailer(tmdbId, type)
-                    if (kc != null) {
-                        finalDetails = finalDetails.copy(
-                            trailerUrl = kc.first,
-                            trailerTitle = kc.second,
-                            trailerSource = "kinocheck"
-                        )
-                    } else {
-                        val ytOpts = ApiClient.searchYoutubeOptions(finalDetails.title, finalDetails.type)
-                        if (ytOpts.isNotEmpty()) {
-                            finalDetails = finalDetails.copy(
-                                trailerUrl = ytOpts.first().url,
-                                trailerTitle = ytOpts.first().title,
-                                trailerSource = "youtube",
-                                youtubeTrailerOptions = ytOpts
-                            )
-                        }
-                    }
-                }
-                val seasons = if (finalDetails.type == "series") {
-                    ApiClient.getTmdbTvSeasons(tmdbId).getOrDefault(emptyList())
-                } else emptyList()
-                _uiState.update { it.copy(isSearchingTmdb = false) }
-                onDone(finalDetails, seasons)
-            }.onFailure { err ->
-                _uiState.update { it.copy(isSearchingTmdb = false) }
-                showToast("Master Fetch failed: ${err.message}")
-            }
+    private fun resolveUnifiedSecondTitle(
+        primaryTitle: String,
+        tmdbAltTitle: String?,
+        inputTitle: String?,
+        inputSecondTitle: String?
+    ): String? {
+        val cleanPrimary = primaryTitle.trim()
+        val trimmedInput = inputTitle?.trim().orEmpty()
+        val trimmedSecond = inputSecondTitle?.trim().orEmpty()
+        val cleanAlt = tmdbAltTitle?.trim().orEmpty()
+
+        fun normWords(s: String): Set<String> = s.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+            .toSet()
+
+        val primaryWords = normWords(cleanPrimary)
+        val inputWords = normWords(trimmedInput)
+        val hasWordOverlap = primaryWords.isNotEmpty() && inputWords.isNotEmpty() && primaryWords.any { it in inputWords }
+
+        val candidate: String? = when {
+            trimmedInput.isNotBlank() &&
+                !trimmedInput.equals(cleanPrimary, ignoreCase = true) &&
+                !hasWordOverlap &&
+                ApiClient.isLatinString(trimmedInput) -> trimmedInput
+            cleanAlt.isNotBlank() && !cleanAlt.equals(cleanPrimary, ignoreCase = true) && ApiClient.isLatinString(cleanAlt) -> cleanAlt
+            trimmedSecond.isNotBlank() && !trimmedSecond.equals(cleanPrimary, ignoreCase = true) && ApiClient.isLatinString(trimmedSecond) -> trimmedSecond
+            trimmedInput.isNotBlank() && !trimmedInput.equals(cleanPrimary, ignoreCase = true) && ApiClient.isLatinString(trimmedInput) -> trimmedInput
+            else -> null
+        }
+
+        return candidate?.takeIf {
+            it.isNotBlank() && !it.equals(cleanPrimary, ignoreCase = true) && ApiClient.isLatinString(it)
         }
     }
 
-    fun masterFetchByImdb(imdbUrlOrId: String, forceType: String? = null, onDone: (TmdbSearchResult, List<Season>) -> Unit) {
-        if (imdbUrlOrId.isBlank()) return
+    private suspend fun enrichTmdbDetailsInternal(
+        tmdbId: Int,
+        type: String,
+        inputTitle: String? = null,
+        inputSecondTitle: String? = null,
+        fetchSeasons: Boolean = true
+    ): Result<Pair<TmdbSearchResult, List<Season>>> = coroutineScope {
+        val detailRes = ApiClient.getTmdbFullDetails(tmdbId, type)
+        val details = detailRes.getOrElse { return@coroutineScope Result.failure(it) }
+
+        val omdbDeferred = async {
+            val imdb = details.imdbId
+            if (!imdb.isNullOrBlank()) ApiClient.fetchOmdbRating(imdb) else null
+        }
+        val seasonsDeferred = async {
+            if (fetchSeasons && details.type == "series") {
+                ApiClient.getTmdbTvSeasons(tmdbId).getOrDefault(emptyList())
+            } else emptyList()
+        }
+        val kcDeferred = async {
+            if (details.trailerUrl.isNullOrBlank()) {
+                ApiClient.fetchKinocheckTrailer(tmdbId, details.type)
+            } else null
+        }
+        val oembedDeferred = async {
+            val tUrl = details.trailerUrl
+            if (!tUrl.isNullOrBlank() && details.trailerTitle.isNullOrBlank()) {
+                ApiClient.fetchYoutubeVideoTitle(tUrl)
+            } else null
+        }
+
+        var finalDetails = details
+        val omdbRating = omdbDeferred.await()
+        if (!omdbRating.isNullOrBlank()) {
+            val formatted = if (omdbRating.contains("/")) omdbRating else "$omdbRating/10"
+            finalDetails = finalDetails.copy(voteAverage = formatted)
+        } else if (finalDetails.voteAverage.isNotBlank() && !finalDetails.voteAverage.contains("/")) {
+            finalDetails = finalDetails.copy(voteAverage = "${finalDetails.voteAverage}/10")
+        }
+
+        val oembedTitle = oembedDeferred.await()
+        if (!oembedTitle.isNullOrBlank()) {
+            finalDetails = finalDetails.copy(trailerTitle = oembedTitle)
+        }
+
+        if (finalDetails.trailerUrl.isNullOrBlank()) {
+            val kc = kcDeferred.await()
+            if (kc != null) {
+                finalDetails = finalDetails.copy(
+                    trailerUrl = kc.first,
+                    trailerTitle = kc.second,
+                    trailerSource = "kinocheck"
+                )
+            } else {
+                val ytOpts = ApiClient.searchYoutubeOptions(finalDetails.title, finalDetails.type)
+                if (ytOpts.isNotEmpty()) {
+                    finalDetails = finalDetails.copy(
+                        trailerUrl = ytOpts.first().url,
+                        trailerTitle = ytOpts.first().title,
+                        trailerSource = "youtube",
+                        youtubeTrailerOptions = ytOpts
+                    )
+                }
+            }
+        }
+
+        val resolvedSecond = resolveUnifiedSecondTitle(
+            primaryTitle = finalDetails.title,
+            tmdbAltTitle = finalDetails.secondTitle,
+            inputTitle = inputTitle,
+            inputSecondTitle = inputSecondTitle
+        )
+        finalDetails = finalDetails.copy(secondTitle = resolvedSecond)
+
+        Result.success(finalDetails to seasonsDeferred.await())
+    }
+
+    fun masterFetchTmdbDetails(
+        tmdbId: Int,
+        type: String,
+        inputTitle: String? = null,
+        inputSecondTitle: String? = null,
+        onDone: (TmdbSearchResult, List<Season>) -> Unit
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSearchingTmdb = true) }
-            ApiClient.findTmdbByImdb(imdbUrlOrId, forceType).onSuccess { found ->
-                masterFetchTmdbDetails(found.id, found.type, onDone)
+            enrichTmdbDetailsInternal(tmdbId, type, inputTitle, inputSecondTitle, fetchSeasons = true)
+                .onSuccess { (finalDetails, seasons) ->
+                    _uiState.update { it.copy(isSearchingTmdb = false) }
+                    onDone(finalDetails, seasons)
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isSearchingTmdb = false) }
+                    showToast("Master Fetch failed: ${err.message}")
+                }
+        }
+    }
+
+    fun masterFetchTmdbDetails(tmdbId: Int, type: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) =
+        masterFetchTmdbDetails(tmdbId, type, null, null, onDone)
+
+    fun masterFetchByImdb(
+        imdbUrlOrId: String,
+        forceType: String? = null,
+        inputTitle: String? = null,
+        inputSecondTitle: String? = null,
+        onDone: (TmdbSearchResult, List<Season>) -> Unit
+    ) {
+        val raw = imdbUrlOrId.trim()
+        if (raw.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingTmdb = true) }
+            val numericId = Regex("^\\d+$").find(raw)?.value?.toIntOrNull()
+            if (numericId != null) {
+                val primaryType = if (forceType == "series" || forceType == "tv") "tv" else "movie"
+                val firstTry = enrichTmdbDetailsInternal(numericId, primaryType, inputTitle, inputSecondTitle)
+                if (firstTry.isSuccess) {
+                    val (d, s) = firstTry.getOrThrow()
+                    _uiState.update { it.copy(isSearchingTmdb = false) }
+                    onDone(d, s)
+                    return@launch
+                }
+                if (forceType == null || forceType == "all") {
+                    val altType = if (primaryType == "movie") "tv" else "movie"
+                    val secondTry = enrichTmdbDetailsInternal(numericId, altType, inputTitle, inputSecondTitle)
+                    if (secondTry.isSuccess) {
+                        val (d, s) = secondTry.getOrThrow()
+                        _uiState.update { it.copy(isSearchingTmdb = false) }
+                        onDone(d, s)
+                        return@launch
+                    }
+                }
+                _uiState.update { it.copy(isSearchingTmdb = false) }
+                showToast("TMDB ID $numericId not found")
+                return@launch
+            }
+
+            ApiClient.findTmdbByImdb(raw, forceType).onSuccess { found ->
+                enrichTmdbDetailsInternal(found.id, found.type, inputTitle, inputSecondTitle)
+                    .onSuccess { (d, s) ->
+                        _uiState.update { it.copy(isSearchingTmdb = false) }
+                        onDone(d, s)
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(isSearchingTmdb = false) }
+                        showToast("Master Fetch failed: ${err.message}")
+                    }
             }.onFailure { err ->
                 _uiState.update { it.copy(isSearchingTmdb = false) }
                 showToast("IMDb lookup failed: ${err.message}")
@@ -2979,8 +3126,11 @@ class AdminViewModel(
         }
     }
 
+    fun masterFetchByImdb(imdbUrlOrId: String, forceType: String? = null, onDone: (TmdbSearchResult, List<Season>) -> Unit) =
+        masterFetchByImdb(imdbUrlOrId, forceType, null, null, onDone)
+
     fun masterFetchByImdb(imdbUrlOrId: String, onDone: (TmdbSearchResult, List<Season>) -> Unit) =
-        masterFetchByImdb(imdbUrlOrId, null, onDone)
+        masterFetchByImdb(imdbUrlOrId, null, null, null, onDone)
 
     fun findYoutubeTrailer(title: String, onResult: (String, String?) -> Unit) {
         if (title.isBlank()) return
@@ -4229,6 +4379,111 @@ class AdminViewModel(
         }
     }
 
+    private fun buildBatchReviewItem(
+        id: String,
+        originalQuery: String,
+        cleanTitle: String,
+        year: Int?,
+        wf: WaterfallSearchResult
+    ): BatchReviewItem {
+        val stateVal = _uiState.value
+        val tmdb = wf.tmdbData
+        val resolvedTitle = tmdb?.title?.ifBlank { cleanTitle } ?: cleanTitle
+        val isSeriesQuery = Regex("(?i)\\b(s\\d{1,2}|season\\s*\\d+|e\\d{1,2}|complete\\s+series)\\b").containsMatchIn(originalQuery)
+        val hasSeriesLinks = wf.links.any { it.season != null || it.episode != null || it.isFullSeasonZip || it.isFullSeasonMkv }
+        val resolvedType = when {
+            tmdb?.type == "series" -> "series"
+            isSeriesQuery || hasSeriesLinks -> "series"
+            else -> tmdb?.type ?: "movie"
+        }
+
+        val mappedGenreIds = (tmdb?.genres ?: emptyList()).mapNotNull { gName ->
+            stateVal.genres.firstOrNull { it.name.equals(gName, true) || it.name.contains(gName, true) || gName.contains(it.name, true) }?.id
+        }.distinct()
+
+        val allLangLabels = (wf.detectedLanguages + (tmdb?.languages ?: emptyList())).distinct()
+        val mappedLanguageIds = allLangLabels.mapNotNull { lName ->
+            stateVal.languages.firstOrNull {
+                it.name.equals(lName, true) ||
+                    lName.contains(it.name, true) ||
+                    (it.name.equals("Hindi", true) && lName.contains("dual", true))
+            }?.id
+        }.distinct()
+
+        val mappedQualityId = wf.printQuality?.let { pq ->
+            stateVal.qualities.firstOrNull {
+                it.name.equals(pq, true) || it.name.contains(pq, true) || pq.contains(it.name, true)
+            }?.id
+        }
+
+        val groupedSeasons = if (resolvedType == "series" && hasSeriesLinks) {
+            val bySeason = wf.links.groupBy { it.season ?: 1 }
+            bySeason.entries.sortedBy { it.key }.map { (sNum, sLinks) ->
+                val fullLinks = sLinks.filter { it.episode == null || it.isFullSeasonZip || it.isFullSeasonMkv }
+                val epLinks = sLinks.filter { it.episode != null && !it.isFullSeasonZip && !it.isFullSeasonMkv }
+                val episodes = epLinks.groupBy { it.episode!! }.entries.sortedBy { it.key }.map { (epNum, eLinks) ->
+                    Episode(
+                        id = "e${sNum}_${epNum}",
+                        episodeNumber = epNum,
+                        title = "Episode $epNum",
+                        links = eLinks
+                    )
+                }
+                val zipLinks = fullLinks.filter { it.isFullSeasonZip || it.url.contains(".zip", true) }
+                val mkvLinks = fullLinks.filterNot { it.isFullSeasonZip || it.url.contains(".zip", true) }
+                Season(
+                    id = "s$sNum",
+                    seasonNumber = sNum,
+                    title = "Season $sNum",
+                    year = tmdb?.year ?: year,
+                    isFullSeasonMkv = mkvLinks.isNotEmpty(),
+                    zipLinks = zipLinks,
+                    mkvLinks = mkvLinks,
+                    episodes = episodes
+                )
+            }
+        } else emptyList()
+
+        val dup = stateVal.contentList.firstOrNull {
+            it.title.equals(resolvedTitle, true) && (year == null || it.year == year || kotlin.math.abs(it.year - year) <= 1)
+        }
+        return BatchReviewItem(
+            id = id,
+            originalQuery = originalQuery,
+            sourceTitle = resolvedTitle,
+            title = resolvedTitle,
+            secondTitle = tmdb?.secondTitle,
+            year = tmdb?.year ?: year ?: 2026,
+            type = resolvedType,
+            imdbId = tmdb?.imdbId,
+            tmdbId = tmdb?.id,
+            posterUrl = tmdb?.posterUrl.orEmpty(),
+            backdropUrl = tmdb?.backdropUrl,
+            description = tmdb?.overview.orEmpty(),
+            cast = tmdb?.cast.orEmpty(),
+            genreIds = mappedGenreIds,
+            languageIds = mappedLanguageIds,
+            qualityId = mappedQualityId,
+            runtime = tmdb?.runtime,
+            country = tmdb?.country,
+            imdbRating = tmdb?.voteAverage,
+            releaseDate = tmdb?.releaseDate,
+            trailerUrl = tmdb?.trailerUrl.orEmpty(),
+            trailerTitle = tmdb?.trailerTitle,
+            sampleUrl = wf.sampleUrl,
+            ottPlatform = tmdb?.ottPlatform,
+            subtitles = wf.subtitles,
+            links = if (groupedSeasons.isNotEmpty()) emptyList() else wf.links,
+            seasons = groupedSeasons,
+            isComplete = wf.isComplete,
+            providerUsed = wf.providerUsed,
+            isDuplicate = dup != null,
+            existingContentId = dup?.id,
+            yearWarning = (year != null && tmdb != null && kotlin.math.abs(tmdb.year - year) > 1),
+            selected = wf.links.isNotEmpty()
+        )
+    }
+
     fun runWaterfallBatchImport(queriesRaw: String) {
         val lines = queriesRaw.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return
@@ -4244,41 +4499,15 @@ class AdminViewModel(
             val reviewList = mutableListOf<BatchReviewItem>()
             for ((idx, line) in lines.withIndex()) {
                 val (cleanTitle, year) = ChunkCodec.extractTitleAndYear(line)
+                val hintedType = if (Regex("(?i)\\b(s\\d{1,2}|season\\s*\\d+|e\\d{1,2})\\b").containsMatchIn(line)) "series" else "all"
                 _uiState.update { it.copy(linkCheckerLogs = it.linkCheckerLogs + "[${idx + 1}/${lines.size}] Searching: $cleanTitle (${year ?: "Any"})") }
-                val wf = executeWaterfallSearchInternal(cleanTitle, year, "movie", stopAfterFound = false)
-                val tmdb = wf.tmdbData
-                val dup = _uiState.value.contentList.firstOrNull {
-                    it.title.equals(tmdb?.title ?: cleanTitle, true) && (year == null || it.year == year || kotlin.math.abs(it.year - year) <= 1)
-                }
-                val item = BatchReviewItem(
+                val wf = executeWaterfallSearchInternal(cleanTitle, year, hintedType, stopAfterFound = false)
+                val item = buildBatchReviewItem(
                     id = "br_${System.currentTimeMillis()}_$idx",
                     originalQuery = line,
-                    sourceTitle = tmdb?.title ?: cleanTitle,
-                    title = tmdb?.title ?: cleanTitle,
-                    year = tmdb?.year ?: year ?: 2026,
-                    type = tmdb?.type ?: "movie",
-                    imdbId = tmdb?.imdbId,
-                    tmdbId = tmdb?.id,
-                    posterUrl = tmdb?.posterUrl.orEmpty(),
-                    backdropUrl = tmdb?.backdropUrl,
-                    description = tmdb?.overview.orEmpty(),
-                    cast = tmdb?.cast.orEmpty(),
-                    runtime = tmdb?.runtime,
-                    country = tmdb?.country,
-                    imdbRating = tmdb?.voteAverage,
-                    releaseDate = tmdb?.releaseDate,
-                    trailerUrl = tmdb?.trailerUrl.orEmpty(),
-                    trailerTitle = tmdb?.trailerTitle,
-                    sampleUrl = wf.sampleUrl,
-                    ottPlatform = tmdb?.ottPlatform,
-                    subtitles = wf.subtitles,
-                    links = wf.links,
-                    isComplete = wf.isComplete,
-                    providerUsed = wf.providerUsed,
-                    isDuplicate = dup != null,
-                    existingContentId = dup?.id,
-                    yearWarning = (year != null && tmdb != null && kotlin.math.abs(tmdb.year - year) > 1),
-                    selected = wf.links.isNotEmpty()
+                    cleanTitle = cleanTitle,
+                    year = year,
+                    wf = wf
                 )
                 reviewList.add(item)
                 _uiState.update {
@@ -4304,14 +4533,18 @@ class AdminViewModel(
         stopAfterFound: Boolean
     ): WaterfallSearchResult {
         val logs = mutableListOf<String>()
-        val tmdbHit = ApiClient.searchTmdb(cleanTitle, if (type == "series") "tv" else "multi").getOrNull()
-            ?.let { list -> list.firstOrNull { year == null || it.year == year } ?: list.firstOrNull() }
+        val rankedHits = searchTmdbRankedInternal(cleanTitle, type, year, null)
+        val tmdbHit = rankedHits.firstOrNull()
         val tmdbDetails = if (tmdbHit != null) {
-            ApiClient.getTmdbFullDetails(tmdbHit.id, tmdbHit.type).getOrNull() ?: tmdbHit
+            enrichTmdbDetailsInternal(
+                tmdbId = tmdbHit.id,
+                type = tmdbHit.type,
+                inputTitle = cleanTitle,
+                fetchSeasons = false
+            ).getOrNull()?.first ?: tmdbHit
         } else null
         val queryTitle = tmdbDetails?.title ?: cleanTitle
         val queryYear = tmdbDetails?.year ?: year
-        val targetType = tmdbDetails?.type ?: type
         val d = _uiState.value.domainSettings
 
         val stages = listOf(
@@ -4434,40 +4667,14 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningLinkChecker = true, linkCheckerLogs = it.linkCheckerLogs + "Extra query: $trimmed") }
             val (cleanTitle, year) = ChunkCodec.extractTitleAndYear(trimmed)
-            val wf = executeWaterfallSearchInternal(cleanTitle, year, "movie", stopAfterFound = false)
-            val tmdb = wf.tmdbData
-            val dup = _uiState.value.contentList.firstOrNull {
-                it.title.equals(tmdb?.title ?: cleanTitle, true) && (year == null || it.year == year || kotlin.math.abs(it.year - year) <= 1)
-            }
-            val item = BatchReviewItem(
+            val hintedType = if (Regex("(?i)\\b(s\\d{1,2}|season\\s*\\d+|e\\d{1,2})\\b").containsMatchIn(trimmed)) "series" else "all"
+            val wf = executeWaterfallSearchInternal(cleanTitle, year, hintedType, stopAfterFound = false)
+            val item = buildBatchReviewItem(
                 id = "br_${System.currentTimeMillis()}_extra",
                 originalQuery = trimmed,
-                sourceTitle = tmdb?.title ?: cleanTitle,
-                title = tmdb?.title ?: cleanTitle,
-                year = tmdb?.year ?: year ?: 2026,
-                type = tmdb?.type ?: "movie",
-                imdbId = tmdb?.imdbId,
-                tmdbId = tmdb?.id,
-                posterUrl = tmdb?.posterUrl.orEmpty(),
-                backdropUrl = tmdb?.backdropUrl,
-                description = tmdb?.overview.orEmpty(),
-                cast = tmdb?.cast.orEmpty(),
-                runtime = tmdb?.runtime,
-                country = tmdb?.country,
-                imdbRating = tmdb?.voteAverage,
-                releaseDate = tmdb?.releaseDate,
-                trailerUrl = tmdb?.trailerUrl.orEmpty(),
-                trailerTitle = tmdb?.trailerTitle,
-                sampleUrl = wf.sampleUrl,
-                ottPlatform = tmdb?.ottPlatform,
-                subtitles = wf.subtitles,
-                links = wf.links,
-                isComplete = wf.isComplete,
-                providerUsed = wf.providerUsed,
-                isDuplicate = dup != null,
-                existingContentId = dup?.id,
-                yearWarning = (year != null && tmdb != null && kotlin.math.abs(tmdb.year - year) > 1),
-                selected = wf.links.isNotEmpty()
+                cleanTitle = cleanTitle,
+                year = year,
+                wf = wf
             )
             _uiState.update {
                 it.copy(

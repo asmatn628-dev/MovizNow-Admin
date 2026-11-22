@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -243,12 +244,13 @@ fun LinkCheckerModalDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .fillMaxHeight(0.92f)
+                .padding(8.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -307,7 +309,8 @@ fun LinkCheckerModalDialog(
                 if (activeSection == 0) {
                     Column(
                         modifier = Modifier
-                            .heightIn(max = 530.dp)
+                            .weight(1f)
+                            .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -369,7 +372,7 @@ fun LinkCheckerModalDialog(
                                 value = inputText,
                                 onValueChange = { inputText = it },
                                 label = {
-                                    Text(
+                                    SingleLineFieldLabel(
                                         if (inputMode == "urls") "Paste HubCloud / MDrive / Download URLs"
                                         else "Enter Movie/Series Titles (one per line)"
                                     )
@@ -931,7 +934,12 @@ fun LinkCheckerModalDialog(
                     }
                 } else {
                     // Provider Explorer
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("FilmyGo", "MoviesDrive", "HDHub4U", "SkyMoviesHD", "FilmyFly").forEach { prov ->
                                 FilterChip(
@@ -1358,7 +1366,7 @@ fun LinkCheckerModalDialog(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(270.dp),
+                                    .weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(filteredPosts.chunked(2)) { pair ->
@@ -1439,7 +1447,7 @@ fun LinkCheckerModalDialog(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(270.dp),
+                                    .weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 items(filteredPosts) { post ->
@@ -1685,12 +1693,13 @@ fun BatchReviewDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .fillMaxHeight(0.92f)
+                .padding(10.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Batch Review (${items.size} items)", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -1704,7 +1713,7 @@ fun BatchReviewDialog(
                     OutlinedTextField(
                         value = extraQuery,
                         onValueChange = { extraQuery = it },
-                        label = { Text("Add Extra Title (e.g. Movie 2025)") },
+                        label = { SingleLineFieldLabel("Add Extra Title (e.g. Movie 2025)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -1726,75 +1735,112 @@ fun BatchReviewDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(370.dp),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(items, key = { it.id }) { item ->
                         val isExpanded = expandedIds.contains(item.id)
+                        val missingYear = item.year <= 1900
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MovizColors.BgElevated,
                             border = BorderStroke(
                                 1.dp,
                                 when {
-                                    item.yearWarning -> MovizColors.Red.copy(alpha = 0.55f)
-                                    item.isDuplicate -> MovizColors.Amber.copy(alpha = 0.5f)
+                                    missingYear || item.yearWarning -> MovizColors.Red.copy(alpha = 0.6f)
+                                    item.isDuplicate -> MovizColors.Amber.copy(alpha = 0.55f)
                                     else -> MovizColors.Border
                                 }
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Checkbox(
                                         checked = item.selected,
                                         onCheckedChange = { onUpdateItem(item.copy(selected = it)) },
-                                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+                                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald),
+                                        modifier = Modifier.size(28.dp)
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    if (item.posterUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = item.posterUrl,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .width(42.dp)
+                                                .height(60.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            val nextType = if (item.type == "series") "movie" else "series"
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = (if (item.type == "series") MovizColors.Purple else MovizColors.Sky).copy(alpha = 0.18f),
+                                                border = BorderStroke(1.dp, (if (item.type == "series") MovizColors.Purple else MovizColors.Sky).copy(alpha = 0.5f)),
+                                                modifier = Modifier.clickable { onUpdateItem(item.copy(type = nextType)) }
+                                            ) {
+                                                Text(
+                                                    text = "${item.type.uppercase()} ✎",
+                                                    color = if (item.type == "series") MovizColors.Purple else MovizColors.Sky,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
                                             StatusBadge(text = item.providerUsed.ifBlank { "No Provider" }, color = MovizColors.Sky)
                                             StatusBadge(
-                                                text = if (item.type == "series") "${item.seasons.size} season(s)" else "${item.links.size} links",
+                                                text = if (item.type == "series" && item.seasons.isNotEmpty()) "${item.seasons.size} season(s)" else "${item.links.size} links",
                                                 color = if (item.links.isNotEmpty() || item.seasons.isNotEmpty()) MovizColors.Emerald else MovizColors.Red
                                             )
+                                            if (item.languageIds.isNotEmpty()) StatusBadge(text = "${item.languageIds.size} lang", color = MovizColors.Cyan)
+                                            if (!item.qualityId.isNullOrBlank()) StatusBadge(text = "QUALITY", color = MovizColors.Emerald)
                                             if (item.isDuplicate) StatusBadge(text = "DUPLICATE", color = MovizColors.Amber)
-                                            if (item.yearWarning) StatusBadge(text = "YEAR MISMATCH", color = MovizColors.Red)
+                                            if (missingYear) StatusBadge(text = "YEAR REQUIRED", color = MovizColors.Red)
+                                            else if (item.yearWarning) StatusBadge(text = "YEAR MISMATCH", color = MovizColors.Red)
                                             if (item.subtitles) StatusBadge(text = "SUB", color = MovizColors.Purple)
                                             if (item.isComplete) StatusBadge(text = "720p+1080p", color = MovizColors.Emerald)
                                         }
-                                        Text("Query: ${item.originalQuery}", color = MovizColors.TextMuted, fontSize = 10.sp)
+                                        if (!item.secondTitle.isNullOrBlank()) {
+                                            Text("Alt: ${item.secondTitle}", color = MovizColors.Sky, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text("Query: ${item.originalQuery}", color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    IconButton(
-                                        onClick = { expandedIds = if (isExpanded) expandedIds - item.id else expandedIds + item.id },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = "Details", tint = MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { onRemoveItem(item.id) }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Remove", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        IconButton(
+                                            onClick = { expandedIds = if (isExpanded) expandedIds - item.id else expandedIds + item.id },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = "Details", tint = MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onRemoveItem(item.id) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedTextField(
                                         value = item.title,
                                         onValueChange = { onUpdateItem(item.copy(title = it)) },
-                                        label = { Text("Title") },
+                                        label = { SingleLineFieldLabel("Title") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1.5f)
                                     )
                                     OutlinedTextField(
-                                        value = item.year.toString(),
-                                        onValueChange = { onUpdateItem(item.copy(year = it.toIntOrNull() ?: item.year)) },
-                                        label = { Text("Year") },
+                                        value = if (item.year > 0) item.year.toString() else "",
+                                        onValueChange = { raw ->
+                                            val digits = raw.filter { it.isDigit() }.take(4)
+                                            onUpdateItem(item.copy(year = digits.toIntOrNull() ?: 0))
+                                        },
+                                        label = { SingleLineFieldLabel("Year") },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         modifier = Modifier.weight(0.7f)
                                     )
                                 }
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("movie", "series").forEach { t ->
-                                        FilterChip(selected = item.type == t, onClick = { onUpdateItem(item.copy(type = t)) }, label = { Text(t.uppercase(), fontSize = 10.sp) })
-                                    }
                                     listOf("published", "draft", "selected_content").forEach { st ->
                                         FilterChip(selected = item.status == st, onClick = { onUpdateItem(item.copy(status = st)) }, label = { Text(st.replace("_", " ").uppercase(), fontSize = 10.sp) })
                                     }
@@ -1810,7 +1856,8 @@ fun BatchReviewDialog(
                                     if (item.seasons.isNotEmpty()) {
                                         Text("Seasons (${item.seasons.size}):", color = MovizColors.Sky, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         item.seasons.forEach { s ->
-                                            Text("• S${s.seasonNumber}: ${s.zipLinks.size} ZIP, ${s.mkvLinks.size} MKV, ${s.episodes.size} eps", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                            val packCount = s.zipLinks.size + s.mkvLinks.size
+                                            Text("• S${s.seasonNumber}: $packCount pack link(s), ${s.episodes.size} episode(s)", color = MovizColors.TextSecondary, fontSize = 10.sp)
                                         }
                                     }
                                     item.error?.let { err ->
@@ -1872,12 +1919,12 @@ fun DomainSettingsDialog(
                     IconButton(onClick = onDismiss, enabled = !isSaving) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
-                OutlinedTextField(value = hubcloud, onValueChange = { hubcloud = it }, label = { Text("HubCloud Active Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = filmygo, onValueChange = { filmygo = it }, label = { Text("FilmyGo / FilmyCab Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = moviesdrive, onValueChange = { moviesdrive = it }, label = { Text("MoviesDrive Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = hdhub4u, onValueChange = { hdhub4u = it }, label = { Text("HDHub4U Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = skymovies, onValueChange = { skymovies = it }, label = { Text("SkyMoviesHD Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = filmyfly, onValueChange = { filmyfly = it }, label = { Text("FilmyFly Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = hubcloud, onValueChange = { hubcloud = it }, label = { SingleLineFieldLabel("HubCloud Active Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = filmygo, onValueChange = { filmygo = it }, label = { SingleLineFieldLabel("FilmyGo / FilmyCab Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = moviesdrive, onValueChange = { moviesdrive = it }, label = { SingleLineFieldLabel("MoviesDrive Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = hdhub4u, onValueChange = { hdhub4u = it }, label = { SingleLineFieldLabel("HDHub4U Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = skymovies, onValueChange = { skymovies = it }, label = { SingleLineFieldLabel("SkyMoviesHD Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = filmyfly, onValueChange = { filmyfly = it }, label = { SingleLineFieldLabel("FilmyFly Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(

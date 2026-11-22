@@ -2716,17 +2716,28 @@ class AdminRepository {
 
     @Suppress("UNCHECKED_CAST")
     fun parseAppSettingsFromData(data: Map<String, Any?>): AppSettings {
-        val banks = (data["bankAccounts"] as? List<*>)?.mapNotNull { item ->
-            val m = item as? Map<*, *> ?: return@mapNotNull null
+        val banks = (data["bankAccounts"] as? List<*>)?.mapIndexedNotNull { idx, item ->
+            val m = item as? Map<*, *> ?: return@mapIndexedNotNull null
+            val num = m["accountNumber"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: m["number"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: m["accountNo"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: ""
+            val title = m["accountTitle"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: m["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: ""
+            val col = m["color"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: m["labelColor"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: "#10B981"
             BankAccount(
-                id = m["id"]?.toString().orEmpty(),
-                name = m["name"]?.toString().orEmpty(),
-                accountNumber = m["accountNumber"]?.toString().orEmpty(),
-                accountTitle = m["accountTitle"]?.toString().orEmpty(),
-                color = m["color"]?.toString() ?: "#10B981",
-                labelColor = m["labelColor"]?.toString(),
-                textColor = m["textColor"]?.toString(),
-                iconUrl = m["iconUrl"]?.toString()
+                id = m["id"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: "bank_$idx",
+                name = m["name"]?.toString()?.trim().orEmpty(),
+                accountNumber = num,
+                accountTitle = title,
+                color = col,
+                labelColor = m["labelColor"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: col,
+                textColor = m["textColor"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" },
+                iconUrl = m["iconUrl"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: m["logo"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
             )
         } ?: emptyList()
 

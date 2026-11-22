@@ -1,9 +1,12 @@
 package com.moviznow.admin.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -65,8 +69,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,8 +80,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppSettings
 import com.moviznow.admin.data.model.BankAccount
 import com.moviznow.admin.data.model.EmailSettings
@@ -177,16 +183,15 @@ fun SyncAndSettingsScreen(
     var showServiceAccountsSection by remember { mutableStateOf(false) }
 
     // DB Sync states
+    val context = LocalContext.current
     val syncTargets = remember(cur.serviceAccounts.targets, state.rawSettingsData) {
         if (cur.serviceAccounts.targets.isNotEmpty()) {
             cur.serviceAccounts.targets.mapIndexed { idx, t ->
                 idx to t.title.ifBlank { t.databaseId.ifBlank { "Target #${idx + 1}" } }
             }
         } else {
-            @Suppress("UNCHECKED_CAST")
-            val sa = state.rawSettingsData["serviceAccounts"] as? Map<String, Any?> ?: emptyMap()
-            @Suppress("UNCHECKED_CAST")
-            val list = sa["targets"] as? List<Map<String, Any?>> ?: emptyList()
+            val sa = state.rawSettingsData["serviceAccounts"] as? Map<*, *> ?: emptyMap<Any, Any>()
+            val list = (sa["targets"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
             list.mapIndexed { idx, m ->
                 val label = m["title"]?.toString()?.takeIf { it.isNotBlank() }
                     ?: m["name"]?.toString()?.takeIf { it.isNotBlank() }
@@ -422,33 +427,120 @@ fun SyncAndSettingsScreen(
 
                 HorizontalDivider(color = MovizColors.Border)
 
-                // Bank Accounts CRUD
+                // Bank Accounts CRUD (Unified with Web PaymentMethods & AdminSettings fallback)
+                val previewSettings = remember(accountTitle, accountNumber, bankAccounts) {
+                    cur.copy(accountTitle = accountTitle, accountNumber = accountNumber, bankAccounts = bankAccounts)
+                }
+                val displayedBanks = remember(bankAccounts) {
+                    bankAccounts.ifEmpty { ChunkCodec.DEFAULT_BANK_ACCOUNTS }
+                }
+                val isUsingDefaultBanks = bankAccounts.isEmpty()
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Bank Accounts (${bankAccounts.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    OutlinedButton(onClick = {
-                        editingBank = BankAccount(id = "bank_${UUID.randomUUID().toString().take(8)}")
-                    }) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Add Bank", fontSize = 12.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Bank Accounts (${displayedBanks.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        if (isUsingDefaultBanks) {
+                            Text("Showing default 4 wallets (inheriting global number)", color = MovizColors.TextMuted, fontSize = 10.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isUsingDefaultBanks) {
+                            OutlinedButton(
+                                onClick = { bankAccounts = ChunkCodec.DEFAULT_BANK_ACCOUNTS },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Customize Defaults", fontSize = 11.sp, color = MovizColors.Sky)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                editingBank = BankAccount(id = "bank_${UUID.randomUUID().toString().take(8)}")
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Add Bank", fontSize = 12.sp)
+                        }
                     }
                 }
-                bankAccounts.forEach { bank ->
+                displayedBanks.forEach { bank ->
+                    val effectiveTitle = ChunkCodec.effectiveBankTitle(bank, previewSettings)
+                    val effectiveNum = ChunkCodec.effectiveBankNumber(bank, previewSettings)
+                    val isInheritedNum = bank.accountNumber.isBlank()
+                    val isIban = ChunkCodec.isIbanNumber(effectiveNum)
+                    val accentColor = remember(bank.labelColor, bank.color) {
+                        val hex = (bank.labelColor ?: bank.color).trim()
+                        runCatching { Color(android.graphics.Color.parseColor(if (hex.startsWith("#")) hex else "#$hex")) }
+                            .getOrDefault(MovizColors.Emerald)
+                    }
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MovizColors.BgSurface,
-                        border = BorderStroke(1.dp, MovizColors.Border),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(bank.name, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("${bank.accountTitle} • ${bank.accountNumber}", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(bank.name.ifBlank { "Bank Account" }, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    StatusBadge(text = if (isIban) "IBAN" else "ACCT", color = accentColor)
+                                    if (isInheritedNum) {
+                                        StatusBadge(text = "DEFAULT", color = MovizColors.TextMuted)
+                                    }
+                                }
+                                Text(
+                                    text = effectiveNum,
+                                    color = accentColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = effectiveTitle,
+                                    color = MovizColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
-                            IconButton(onClick = { editingBank = bank }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary)
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(effectiveNum))
+                                    Toast.makeText(context, "Copied ${bank.name} number: $effectiveNum", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Number", tint = MovizColors.Emerald, modifier = Modifier.size(17.dp))
                             }
-                            IconButton(onClick = { bankAccounts = bankAccounts.filterNot { it.id == bank.id } }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red)
+                            IconButton(
+                                onClick = {
+                                    if (isUsingDefaultBanks) {
+                                        bankAccounts = ChunkCodec.DEFAULT_BANK_ACCOUNTS
+                                    }
+                                    editingBank = bank
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary, modifier = Modifier.size(17.dp))
+                            }
+                            if (!isUsingDefaultBanks) {
+                                IconButton(
+                                    onClick = { bankAccounts = bankAccounts.filterNot { it.id == bank.id } },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
                     }
@@ -678,7 +770,8 @@ fun SyncAndSettingsScreen(
                     }
                 }
 
-                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -942,6 +1035,8 @@ fun SyncAndSettingsScreen(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }
@@ -949,6 +1044,8 @@ fun SyncAndSettingsScreen(
     editingBank?.let { bank ->
         BankAccountEditorDialog(
             initial = bank,
+            globalDefaultTitle = accountTitle.trim().ifBlank { "Asmat Ullah" },
+            globalDefaultNumber = accountNumber.trim().ifBlank { "03416286423" },
             onDismiss = { editingBank = null },
             onSave = { saved ->
                 val exists = bankAccounts.any { it.id == saved.id }
@@ -1052,6 +1149,8 @@ fun SyncAndSettingsScreen(
 @Composable
 private fun BankAccountEditorDialog(
     initial: BankAccount,
+    globalDefaultTitle: String,
+    globalDefaultNumber: String,
     onDismiss: () -> Unit,
     onSave: (BankAccount) -> Unit
 ) {
@@ -1063,8 +1162,19 @@ private fun BankAccountEditorDialog(
     var textColor by remember { mutableStateOf(initial.textColor.orEmpty()) }
     var iconUrl by remember { mutableStateOf(initial.iconUrl.orEmpty()) }
 
-    SelectableDialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
+    val previewNumber = number.trim().ifBlank { globalDefaultNumber }
+    val previewTitle = title.trim().ifBlank { globalDefaultTitle }
+    val previewIsIban = ChunkCodec.isIbanNumber(previewNumber)
+
+    SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
@@ -1072,9 +1182,46 @@ private fun BankAccountEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Bank Account", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Bank / Wallet Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Account Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = number, onValueChange = { number = it }, label = { Text("Account Number / IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Bank / Wallet Name *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Account Title (blank = $globalDefaultTitle)") },
+                    placeholder = { Text(globalDefaultTitle) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = number,
+                    onValueChange = { number = it },
+                    label = { Text("Account Number / IBAN (blank = $globalDefaultNumber)") },
+                    placeholder = { Text(globalDefaultNumber) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "LIVE PREVIEW (${if (previewIsIban) "IBAN" else "ACCOUNT NUMBER"})",
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(previewNumber, color = MovizColors.Emerald, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(previewTitle, color = MovizColors.TextSecondary, fontSize = 11.sp)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = color, onValueChange = { color = it }, label = { Text("Card Hex") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = labelColor, onValueChange = { labelColor = it }, label = { Text("Label Hex") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -1088,7 +1235,7 @@ private fun BankAccountEditorDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            if (name.isNotBlank() && number.isNotBlank()) {
+                            if (name.isNotBlank()) {
                                 onSave(
                                     initial.copy(
                                         name = name.trim(),
@@ -1102,8 +1249,9 @@ private fun BankAccountEditorDialog(
                                 )
                             }
                         },
+                        enabled = name.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
-                    ) { Text("Apply") }
+                    ) { Text("Apply", fontWeight = FontWeight.Bold) }
                 }
             }
         }

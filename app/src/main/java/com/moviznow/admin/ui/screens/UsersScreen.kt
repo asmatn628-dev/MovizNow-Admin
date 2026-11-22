@@ -14,12 +14,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
@@ -40,7 +44,6 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -53,11 +56,8 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +79,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,8 +108,8 @@ import com.moviznow.admin.ui.components.UserDataFieldsViewModal
 import com.moviznow.admin.ui.components.UserEditModal
 import com.moviznow.admin.ui.components.UserPushNotificationModal
 import com.moviznow.admin.ui.components.UserViewModal
+import com.moviznow.admin.ui.theme.MiniPillBadge
 import com.moviznow.admin.ui.theme.MovizColors
-import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.roleColor
 import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.theme.statusColor
@@ -302,6 +304,18 @@ fun UsersScreen(
             UserSort.NAME -> list.sortedBy { it.effectiveName.lowercase() }
         }
     }
+
+    val usersById = remember(state.users) { state.users.associateBy { it.uid } }
+    val hasAnyOnline = remember(filteredUsers) { filteredUsers.any { ChunkCodec.isUserOnline(it.lastActive) } }
+    val sharedPulseAlpha = if (hasAnyOnline) {
+        val pulseTransition = rememberInfiniteTransition(label = "users_online_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(800), repeatMode = RepeatMode.Reverse),
+            label = "users_online_pulse_alpha"
+        ).value
+    } else 1f
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -556,7 +570,7 @@ fun UsersScreen(
                     }
                 }
 
-                if (selectionMode) {
+                if (selectionMode || selectedUids.isNotEmpty()) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -724,9 +738,10 @@ fun UsersScreen(
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 UserAdminCard(
                     user = user,
-                    allUsers = state.users,
+                    usersById = usersById,
+                    onlinePulseAlpha = sharedPulseAlpha,
                     hasPending = state.pendingUserUpdates.containsKey(user.uid),
-                    selectionMode = selectionMode,
+                    selectionMode = selectionMode || selectedUids.isNotEmpty(),
                     isSelected = selectedUids.contains(user.uid),
                     onToggleSelect = {
                         if (user.role != "owner") {
@@ -1035,10 +1050,12 @@ fun UsersScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserAdminCard(
     user: UserProfile,
-    allUsers: List<UserProfile>,
+    usersById: Map<String, UserProfile>,
+    onlinePulseAlpha: Float,
     hasPending: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
@@ -1057,19 +1074,65 @@ private fun UserAdminCard(
     onDelete: () -> Unit
 ) {
     val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
-    val pulseTransition = rememberInfiniteTransition(label = "card_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(800), repeatMode = RepeatMode.Reverse),
-        label = "card_pulse_alpha"
-    )
-    val mgrName = remember(user.managedBy, allUsers) {
-        user.managedBy?.let { mid -> allUsers.find { it.uid == mid }?.effectiveName ?: mid }
+    val pulseAlpha = if (isOnline) onlinePulseAlpha else 1f
+    val mgrName = remember(user.managedBy, usersById) {
+        user.managedBy?.let { mid -> usersById[mid]?.effectiveName ?: mid }
     }
-    val referrerName = remember(user.referredBy, allUsers) {
-        user.referredBy?.let { rid -> allUsers.find { it.uid == rid }?.effectiveName ?: rid }
+    val referrerName = remember(user.referredBy, usersById) {
+        user.referredBy?.let { rid -> usersById[rid]?.effectiveName ?: rid }
     }
+
+    val roleTint = roleColor(user.role)
+    val compactRoleLabel = when (user.role.lowercase()) {
+        "selected_content" -> "Selected"
+        "content_manager" -> "Content Mgr"
+        "user_manager" -> "User Mgr"
+        else -> roleLabel(user.role)
+    }
+    val statusTint = statusColor(user.status)
+
+    val hasExpiry = !user.expiryDate.isNullOrBlank() && user.expiryDate != "null"
+    val isExpiredDate = remember(user.expiryDate, user.status) {
+        hasExpiry && (user.status == "expired" || ChunkCodec.isUserExpired(user.expiryDate))
+    }
+    val expiryLabel = when {
+        !hasExpiry -> "No Expiry"
+        user.expiryDate.equals("Lifetime", ignoreCase = true) -> "Lifetime"
+        else -> "Exp: ${user.expiryDate!!.take(10)}"
+    }
+    val expiryColor = when {
+        !hasExpiry -> MovizColors.TextMuted
+        isExpiredDate -> MovizColors.Red
+        else -> MovizColors.Emerald
+    }
+
+    val normalizedCity = remember(user.city) {
+        user.city?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            val words = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (words.size > 3) words.take(3).joinToString(" ") + "…" else raw
+        }
+    }
+
+    val langBadgeText = remember(user.preferredLanguage) {
+        when (user.preferredLanguage?.lowercase()) {
+            "en" -> "EN"
+            "ur" -> "Urdu"
+            "ur-roman" -> "Roman"
+            null, "" -> null
+            else -> user.preferredLanguage.uppercase()
+        }
+    }
+
+    val hasExtraChips = user.web ||
+        user.isAndroidUser ||
+        user.isWhitelisted ||
+        user.conshare ||
+        (user.trialActivated && user.role != "trial") ||
+        !langBadgeText.isNullOrBlank() ||
+        user.assignedContent.isNotEmpty() ||
+        hasPending ||
+        !referrerName.isNullOrBlank() ||
+        (!user.managedBy.isNullOrBlank() && !mgrName.isNullOrBlank())
 
     Surface(
         modifier = Modifier
@@ -1086,146 +1149,252 @@ private fun UserAdminCard(
             }
         )
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (selectionMode && user.role != "owner") {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onToggleSelect() },
-                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // LEFT COLUMN: Profile picture (top-left selection overlay + top-right FCM active pop-up overlay) -> Role mini pill -> Status mini pill
+                Column(
+                    modifier = Modifier.width(68.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(58.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!user.photoURL.isNullOrBlank()) {
+                            AsyncImage(
+                                model = user.photoURL,
+                                contentDescription = user.effectiveName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = MovizColors.BgElevated,
+                                border = BorderStroke(1.dp, MovizColors.BorderMuted),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = user.effectiveName.firstOrNull()?.uppercase() ?: "?",
+                                        color = MovizColors.TextSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // Top-left selection overlay on profile icon (for non-owner users)
+                        if (user.role != "owner") {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        if (isSelected) MovizColors.Emerald else Color.Black.copy(alpha = 0.72f)
+                                    )
+                                    .clickable(onClick = onToggleSelect),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = Color.Transparent,
+                                    border = BorderStroke(
+                                        1.2.dp,
+                                        if (isSelected) MovizColors.Emerald else Color.White.copy(alpha = 0.8f)
+                                    ),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    if (isSelected) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Top-right FCM enabled notification overlay pop-up badge
+                        if (user.fcmStatus == FcmStatus.ACTIVE) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MovizColors.Emerald,
+                                border = BorderStroke(1.5.dp, MovizColors.BgSurface),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(20.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsActive,
+                                        contentDescription = "FCM Enabled",
+                                        tint = Color(0xFF022C22),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom-right online pulse indicator
+                        if (isOnline) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MovizColors.Emerald,
+                                border = BorderStroke(1.5.dp, MovizColors.BgSurface),
+                                modifier = Modifier
+                                    .size(11.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .alpha(pulseAlpha)
+                            ) {}
+                        }
+                    }
+
+                    // Role in mini pill chip
+                    MiniPillBadge(
+                        text = compactRoleLabel,
+                        bgColor = roleTint.copy(alpha = 0.16f),
+                        textColor = roleTint,
+                        borderColor = roleTint.copy(alpha = 0.45f)
+                    )
+
+                    // Status in mini pill chip
+                    MiniPillBadge(
+                        text = user.status.uppercase(),
+                        bgColor = statusTint.copy(alpha = 0.16f),
+                        textColor = statusTint,
+                        borderColor = statusTint.copy(alpha = 0.45f)
                     )
                 }
 
-                Box {
-                    if (!user.photoURL.isNullOrBlank()) {
-                        AsyncImage(
-                            model = user.photoURL,
-                            contentDescription = user.effectiveName,
-                            modifier = Modifier.size(44.dp).clip(CircleShape)
-                        )
-                    } else {
-                        Surface(shape = CircleShape, color = MovizColors.BgElevated, modifier = Modifier.size(44.dp)) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(user.effectiveName.firstOrNull()?.uppercase() ?: "?", color = MovizColors.TextSecondary, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    if (isOnline) {
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .align(Alignment.BottomEnd)
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(MovizColors.Emerald)
-                        )
-                    }
-                }
-
+                // RIGHT COLUMN: Name + City (priority to Name) -> Email -> Phone -> Last Active + Expiry (same row, green/red) -> Small data pill chips
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = user.effectiveName,
-                            color = MovizColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (!user.city.isNullOrBlank()) {
-                            Text(text = "(${user.city})", color = MovizColors.TextMuted, fontSize = 12.sp)
-                        }
-                    }
+                    NamePriorityCityRow(
+                        name = user.effectiveName,
+                        city = normalizedCity,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Text(
                         text = if (user.email.endsWith("@moviznow.com")) "${user.phone ?: ""} (Phone)" else user.email.ifBlank { "No Email" },
                         color = MovizColors.TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Default.Phone, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(12.dp))
-                        Text(text = user.phone ?: "No phone", color = MovizColors.TextMuted, fontSize = 12.sp)
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, tint = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Phone, contentDescription = null, tint = MovizColors.TextMuted, modifier = Modifier.size(11.dp))
                         Text(
-                            text = if (isOnline) "Online now" else "Active: ${ChunkCodec.formatRelativeTime(user.lastActive)}",
-                            color = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
-                            fontSize = 11.sp,
-                            fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal
+                            text = user.phone ?: "No phone",
+                            color = MovizColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
 
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StatusBadge(text = roleLabel(user.role), color = roleColor(user.role))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge(text = user.status.uppercase(), color = statusColor(user.status))
-                        Icon(
-                            imageVector = if (user.fcmStatus == FcmStatus.ACTIVE) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
-                            contentDescription = null,
-                            tint = when (user.fcmStatus) {
-                                FcmStatus.ACTIVE -> MovizColors.Emerald
-                                FcmStatus.DISABLED_IN_SETTINGS -> MovizColors.Amber
-                                else -> MovizColors.TextMuted
-                            },
-                            modifier = Modifier.size(15.dp)
+                    // Same row: Last Active + Expiry Date (green/red)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = if (isOnline) "Online now" else "Active: ${ChunkCodec.formatRelativeTime(user.lastActive)}",
+                                color = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = expiryLabel,
+                            color = expiryColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(start = 6.dp)
                         )
                     }
-                }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
-                ) {
-                    if (user.web) {
-                        StatusBadge(text = "Web", color = MovizColors.Blue) {
-                            Icon(Icons.Default.Language, contentDescription = null, tint = MovizColors.Blue, modifier = Modifier.size(10.dp))
-                        }
-                    }
-                    if (user.isAndroidUser) {
-                        StatusBadge(text = "Android", color = MovizColors.Emerald) {
-                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(10.dp))
-                        }
-                    }
-                    if (user.isWhitelisted) {
-                        StatusBadge(text = "Whitelisted", color = MovizColors.Emerald) {
-                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(10.dp))
-                        }
-                    }
-                    if (user.conshare) {
-                        StatusBadge(text = "ConShare", color = MovizColors.Purple) {
-                            Icon(Icons.Default.Share, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(10.dp))
-                        }
-                    }
-                    if (!referrerName.isNullOrBlank()) {
-                        StatusBadge(text = "Ref by: $referrerName", color = MovizColors.Amber)
-                    }
-                    if (!user.managedBy.isNullOrBlank() && !mgrName.isNullOrBlank()) {
-                        Box(modifier = Modifier.clickable { onFilterManager(user.managedBy) }) {
-                            StatusBadge(text = "Managed by: $mgrName", color = MovizColors.Sky)
+                    // Remaining data in compact mini chips pills
+                    if (hasExtraChips) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (user.web) {
+                                UserMiniDataPill(text = "Web", color = MovizColors.Blue) {
+                                    Icon(Icons.Default.Language, contentDescription = null, tint = MovizColors.Blue, modifier = Modifier.size(9.dp))
+                                }
+                            }
+                            if (user.isAndroidUser) {
+                                UserMiniDataPill(text = "Android", color = MovizColors.Emerald) {
+                                    Icon(Icons.Default.Smartphone, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(9.dp))
+                                }
+                            }
+                            if (user.isWhitelisted) {
+                                UserMiniDataPill(text = "Whitelisted", color = MovizColors.Emerald) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(9.dp))
+                                }
+                            }
+                            if (user.conshare) {
+                                UserMiniDataPill(text = "ConShare", color = MovizColors.Purple) {
+                                    Icon(Icons.Default.Share, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(9.dp))
+                                }
+                            }
+                            if (user.trialActivated && user.role != "trial") {
+                                UserMiniDataPill(text = "Trial", color = Color(0xFFEAB308))
+                            }
+                            if (!langBadgeText.isNullOrBlank()) {
+                                UserMiniDataPill(text = langBadgeText, color = MovizColors.Cyan)
+                            }
+                            if (user.assignedContent.isNotEmpty()) {
+                                UserMiniDataPill(text = "${user.assignedContent.size} Content", color = MovizColors.Pink)
+                            }
+                            if (hasPending) {
+                                UserMiniDataPill(text = "Unsynced", color = MovizColors.Amber)
+                            }
+                            if (!referrerName.isNullOrBlank()) {
+                                UserMiniDataPill(text = "Ref: $referrerName", color = MovizColors.Amber)
+                            }
+                            if (!user.managedBy.isNullOrBlank() && !mgrName.isNullOrBlank()) {
+                                UserMiniDataPill(
+                                    text = "Mgr: $mgrName",
+                                    color = MovizColors.Sky,
+                                    modifier = Modifier.clickable { onFilterManager(user.managedBy) }
+                                )
+                            }
                         }
                     }
                 }
-
-                Text(
-                    text = user.expiryDate?.take(10) ?: "No Expiry",
-                    color = if (user.status == "expired") MovizColors.Red else MovizColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
             }
 
             HorizontalDivider(color = MovizColors.Border)
@@ -1281,6 +1450,120 @@ private fun UserAdminCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NamePriorityCityRow(
+    name: String,
+    city: String?,
+    modifier: Modifier = Modifier
+) {
+    if (city.isNullOrBlank()) {
+        Text(
+            text = name,
+            color = MovizColors.TextPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+
+    Layout(
+        modifier = modifier,
+        content = {
+            Text(
+                text = name,
+                color = MovizColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "• $city",
+                color = MovizColors.TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    ) { measurables, constraints ->
+        val gapPx = 5.dp.roundToPx()
+        val minCityReservePx = 42.dp.roundToPx() // Reserves ~3 chars + ellipsis when name is very long
+
+        val nameMeasurable = measurables[0]
+        val cityMeasurable = measurables[1]
+
+        val nameNatural = nameMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+        val cityNatural = cityMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+        val maxW = if (constraints.hasBoundedWidth) constraints.maxWidth else (nameNatural + gapPx + cityNatural)
+
+        val nameTargetMax: Int
+        val cityTargetMax: Int
+        if (nameNatural + gapPx + cityNatural <= maxW) {
+            nameTargetMax = nameNatural
+            cityTargetMax = cityNatural
+        } else {
+            val reservedCity = minOf(cityNatural, minCityReservePx)
+            nameTargetMax = (maxW - gapPx - reservedCity).coerceAtLeast(0)
+            val actualNameAlloc = minOf(nameNatural, nameTargetMax)
+            cityTargetMax = (maxW - gapPx - actualNameAlloc).coerceAtLeast(0)
+        }
+
+        val namePlaceable = nameMeasurable.measure(constraints.copy(minWidth = 0, maxWidth = nameTargetMax))
+        val cityRemaining = (maxW - gapPx - namePlaceable.width).coerceAtLeast(0)
+        val cityPlaceable = cityMeasurable.measure(constraints.copy(minWidth = 0, maxWidth = minOf(cityTargetMax, cityRemaining)))
+
+        val totalHeight = maxOf(namePlaceable.height, cityPlaceable.height)
+        layout(maxW, totalHeight) {
+            namePlaceable.placeRelative(0, (totalHeight - namePlaceable.height) / 2)
+            if (cityPlaceable.width > 0) {
+                cityPlaceable.placeRelative(
+                    namePlaceable.width + gapPx,
+                    (totalHeight - cityPlaceable.height) / 2
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserMiniDataPill(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(0.75.dp, color.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (leadingIcon != null) {
+                leadingIcon()
+            }
+            Text(
+                text = text,
+                color = color,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

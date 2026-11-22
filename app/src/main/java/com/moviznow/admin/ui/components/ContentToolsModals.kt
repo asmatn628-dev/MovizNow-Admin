@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -380,12 +381,13 @@ fun AdjustContentsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .fillMaxHeight(0.90f)
+                .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Adjust Display Order (${ordered.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
@@ -481,7 +483,7 @@ fun AdjustContentsDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(310.dp),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(visible.take(visibleLimit), key = { it.second.id }) { (idx, item) ->
@@ -615,12 +617,13 @@ fun QualityUpgradeAlertsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .fillMaxHeight(0.90f)
+                .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("HD Quality Upgrade Scanner", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -656,7 +659,7 @@ fun QualityUpgradeAlertsDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(candidates, key = { it.content.id }) { cand ->

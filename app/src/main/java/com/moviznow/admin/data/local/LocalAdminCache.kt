@@ -46,6 +46,7 @@ object LocalAdminCache {
     private const val FILE_WHITELIST = "whitelist_cache.json"
     private const val FILE_GOOGLE_CONTACTS = "google_contacts_auth_cache.json"
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
+    private const val FILE_MEDIA_MODAL_PREFS = "media_modal_prefs.json"
     private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
 
     @Volatile
@@ -431,6 +432,36 @@ object LocalAdminCache {
             put("airDates", p.airDates)
         }
         writeJsonText(FILE_BATCH_PREFS, o.toString())
+    }
+
+    data class MediaModalPrefs(
+        val selectedFields: Set<String> = emptySet(),
+        val includeEpisodeReleaseDates: Boolean = false,
+        val includeEpisodeDescriptions: Boolean = false,
+        val addUpcomingEpisodes: Boolean = false
+    )
+
+    fun loadMediaModalPrefs(): MediaModalPrefs? {
+        val raw = readJsonText(FILE_MEDIA_MODAL_PREFS) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            MediaModalPrefs(
+                selectedFields = jsonArrToSet(o.optJSONArray("selectedFields")),
+                includeEpisodeReleaseDates = o.optBoolean("includeEpisodeReleaseDates", false),
+                includeEpisodeDescriptions = o.optBoolean("includeEpisodeDescriptions", false),
+                addUpcomingEpisodes = o.optBoolean("addUpcomingEpisodes", false)
+            )
+        }.getOrNull()
+    }
+
+    fun saveMediaModalPrefs(p: MediaModalPrefs) {
+        val o = JSONObject().apply {
+            put("selectedFields", JSONArray(p.selectedFields.toList()))
+            put("includeEpisodeReleaseDates", p.includeEpisodeReleaseDates)
+            put("includeEpisodeDescriptions", p.includeEpisodeDescriptions)
+            put("addUpcomingEpisodes", p.addUpcomingEpisodes)
+        }
+        writeJsonText(FILE_MEDIA_MODAL_PREFS, o.toString())
     }
 
     fun hasIncomeCache(): Boolean = file(FILE_INCOME)?.exists() == true

@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,11 +52,12 @@ fun DashboardScreen(
     onSyncUsers: () -> Unit,
     onRunExpiryCheck: () -> Unit
 ) {
-    val activeUsers = state.users.count { it.status == "active" }
-    val vipUsers = state.users.count { it.role == "vip" && it.status == "active" }
-    val moviesCount = state.contentList.count { it.type == "movie" }
-    val seriesCount = state.contentList.count { it.type == "series" }
-    val totalIncome = state.incomeRecords.sumOf { it.amount }.roundToInt()
+    val activeUsers = remember(state.users) { state.users.count { it.status == "active" } }
+    val vipUsers = remember(state.users) { state.users.count { it.role == "vip" && it.status == "active" } }
+    val moviesCount = remember(state.contentList) { state.contentList.count { it.type == "movie" } }
+    val seriesCount = remember(state.contentList) { state.contentList.count { it.type == "series" } }
+    val totalIncome = remember(state.incomeRecords) { state.incomeRecords.sumOf { it.amount }.roundToInt() }
+    val pendingOrders = remember(state.orders) { state.orders.filter { it.status == "pending" }.take(5) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -242,7 +244,6 @@ fun DashboardScreen(
             )
         }
 
-        val pendingOrders = state.orders.filter { it.status == "pending" }.take(5)
         if (pendingOrders.isEmpty()) {
             item {
                 Surface(

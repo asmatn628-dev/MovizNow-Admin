@@ -5,9 +5,11 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,10 +19,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
@@ -123,7 +129,10 @@ class MainActivity : ComponentActivity() {
                 requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         setContent {
             MovizNowAdminTheme {
                 MovizNowAdminRoot(incomingIntent = latestIntent)
@@ -291,7 +300,15 @@ fun MovizNowAdminRoot(
         return@SelectionContainer
     }
 
-    val allowed = vm.allowedDestinations()
+    val allowed = remember(
+        admin.role,
+        admin.isUserManager,
+        admin.permissions,
+        state.appSettings.adminTabsOrder,
+        state.appSettings.hiddenAdminTabs
+    ) {
+        vm.allowedDestinations()
+    }
     if (!allowed.contains(currentDest) && allowed.isNotEmpty()) {
         currentDest = allowed.first()
     }
@@ -299,11 +316,17 @@ fun MovizNowAdminRoot(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = MovizColors.BgSurface) {
+            ModalDrawerSheet(
+                drawerContainerColor = MovizColors.BgSurface,
+                windowInsets = WindowInsets(0, 0, 0, 0)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
+                        .padding(bottom = 20.dp)
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
@@ -363,7 +386,7 @@ fun MovizNowAdminRoot(
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.height(14.dp))
                     HorizontalDivider(color = MovizColors.Border)
                     NavigationDrawerItem(
                         label = {
@@ -452,12 +475,27 @@ fun MovizNowAdminRoot(
                             )
                         }
                     },
+                    windowInsets = TopAppBarDefaults.windowInsets,
                     actions = {
                         if (state.totalPendingCount > 0) {
                             IconButton(onClick = { showPendingReviewModal = true }) {
                                 BadgedBox(badge = { Badge { Text("${state.totalPendingCount}") } }) {
                                     Icon(Icons.Default.CloudUpload, contentDescription = "Review & Sync Pending", tint = MovizColors.Amber)
                                 }
+                            }
+                        }
+                        if (allowed.contains(AdminNavDestination.SETTINGS_SYNC)) {
+                            IconButton(
+                                onClick = {
+                                    vm.setManagedByFilter(null)
+                                    currentDest = AdminNavDestination.SETTINGS_SYNC
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = "Settings & Sync",
+                                    tint = if (currentDest == AdminNavDestination.SETTINGS_SYNC) MovizColors.Emerald else MovizColors.TextSecondary
+                                )
                             }
                         }
                         IconButton(
@@ -493,15 +531,24 @@ fun MovizNowAdminRoot(
                 )
             },
             bottomBar = {
-                val primaryNavCandidates = listOf(
-                    AdminNavDestination.DASHBOARD,
-                    AdminNavDestination.USERS,
-                    AdminNavDestination.ORDERS,
-                    AdminNavDestination.CONTENT
-                )
-                val bottomItems = allowed.filter { primaryNavCandidates.contains(it) }.ifEmpty { allowed.take(4) }
+                val primaryNavCandidates = remember {
+                    listOf(
+                        AdminNavDestination.DASHBOARD,
+                        AdminNavDestination.USERS,
+                        AdminNavDestination.ORDERS,
+                        AdminNavDestination.CONTENT
+                    )
+                }
+                val bottomItems = remember(allowed) {
+                    allowed.filter { primaryNavCandidates.contains(it) }.ifEmpty { allowed.take(4) }
+                }
                 if (bottomItems.size > 1) {
-                    NavigationBar(containerColor = MovizColors.BgSurface) {
+                    Column {
+                        HorizontalDivider(color = MovizColors.Border)
+                        NavigationBar(
+                            containerColor = MovizColors.BgSurface,
+                            windowInsets = NavigationBarDefaults.windowInsets
+                        ) {
                         bottomItems.forEach { dest ->
                             NavigationBarItem(
                                 selected = currentDest == dest,
@@ -530,6 +577,7 @@ fun MovizNowAdminRoot(
                                     unselectedTextColor = MovizColors.TextMuted
                                 )
                             )
+                        }
                         }
                     }
                 }

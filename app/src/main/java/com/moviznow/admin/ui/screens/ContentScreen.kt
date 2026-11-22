@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,9 +36,11 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -45,12 +49,14 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,8 +131,12 @@ import com.moviznow.admin.ui.components.QualityUpgradeAlertsDialog
 import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.components.SelectableDialog
 import com.moviznow.admin.ui.components.TelegramDownloadModal
+import com.moviznow.admin.ui.theme.MiniPillBadge
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
+import com.moviznow.admin.ui.theme.contrastTextColor
+import com.moviznow.admin.ui.theme.getOttBadgeStyle
+import com.moviznow.admin.ui.theme.parseHexColorOrDefault
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
 
@@ -295,6 +305,13 @@ fun ContentScreen(
     val genresMap = remember(state.genres) { state.genres.associate { it.id to it.name } }
     val langsMap = remember(state.languages) { state.languages.associate { it.id to it.name } }
     val qualsMap = remember(state.qualities) { state.qualities.associate { it.id to it.name } }
+    val qualObjMap = remember(state.qualities) { state.qualities.associateBy { it.id } }
+    val trendingIds = remember(state.collections) {
+        state.collections.firstOrNull { it.title.equals("Trending", ignoreCase = true) }?.contentIds?.toSet().orEmpty()
+    }
+    val newlyAddedIds = remember(state.collections) {
+        state.collections.firstOrNull { it.title.equals("Newly Added", ignoreCase = true) }?.contentIds?.toSet().orEmpty()
+    }
 
     val uniqueYears = remember(state.contentList) {
         state.contentList.map { it.year }.filter { it > 1900 }.distinct().sortedDescending()
@@ -1048,110 +1065,136 @@ fun ContentScreen(
                             val languageNamesText = remember(item.languageIds, langsMap) {
                                 item.languageIds.mapNotNull { langsMap[it] }.joinToString(", ")
                             }
+                            val genreNamesText = remember(item.genreIds, genresMap) {
+                                item.genreIds.mapNotNull { genresMap[it] }.joinToString(", ")
+                            }
+                            val totalLinksCount = remember(item) {
+                                if (item.type == "series") {
+                                    item.seasons.sumOf { s ->
+                                        s.zipLinks.count { it.url.isNotBlank() } +
+                                            s.mkvLinks.count { it.url.isNotBlank() } +
+                                            s.episodes.sumOf { ep -> ep.links.count { it.url.isNotBlank() } }
+                                    }
+                                } else {
+                                    item.movieLinks.count { it.url.isNotBlank() }
+                                }
+                            }
+                            val qualityObj = item.qualityId?.let { qualObjMap[it] }
+                            val ottStyle = remember(item.ottPlatform) { getOttBadgeStyle(item.ottPlatform) }
+                            val inTrending = trendingIds.contains(item.id)
+                            val inNewlyAdded = newlyAddedIds.contains(item.id)
+
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgSurface,
-                                border = BorderStroke(1.dp, if (isSelected) MovizColors.Emerald else MovizColors.Border),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isSelected -> MovizColors.Emerald
+                                        isDupGroup -> MovizColors.Red.copy(alpha = 0.7f)
+                                        else -> MovizColors.Border
+                                    }
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp)
                                     .clickable {
-                                        editingContent = item
+                                        if (selectedIds.isNotEmpty()) {
+                                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                        } else {
+                                            editingContent = item
+                                        }
                                     }
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        verticalAlignment = Alignment.Top,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Checkbox(
-                                            checked = isSelected,
-                                            onCheckedChange = { checked ->
-                                                selectedIds = if (checked) selectedIds + item.id else selectedIds - item.id
-                                            },
-                                            modifier = Modifier.size(28.dp),
-                                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
-                                        )
-                                        AsyncImage(
-                                            model = item.posterUrl,
-                                            contentDescription = item.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .width(56.dp)
-                                                .height(80.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = item.title,
-                                                color = MovizColors.TextPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (!item.secondTitle.isNullOrBlank()) {
-                                                Text(
-                                                    text = item.secondTitle,
-                                                    color = MovizColors.TextMuted,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text(
-                                                text = "${item.type.uppercase()} • ${item.year}${item.imdbRating?.let { " • ★ $it" } ?: ""}${item.ottPlatform?.let { " • $it" } ?: ""}",
-                                                color = MovizColors.TextSecondary,
-                                                fontSize = 12.sp
-                                            )
-                                            if (languageNamesText.isNotBlank()) {
-                                                Text(
-                                                    text = languageNamesText,
-                                                    color = MovizColors.Cyan,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        // LEFT COLUMN: Poster (with top-left selection overlay & print quality overlay) -> Type chip -> Year
+                                        Column(
+                                            modifier = Modifier.width(74.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(74.dp)
+                                                    .height(106.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MovizColors.BgElevated)
                                             ) {
-                                                val statusLabel = when (item.status) {
-                                                    "selected_content" -> "SELECTED"
-                                                    "draft" -> "DRAFT"
-                                                    else -> item.status.replace("_", " ").uppercase()
-                                                }
-                                                StatusBadge(text = statusLabel, color = statusColor(item.status))
-                                                val linksSummary = if (item.type == "series") "${item.seasons.size} season(s)" else "${item.movieLinks.size} link(s)"
-                                                StatusBadge(text = linksSummary, color = MovizColors.Sky)
-                                                if (item.isUpcoming) {
-                                                    StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
-                                                }
-                                                if (isDupGroup) {
-                                                    StatusBadge(text = "DUP", color = MovizColors.Purple)
-                                                }
-                                                if (dupLinkStatus == "all_same") {
-                                                    StatusBadge(text = "ALL SAME LINKS", color = MovizColors.Red)
-                                                } else if (dupLinkStatus == "same_link") {
-                                                    StatusBadge(text = "SAME LINK", color = MovizColors.Amber)
-                                                }
-                                                if (noHubcloud) {
-                                                    StatusBadge(text = "NO HC", color = MovizColors.Red)
-                                                }
-                                                Box {
-                                                    val qName = qualsMap[item.qualityId]
+                                                AsyncImage(
+                                                    model = item.posterUrl,
+                                                    contentDescription = item.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+
+                                                // Selection icon overlay on top-left of poster
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(3.dp)
+                                                        .size(22.dp)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(
+                                                            if (isSelected) MovizColors.Emerald else Color.Black.copy(alpha = 0.65f)
+                                                        )
+                                                        .clickable {
+                                                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
                                                     Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = (if (qName != null) MovizColors.Purple else MovizColors.TextMuted).copy(alpha = 0.16f),
+                                                        shape = RoundedCornerShape(5.dp),
+                                                        color = Color.Transparent,
+                                                        border = BorderStroke(
+                                                            1.2.dp,
+                                                            if (isSelected) MovizColors.Emerald else Color.White.copy(alpha = 0.8f)
+                                                        ),
+                                                        modifier = Modifier.fillMaxSize()
+                                                    ) {
+                                                        if (isSelected) {
+                                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Check,
+                                                                    contentDescription = "Selected",
+                                                                    tint = Color.Black,
+                                                                    modifier = Modifier.size(14.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Print Quality mini chip overlay on poster (exact Web stored color) + quick picker
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(3.dp)
+                                                ) {
+                                                    val qBg = if (qualityObj != null) {
+                                                        parseHexColorOrDefault(qualityObj.color, MovizColors.Emerald)
+                                                    } else {
+                                                        MovizColors.Amber
+                                                    }
+                                                    val qFg = if (qualityObj != null) contrastTextColor(qBg) else Color.White
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = qBg.copy(alpha = 0.95f),
+                                                        border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.25f)),
                                                         modifier = Modifier.clickable { showQualityMenu = true }
                                                     ) {
                                                         Text(
-                                                            text = qName ?: "+ Quality",
-                                                            color = if (qName != null) MovizColors.Purple else MovizColors.TextMuted,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            text = qualityObj?.name ?: "Set Q",
+                                                            color = qFg,
+                                                            fontSize = 8.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                                         )
                                                     }
                                                     DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
@@ -1160,141 +1203,323 @@ fun ContentScreen(
                                                             onClick = { showQualityMenu = false; onUpdateQuickQuality(item, null) }
                                                         )
                                                         state.qualities.forEach { q ->
+                                                            val dotClr = parseHexColorOrDefault(q.color, MovizColors.Emerald)
                                                             DropdownMenuItem(
-                                                                text = { Text(q.name, fontSize = 12.sp) },
+                                                                text = {
+                                                                    Row(
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                    ) {
+                                                                        Box(
+                                                                            modifier = Modifier
+                                                                                .size(8.dp)
+                                                                                .clip(CircleShape)
+                                                                                .background(dotClr)
+                                                                        )
+                                                                        Text(q.name, fontSize = 12.sp)
+                                                                    }
+                                                                },
                                                                 onClick = { showQualityMenu = false; onUpdateQuickQuality(item, q.id) }
                                                             )
                                                         }
                                                     }
                                                 }
                                             }
-                                            if (missingLabels.isNotEmpty()) {
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    missingLabels.take(3).forEach { m ->
-                                                        StatusBadge(text = m, color = MovizColors.Amber)
-                                                    }
-                                                    if (missingLabels.size > 3) {
-                                                        StatusBadge(text = "+${missingLabels.size - 3} missing", color = MovizColors.Red)
-                                                    }
-                                                }
-                                            }
+
+                                            // Under poster: Mini chip bubble of Type (Web colors: Blue for Movie, Purple for Series)
+                                            val typeBg = if (item.type == "movie") Color(0xFF3B82F6) else Color(0xFFA855F7)
+                                            MiniPillBadge(
+                                                text = if (item.type == "movie") "MOVIE" else "SERIES",
+                                                bgColor = typeBg,
+                                                textColor = Color.White,
+                                                borderColor = typeBg
+                                            )
+
+                                            // Under Type: Year
+                                            Text(
+                                                text = if (item.year > 0) "${item.year}" else "—",
+                                                color = MovizColors.TextSecondary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
                                         }
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Box {
-                                                IconButton(onClick = { showShareMenu = true }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.Share, contentDescription = "Share", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp))
-                                                }
-                                                DropdownMenu(expanded = showShareMenu, onDismissRequest = { showShareMenu = false }) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("WhatsApp Format (*bold*)") },
-                                                        onClick = { showShareMenu = false; sharingState = item to true }
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Standard Format") },
-                                                        onClick = { showShareMenu = false; sharingState = item to false }
-                                                    )
-                                                }
+
+                                        // RIGHT COLUMN: Title -> 2nd Title -> Languages (1 row) -> Genres (1 row) -> Status, Total Links, OTT, Missing pills
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = item.title,
+                                                color = MovizColors.TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                lineHeight = 17.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!item.secondTitle.isNullOrBlank()) {
+                                                Text(
+                                                    text = item.secondTitle,
+                                                    color = MovizColors.TextMuted,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
-                                            IconButton(onClick = { editingContent = item }, modifier = Modifier.size(32.dp)) {
-                                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                            if (languageNamesText.isNotBlank()) {
+                                                Text(
+                                                    text = languageNamesText,
+                                                    color = MovizColors.Cyan,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
-                                            Box {
-                                                IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.MoreVert, contentDescription = "More Actions", tint = MovizColors.Sky, modifier = Modifier.size(18.dp))
+                                            if (genreNamesText.isNotBlank()) {
+                                                Text(
+                                                    text = genreNamesText,
+                                                    color = MovizColors.TextSecondary,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(1.dp))
+
+                                            // Data Mini Chips Pills: Status, Total Links, OTT, Duplicate markers, Missing items (respectively)
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                // 1. Status of content (exact Web badge colors)
+                                                val (statusText, statusBg, statusFg) = when (item.status) {
+                                                    "published" -> Triple("PUBLISHED", MovizColors.Emerald.copy(alpha = 0.20f), MovizColors.Emerald)
+                                                    "draft" -> Triple("DRAFT", Color(0xFFEAB308), Color.Black)
+                                                    "selected_content" -> Triple("SCO", MovizColors.Pink, Color.White)
+                                                    else -> Triple(item.status.replace("_", " ").uppercase(), MovizColors.Amber.copy(alpha = 0.22f), MovizColors.Amber)
                                                 }
-                                                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("Check Links (LinkChecker)") },
-                                                        onClick = {
-                                                            showMoreMenu = false
-                                                            if (item.type == "series" && item.seasons.size > 1) {
-                                                                seasonPickerTarget = item
-                                                            } else {
-                                                                openCheckLinksForItem(item)
-                                                            }
-                                                        }
+                                                MiniPillBadge(
+                                                    text = statusText,
+                                                    bgColor = statusBg,
+                                                    textColor = statusFg,
+                                                    borderColor = if (item.status == "published") MovizColors.Emerald.copy(alpha = 0.5f) else statusBg
+                                                )
+
+                                                // 2. Total links
+                                                val linksLabel = if (item.type == "series") {
+                                                    "${item.seasons.size}S • $totalLinksCount Link${if (totalLinksCount == 1) "" else "s"}"
+                                                } else {
+                                                    "$totalLinksCount Link${if (totalLinksCount == 1) "" else "s"}"
+                                                }
+                                                MiniPillBadge(
+                                                    text = linksLabel,
+                                                    bgColor = MovizColors.Sky.copy(alpha = 0.16f),
+                                                    textColor = MovizColors.Sky,
+                                                    borderColor = MovizColors.Sky.copy(alpha = 0.4f)
+                                                )
+
+                                                // 3. OTT Platform (exact Web OttBadge color)
+                                                if (ottStyle != null) {
+                                                    MiniPillBadge(
+                                                        text = ottStyle.label,
+                                                        bgColor = ottStyle.bg,
+                                                        textColor = ottStyle.fg,
+                                                        borderColor = ottStyle.border
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Send Push Notification...") },
-                                                        onClick = { showMoreMenu = false; pushAlertTarget = item }
+                                                }
+
+                                                if (item.isUpcoming) {
+                                                    MiniPillBadge(
+                                                        text = "UPCOMING",
+                                                        bgColor = MovizColors.Amber.copy(alpha = 0.2f),
+                                                        textColor = MovizColors.Amber,
+                                                        borderColor = MovizColors.Amber.copy(alpha = 0.5f)
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Send Email Alert...") },
-                                                        onClick = { showMoreMenu = false; emailAlertTarget = item }
+                                                }
+                                                if (isDupGroup) {
+                                                    MiniPillBadge(
+                                                        text = "DUPLICATE",
+                                                        bgColor = Color(0xFFDC2626),
+                                                        textColor = Color.White,
+                                                        borderColor = Color(0xFFF87171)
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Add to Trending") },
-                                                        onClick = { showMoreMenu = false; onAddContentToCollection(item.id, "Trending") }
+                                                }
+                                                if (dupLinkStatus == "all_same") {
+                                                    MiniPillBadge(
+                                                        text = "ALL SAME LINKS",
+                                                        bgColor = Color(0xFF9333EA),
+                                                        textColor = Color.White,
+                                                        borderColor = Color(0xFFC084FC)
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Add to Newly Added") },
-                                                        onClick = { showMoreMenu = false; onAddContentToCollection(item.id, "Newly Added") }
+                                                } else if (dupLinkStatus == "same_link") {
+                                                    MiniPillBadge(
+                                                        text = "SAME LINK",
+                                                        bgColor = Color(0xFFD97706),
+                                                        textColor = Color.White,
+                                                        borderColor = Color(0xFFFBBF24)
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Telegram Direct DL") },
-                                                        onClick = { showMoreMenu = false; telegramTargetTitle = item.title }
+                                                }
+                                                if (noHubcloud) {
+                                                    MiniPillBadge(
+                                                        text = "NO HC",
+                                                        bgColor = Color(0xFF0284C7),
+                                                        textColor = Color.White,
+                                                        borderColor = Color(0xFF38BDF8)
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Copy Data (Share Text)") },
-                                                        onClick = {
-                                                            showMoreMenu = false
-                                                            val copyText = ChunkCodec.formatShareMessage(
-                                                                item = item,
-                                                                shortenedLinks = item.movieLinks.map { it.name to it.url },
-                                                                qualityName = qualsMap[item.qualityId],
-                                                                languageNames = item.languageIds.mapNotNull { langsMap[it] },
-                                                                genreNames = item.genreIds.mapNotNull { genresMap[it] },
-                                                                whatsappMode = false
-                                                            )
-                                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                            cb.setPrimaryClip(ClipData.newPlainText(item.title, copyText))
-                                                            Toast.makeText(context, "Copied content details!", Toast.LENGTH_SHORT).show()
-                                                        }
+                                                }
+
+                                                // 4. Missing items as in Web (Amber for Missing Print Quality, Red for others)
+                                                missingLabels.take(5).forEach { m ->
+                                                    val isQualityMissing = m.equals("Missing Print Quality", ignoreCase = true)
+                                                    MiniPillBadge(
+                                                        text = m,
+                                                        bgColor = if (isQualityMissing) Color(0xFFD97706) else Color(0xFFDC2626).copy(alpha = 0.9f),
+                                                        textColor = Color.White,
+                                                        borderColor = if (isQualityMissing) Color(0xFFF59E0B) else Color(0xFFEF4444),
+                                                        modifier = if (isQualityMissing) Modifier.clickable { showQualityMenu = true } else Modifier
                                                     )
-                                                    if (isDupGroup) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Merge Duplicates", color = MovizColors.Purple) },
-                                                            onClick = { showMoreMenu = false; mergeConfirmTarget = item }
-                                                        )
-                                                    }
-                                                    DropdownMenuItem(
-                                                        text = { Text("Delete", color = MovizColors.Red) },
-                                                        onClick = { showMoreMenu = false; contentToDelete = item }
+                                                }
+                                                if (missingLabels.size > 5) {
+                                                    MiniPillBadge(
+                                                        text = "+${missingLabels.size - 5} missing",
+                                                        bgColor = Color(0xFF991B1B),
+                                                        textColor = Color.White,
+                                                        borderColor = Color(0xFFEF4444)
                                                     )
                                                 }
                                             }
                                         }
                                     }
+
                                     HorizontalDivider(color = MovizColors.Border)
+
+                                    // Bottom Bar: Icons ONLY (no order text) in exact order:
+                                    // Share, Push, Email, Add to Trending, Add to Newly Added, Check Links, Delete, More (...)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = "Order #${item.order}${item.addedByName?.let { " • by $it" } ?: ""}",
-                                            color = MovizColors.TextMuted,
-                                            fontSize = 10.sp
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            OutlinedButton(
-                                                onClick = { onSendContentPushAlert(item) },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(26.dp)
-                                            ) {
-                                                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(12.dp), tint = MovizColors.Emerald)
-                                                Text(" Push", fontSize = 10.sp)
+                                        // 1. Share
+                                        Box {
+                                            IconButton(onClick = { showShareMenu = true }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.Share, contentDescription = "Share", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp))
                                             }
-                                            OutlinedButton(
-                                                onClick = { emailAlertTarget = item },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(26.dp)
-                                            ) {
-                                                Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(12.dp), tint = MovizColors.Sky)
-                                                Text(" Email", fontSize = 10.sp)
+                                            DropdownMenu(expanded = showShareMenu, onDismissRequest = { showShareMenu = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("WhatsApp Format (*bold*)") },
+                                                    onClick = { showShareMenu = false; sharingState = item to true }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Standard Format") },
+                                                    onClick = { showShareMenu = false; sharingState = item to false }
+                                                )
+                                            }
+                                        }
+
+                                        // 2. Push
+                                        IconButton(onClick = { pushAlertTarget = item }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Notifications, contentDescription = "Push Notification", tint = MovizColors.Blue, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 3. Email
+                                        IconButton(onClick = { emailAlertTarget = item }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Email, contentDescription = "Email Alert", tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 4. Add to Trending
+                                        IconButton(
+                                            onClick = { onAddContentToCollection(item.id, "Trending") },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(if (inTrending) MovizColors.Amber.copy(alpha = 0.18f) else Color.Transparent)
+                                        ) {
+                                            Icon(Icons.Default.TrendingUp, contentDescription = "Add to Trending", tint = MovizColors.Amber, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 5. Add to Newly Added
+                                        IconButton(
+                                            onClick = { onAddContentToCollection(item.id, "Newly Added") },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(if (inNewlyAdded) MovizColors.Emerald.copy(alpha = 0.18f) else Color.Transparent)
+                                        ) {
+                                            Icon(Icons.Default.NewReleases, contentDescription = "Add to Newly Added", tint = MovizColors.Emerald, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 6. Check Links
+                                        IconButton(
+                                            onClick = {
+                                                if (item.type == "series" && item.seasons.size > 1) {
+                                                    seasonPickerTarget = item
+                                                } else {
+                                                    openCheckLinksForItem(item)
+                                                }
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.Link, contentDescription = "Check Links", tint = MovizColors.Cyan, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 7. Delete
+                                        IconButton(onClick = { contentToDelete = item }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(18.dp))
+                                        }
+
+                                        // 8. More (others all)
+                                        Box {
+                                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.MoreVert, contentDescription = "More", tint = MovizColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                            }
+                                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Edit Content") },
+                                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                                    onClick = { showMoreMenu = false; editingContent = item }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Telegram Direct DL") },
+                                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = Color(0xFF24A1DE), modifier = Modifier.size(16.dp)) },
+                                                    onClick = { showMoreMenu = false; telegramTargetTitle = item.title }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Copy Data (Share Text)") },
+                                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                                    onClick = {
+                                                        showMoreMenu = false
+                                                        val copyText = ChunkCodec.formatShareMessage(
+                                                            item = item,
+                                                            shortenedLinks = item.movieLinks.map { it.name to it.url },
+                                                            qualityName = qualsMap[item.qualityId],
+                                                            languageNames = item.languageIds.mapNotNull { langsMap[it] },
+                                                            genreNames = item.genreIds.mapNotNull { genresMap[it] },
+                                                            whatsappMode = false
+                                                        )
+                                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                        cb.setPrimaryClip(ClipData.newPlainText(item.title, copyText))
+                                                        Toast.makeText(context, "Copied content details!", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Set Print Quality") },
+                                                    onClick = { showMoreMenu = false; showQualityMenu = true }
+                                                )
+                                                if (isDupGroup) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Merge Duplicates", color = MovizColors.Purple) },
+                                                        leadingIcon = { Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(16.dp)) },
+                                                        onClick = { showMoreMenu = false; mergeConfirmTarget = item }
+                                                    )
+                                                }
                                             }
                                         }
                                     }

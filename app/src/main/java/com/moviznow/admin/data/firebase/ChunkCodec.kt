@@ -850,11 +850,88 @@ object ChunkCodec {
         }.trim()
     }
 
+    val DEFAULT_BANK_ACCOUNTS: List<com.moviznow.admin.data.model.BankAccount> = listOf(
+        com.moviznow.admin.data.model.BankAccount(
+            id = "easypaisa",
+            name = "Easypaisa",
+            accountTitle = "",
+            accountNumber = "",
+            color = "#22c55e",
+            labelColor = "#22c55e"
+        ),
+        com.moviznow.admin.data.model.BankAccount(
+            id = "jazzcash",
+            name = "JazzCash",
+            accountTitle = "",
+            accountNumber = "",
+            color = "#ef4444",
+            labelColor = "#ef4444"
+        ),
+        com.moviznow.admin.data.model.BankAccount(
+            id = "nayapay",
+            name = "NayaPay",
+            accountTitle = "",
+            accountNumber = "",
+            color = "#f97316",
+            labelColor = "#f97316"
+        ),
+        com.moviznow.admin.data.model.BankAccount(
+            id = "sadapay",
+            name = "SadaPay",
+            accountTitle = "",
+            accountNumber = "",
+            color = "#2dd4bf",
+            labelColor = "#2dd4bf"
+        )
+    )
+
+    fun effectiveBankAccounts(settings: com.moviznow.admin.data.model.AppSettings): List<com.moviznow.admin.data.model.BankAccount> {
+        return settings.bankAccounts.ifEmpty { DEFAULT_BANK_ACCOUNTS }
+    }
+
+    fun effectiveBankNumber(
+        bank: com.moviznow.admin.data.model.BankAccount,
+        settings: com.moviznow.admin.data.model.AppSettings
+    ): String {
+        return bank.accountNumber.trim()
+            .ifBlank { settings.accountNumber.trim() }
+            .ifBlank { "03416286423" }
+    }
+
+    fun effectiveBankTitle(
+        bank: com.moviznow.admin.data.model.BankAccount,
+        settings: com.moviznow.admin.data.model.AppSettings
+    ): String {
+        return bank.accountTitle.trim()
+            .ifBlank { settings.accountTitle.trim() }
+            .ifBlank { "Asmat Ullah" }
+    }
+
+    fun isIbanNumber(value: String?): Boolean {
+        val clean = value.orEmpty().replace(Regex("\\s+"), "")
+        if (clean.isBlank()) return false
+        return Regex("^[A-Z]{2}[0-9]{2}[A-Z0-9]{4,30}$", RegexOption.IGNORE_CASE).matches(clean)
+    }
+
+    fun isFutureAirDate(airDate: String?): Boolean {
+        val clean = airDate?.trim()?.substringBefore("T").orEmpty()
+        if (clean.isBlank()) return false
+        return try {
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            sdf.timeZone = TimeZone.getTimeZone("UTC")
+            val parsed = sdf.parse(clean) ?: return false
+            parsed.time > System.currentTimeMillis()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun buildOrderWhatsAppMessage(
         order: com.moviznow.admin.data.model.OrderRecord,
         settings: com.moviznow.admin.data.model.AppSettings
     ): String {
         val name = order.userName.ifBlank { "Member" }
+        val banks = effectiveBankAccounts(settings)
         return buildString {
             appendLine("Assalam-o-Alaikum *$name*! 👋")
             appendLine()
@@ -864,13 +941,12 @@ object ChunkCodec {
             } else {
                 appendLine("Regarding your MovizNow order *#${order.id}* (Rs. ${order.amount.toInt()} — Status: *${order.status.uppercase(Locale.US)}*):")
                 appendLine()
-                if (settings.bankAccounts.isNotEmpty()) {
-                    appendLine("💳 *Payment Accounts:*")
-                    settings.bankAccounts.forEach { bank ->
-                        appendLine("• ${bank.name}: `${bank.accountNumber}` (${bank.accountTitle})")
-                    }
-                } else {
-                    appendLine("💳 *Payment Account:* ${settings.accountTitle} — `${settings.accountNumber}`")
+                appendLine("💳 *Payment Accounts:*")
+                banks.forEach { bank ->
+                    val accNum = effectiveBankNumber(bank, settings)
+                    val accTitle = effectiveBankTitle(bank, settings)
+                    val numLabel = if (isIbanNumber(accNum)) "IBAN" else "Account"
+                    appendLine("• *${bank.name}* ($numLabel): `$accNum` — $accTitle")
                 }
                 appendLine()
                 appendLine("Please share your payment receipt / TRX ID here so we can verify and activate your order quickly.")

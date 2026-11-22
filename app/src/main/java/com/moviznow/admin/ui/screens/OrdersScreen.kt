@@ -1,10 +1,14 @@
 package com.moviznow.admin.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,12 +36,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -148,11 +151,22 @@ fun OrdersScreen(
         }
     }
 
-    val filtered = remember(state.orders, state.users, statusFilter, roleFilter, searchQuery) {
+    val usersById = remember(state.users) { state.users.associateBy { it.uid } }
+    val contentById = remember(state.contentList) { state.contentList.associateBy { it.id } }
+    val statusCounts = remember(state.orders) {
+        mapOf(
+            "pending" to state.orders.count { it.status == "pending" },
+            "approved" to state.orders.count { it.status == "approved" },
+            "declined" to state.orders.count { it.status == "declined" },
+            "cancelled" to state.orders.count { it.status == "cancelled" }
+        )
+    }
+
+    val filtered = remember(state.orders, usersById, statusFilter, roleFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()
         state.orders.filter { o ->
             val matchStatus = if (statusFilter == "all") true else o.status == statusFilter
-            val userRole = state.users.find { it.uid == o.userId }?.role?.ifBlank { o.userRole } ?: o.userRole
+            val userRole = usersById[o.userId]?.role?.ifBlank { o.userRole } ?: o.userRole
             val matchRole = roleFilter == "all" || userRole == roleFilter || o.userRole == roleFilter
             val matchQ = q.isEmpty() ||
                 o.userName.lowercase().contains(q) ||
@@ -168,16 +182,23 @@ fun OrdersScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "orders_header") {
             Column(modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ID, name, email, Trx ID, bank, last 4...") },
+                    placeholder = { Text("Search ID, name, email, Trx ID, bank, last 4...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = MovizColors.TextMuted)
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MovizColors.Emerald,
@@ -193,7 +214,7 @@ fun OrdersScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
 
-                // Status filter chips
+                // Status filter chips with live counts
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
@@ -201,10 +222,10 @@ fun OrdersScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        "pending" to "Pending",
-                        "approved" to "Approved",
-                        "declined" to "Declined",
-                        "cancelled" to "Cancelled",
+                        "pending" to "Pending (${statusCounts["pending"] ?: 0})",
+                        "approved" to "Approved (${statusCounts["approved"] ?: 0})",
+                        "declined" to "Declined (${statusCounts["declined"] ?: 0})",
+                        "cancelled" to "Cancelled (${statusCounts["cancelled"] ?: 0})",
                         "all" to "All (${state.orders.size})"
                     ).forEach { (key, label) ->
                         FilterChip(
@@ -265,13 +286,18 @@ fun OrdersScreen(
             }
         } else {
             items(filtered, key = { "${it.userId}_${it.id}" }) { order ->
-                val linkedUser = state.users.find { it.uid == order.userId }
-                val displayContact = linkedUser?.phone?.takeIf { it.isNotBlank() } ?: order.userEmail.ifBlank { order.userId }
+                val linkedUser = usersById[order.userId]
+                val userPhone = linkedUser?.phone?.takeIf { it.isNotBlank() }.orEmpty()
+                val displayContact = userPhone.ifBlank { order.userEmail.ifBlank { order.userId } }
+                val isOrderBusy = order.id in state.processingOrderIds
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MovizColors.BgSurface,
-                    border = BorderStroke(1.dp, MovizColors.Border),
+                    border = BorderStroke(
+                        1.dp,
+                        if (order.status == "pending") MovizColors.Amber.copy(alpha = 0.35f) else MovizColors.Border
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
@@ -297,7 +323,6 @@ fun OrdersScreen(
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    val isOrderBusy = order.id in state.processingOrderIds
                                     StatusBadge(text = order.status.uppercase(), color = statusColor(order.status))
                                     IconButton(onClick = { editingOrder = order }, enabled = !isOrderBusy, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "Edit Order", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
@@ -334,18 +359,25 @@ fun OrdersScreen(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "Rs ${order.amount.roundToInt()}",
-                                    color = MovizColors.Emerald,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MovizColors.Emerald.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.3f))
+                                ) {
+                                    Text(
+                                        text = "Rs ${order.amount.roundToInt()}",
+                                        color = MovizColors.Emerald,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
 
                             if (order.items.isNotEmpty()) {
                                 val itemLabels = order.items.map { item ->
                                     val resolved = item.title.ifBlank {
-                                        state.contentList.find { it.id == item.contentId }?.title ?: item.contentId
+                                        contentById[item.contentId]?.title ?: item.contentId
                                     }
                                     if (item.seasonNumber != null) "$resolved (S${item.seasonNumber})" else resolved
                                 }
@@ -363,43 +395,60 @@ fun OrdersScreen(
                                 order.senderBank?.takeIf { it.isNotBlank() }?.let { "Bank: $it" },
                                 order.trxId?.takeIf { it.isNotBlank() }?.let { "Trx: $it" },
                                 order.accountTitle?.takeIf { it.isNotBlank() }?.let { "Sender: $it" },
-                                order.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "****$it" },
+                                order.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "•••• $it" },
                                 order.paymentDateTime?.takeIf { it.isNotBlank() }
                             )
                             if (metaParts.isNotEmpty()) {
-                                Text(
-                                    text = metaParts.joinToString(" • "),
-                                    color = MovizColors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MovizColors.BgElevated,
+                                    border = BorderStroke(1.dp, MovizColors.Border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = metaParts.joinToString(" • "),
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (!order.paymentScreenshotUrl.isNullOrBlank()) {
-                                    OutlinedButton(
-                                        onClick = { previewScreenshotUrl = order.paymentScreenshotUrl },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Text(" Receipt", fontSize = 11.sp)
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = { selectedOrder = order },
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            if (!order.paymentScreenshotUrl.isNullOrBlank() || userPhone.isNotBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text(" Audit Details", fontSize = 11.sp)
+                                    if (!order.paymentScreenshotUrl.isNullOrBlank()) {
+                                        OutlinedButton(
+                                            onClick = { previewScreenshotUrl = order.paymentScreenshotUrl },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
+                                            Text(" Receipt", fontSize = 11.sp, color = MovizColors.Sky)
+                                        }
+                                    }
+                                    if (userPhone.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val digits = ChunkCodec.standardizePhone(userPhone).replace(Regex("[^0-9]"), "")
+                                                val msg = ChunkCodec.buildOrderWhatsAppMessage(order, state.appSettings)
+                                                val waUrl = "https://wa.me/$digits?text=${ChunkCodec.urlEncode(msg)}"
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Emerald)
+                                            Text(" WhatsApp", fontSize = 11.sp, color = MovizColors.Emerald)
+                                        }
+                                    }
                                 }
                             }
 
                             if (order.status == "pending") {
-                                val isOrderBusy = order.id in state.processingOrderIds
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -439,7 +488,7 @@ fun OrdersScreen(
 
     // Order Details Modal
     selectedOrder?.let { target ->
-        val linkedUser = state.users.find { it.uid == target.userId }
+        val linkedUser = usersById[target.userId]
         val userPhone = linkedUser?.phone.orEmpty()
         val userExpiry = linkedUser?.expiryDate.orEmpty()
 
@@ -645,7 +694,7 @@ fun OrdersScreen(
                             } else {
                                 target.items.forEach { item ->
                                     val resolvedTitle = item.title.ifBlank {
-                                        state.contentList.find { it.id == item.contentId }?.title ?: item.contentId
+                                        contentById[item.contentId]?.title ?: item.contentId
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -664,6 +713,44 @@ fun OrdersScreen(
                                             )
                                         }
                                         Text("Rs ${item.price.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Payment Accounts (Unified from Web)
+                    val activeBanks = remember(state.appSettings) { ChunkCodec.effectiveBankAccounts(state.appSettings) }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("PAYMENT ACCOUNTS", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            activeBanks.forEach { bank ->
+                                val num = ChunkCodec.effectiveBankNumber(bank, state.appSettings)
+                                val title = ChunkCodec.effectiveBankTitle(bank, state.appSettings)
+                                val lbl = if (ChunkCodec.isIbanNumber(num)) "IBAN" else "Acct"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${bank.name} ($lbl) • $title", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                        Text(num, color = MovizColors.Emerald, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cb.setPrimaryClip(ClipData.newPlainText(bank.name, num))
+                                            Toast.makeText(context, "Copied ${bank.name}: $num", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Account", tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
                                     }
                                 }
                             }
@@ -735,7 +822,7 @@ fun OrdersScreen(
             u.uid == target.userId ||
                 (!target.userEmail.isBlank() && !target.userEmail.endsWith("@moviznow.com") && u.email.equals(target.userEmail, ignoreCase = true))
         }
-        val primaryUser = state.users.find { it.uid == target.userId } ?: matchingUsers.firstOrNull()
+        val primaryUser = usersById[target.userId] ?: matchingUsers.firstOrNull()
         val bestExistingExpiry = matchingUsers
             .mapNotNull { it.expiryDate?.takeIf { exp -> exp.isNotBlank() && exp != "null" && (exp == "Lifetime" || !ChunkCodec.isUserExpired(exp)) } }
             .maxByOrNull { exp -> if (exp == "Lifetime") "9999-12-31" else ChunkCodec.getExpiryDateInputValue(exp) }

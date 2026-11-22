@@ -936,7 +936,7 @@ object ApiClient {
         }
     }
 
-    private fun isLatinString(s: String): Boolean {
+    fun isLatinString(s: String): Boolean {
         if (s.isBlank()) return false
         return !Regex("""[^\x00-\u024F\u1E00-\u1EFF\u2000-\u206F]""").containsMatchIn(s)
     }
@@ -1067,20 +1067,24 @@ object ApiClient {
             val genresArr = d.optJSONArray("genres") ?: JSONArray()
             val genres = (0 until genresArr.length()).mapNotNull { genresArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
             val castArr = d.optJSONObject("credits")?.optJSONArray("cast") ?: JSONArray()
-            val cast = (0 until minOf(castArr.length(), 10)).mapNotNull { castArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+            val cast = (0 until minOf(castArr.length(), 8)).mapNotNull { castArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
             val countriesArr = d.optJSONArray("production_countries")
             val originArr = d.optJSONArray("origin_country")
-            val country = countriesArr?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
-                ?: originArr?.optString(0)?.takeIf { it.isNotBlank() }
+            val countriesList = if (countriesArr != null) {
+                (0 until countriesArr.length()).mapNotNull { countriesArr.optJSONObject(it)?.optString("name")?.takeIf { c -> c.isNotBlank() } }
+            } else emptyList()
+            val originList = if (originArr != null) {
+                (0 until originArr.length()).mapNotNull { originArr.optString(it).takeIf { c -> c.isNotBlank() } }
+            } else emptyList()
+            val country = countriesList.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                ?: originList.takeIf { it.isNotEmpty() }?.joinToString(", ")
             val runtimeMins = if (endpointType == "movie") {
                 d.optInt("runtime", 0)
             } else {
                 d.optJSONArray("episode_run_time")?.optInt(0, 0) ?: 0
             }
             val runtimeStr = if (runtimeMins > 0) {
-                val h = runtimeMins / 60
-                val m = runtimeMins % 60
-                if (h > 0) "${h}h ${m}m" else "${m}m"
+                if (endpointType == "movie") "$runtimeMins min" else "$runtimeMins min/episode"
             } else null
             val imdbId = d.optJSONObject("external_ids")?.optString("imdb_id")?.takeIf { it.isNotBlank() && it != "null" }
                 ?: d.optString("imdb_id").takeIf { it.isNotBlank() && it != "null" }
@@ -1150,7 +1154,7 @@ object ApiClient {
                             title = eObj.optString("name").ifBlank { "Episode $en" },
                             description = eObj.optString("overview"),
                             duration = if (dur > 0) "${dur}m" else "",
-                            isUpcoming = true,
+                            isUpcoming = ChunkCodec.isFutureAirDate(airDate),
                             airDate = airDate
                         )
                     )
@@ -1164,7 +1168,7 @@ object ApiClient {
                         year = sAir.take(4).toIntOrNull(),
                         trailerUrl = sTrailer,
                         episodes = episodes,
-                        isUpcoming = true,
+                        isUpcoming = ChunkCodec.isFutureAirDate(sAir),
                         airDate = sAir
                     )
                 )
@@ -1243,7 +1247,17 @@ object ApiClient {
                 out.add(YoutubeTrailerOption(id = vid, title = vTitle, url = url))
             }
         }
-        out
+        val sorted = out.sortedBy { opt ->
+            val lower = opt.title.lowercase(Locale.US)
+            when {
+                lower.contains("official trailer") -> 0
+                lower.contains("trailer") -> 1
+                lower.contains("teaser") -> 2
+                lower.contains("clip") -> 3
+                else -> 4
+            }
+        }
+        sorted
     }
 
     suspend fun fetchImdb(imdbUrlOrId: String): Result<JSONObject> {

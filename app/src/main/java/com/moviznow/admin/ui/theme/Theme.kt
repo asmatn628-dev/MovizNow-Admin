@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -125,7 +126,92 @@ fun roleLabel(role: String): String = when (role.lowercase()) {
 fun statusColor(status: String): Color = when (status.lowercase()) {
     "active", "approved", "published", "added", "resolved" -> MovizColors.Emerald
     "expired", "declined", "rejected" -> MovizColors.Red
-    "suspended" -> MovizColors.Pink
-    "draft" -> MovizColors.TextSecondary
+    "suspended", "selected_content" -> MovizColors.Pink
+    "draft" -> Color(0xFFEAB308)
     else -> MovizColors.Amber
 }
+
+fun parseHexColorOrDefault(hex: String?, fallback: Color = MovizColors.Emerald): Color {
+    if (hex.isNullOrBlank()) return fallback
+    val clean = hex.trim().removePrefix("#")
+    val expanded = if (clean.length == 3) {
+        "${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}"
+    } else clean
+    if (expanded.length != 6 && expanded.length != 8) return fallback
+    return try {
+        val parsed = android.graphics.Color.parseColor("#$expanded")
+        Color(parsed)
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
+fun contrastTextColor(bg: Color): Color {
+    val luminance = 0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue
+    return if (luminance > 0.5f) Color.Black else Color.White
+}
+
+data class OttBadgeStyle(
+    val label: String,
+    val bg: Color,
+    val fg: Color,
+    val border: Color
+)
+
+fun getOttBadgeStyle(platform: String?): OttBadgeStyle? {
+    val raw = platform?.trim() ?: return null
+    if (raw.isEmpty()) return null
+    val p = raw.lowercase()
+    return when {
+        p.contains("netflix") -> OttBadgeStyle("Netflix", Color(0xFFE50914), Color.White, Color(0xFFE50914))
+        p.contains("amazon") || p.contains("prime") -> OttBadgeStyle("Prime Video", Color(0xFF00A8E1), Color.White, Color(0xFF00A8E1))
+        p.contains("disney") -> OttBadgeStyle("Disney+", Color(0xFF113CCF), Color.White, Color(0xFF113CCF))
+        p.contains("apple") -> OttBadgeStyle("Apple TV+", Color(0xFF18181B), Color.White, Color(0xFF3F3F46))
+        p.contains("hbo") || p.contains("max") -> OttBadgeStyle("HBO Max", Color(0xFF6814D4), Color.White, Color(0xFF6814D4))
+        p.contains("hulu") -> OttBadgeStyle("Hulu", Color(0xFF1CE783), Color.Black, Color(0xFF1CE783))
+        p.contains("paramount") -> OttBadgeStyle("Paramount+", Color(0xFF0064FF), Color.White, Color(0xFF0064FF))
+        p.contains("peacock") -> OttBadgeStyle("Peacock", Color(0xFF00C2CB), Color.Black, Color(0xFF00C2CB))
+        p.contains("jiocinema") || p.contains("jio") -> OttBadgeStyle("JioCinema", Color(0xFFDB2777), Color.White, Color(0xFFEC4899))
+        p.contains("hotstar") -> OttBadgeStyle("Hotstar", Color(0xFF0F1014), Color(0xFF38BDF8), Color(0xFF38BDF8))
+        p.contains("zee5") -> OttBadgeStyle("ZEE5", Color.White, Color.Black, Color(0xFFD4D4D8))
+        p.contains("sonyliv") || p.contains("sony liv") -> OttBadgeStyle("SonyLIV", Color(0xFF1E1B4B), Color(0xFFF59E0B), Color(0xFFF59E0B))
+        p.contains("starz") -> OttBadgeStyle("STARZ", Color.Black, Color.White, Color(0xFF3F3F46))
+        p.contains("plex") -> OttBadgeStyle("Plex", Color(0xFFE5A00D), Color.Black, Color(0xFFFCD34D))
+        p.contains("bbc") -> OttBadgeStyle(if (p.contains("one")) "BBC One" else "BBC", Color(0xFFBB1919), Color.White, Color(0xFFEF4444))
+        p.contains("tvn") -> OttBadgeStyle("tvN", Color(0xFFFF0033), Color.White, Color(0xFFF87171))
+        p.contains("vod") || p.contains("rental") -> OttBadgeStyle("VOD Rental", Color(0xFFD97706), Color.White, Color(0xFFFBBF24))
+        p.contains("natgeo") || p.contains("national geographic") -> OttBadgeStyle("NatGeo", Color(0xFF141414), Color(0xFFFFCC00), Color(0xFFFFCC00))
+        p.contains("skyshow") -> OttBadgeStyle("SkyShowtime", Color(0xFF632CA6), Color.White, Color(0xFFEC4899))
+        p.contains("crunchyroll") -> OttBadgeStyle("Crunchyroll", Color(0xFFF47521), Color.White, Color(0xFFF47521))
+        p.contains("youtube") -> OttBadgeStyle("YouTube", Color(0xFFFF0000), Color.White, Color(0xFFFF0000))
+        else -> OttBadgeStyle(raw, Color(0xFF27272A), Color(0xFFFAFAFA), Color(0xFF52525B))
+    }
+}
+
+@Composable
+fun MiniPillBadge(
+    text: String,
+    bgColor: Color,
+    textColor: Color = Color.White,
+    borderColor: Color = bgColor,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = bgColor,
+        border = BorderStroke(0.75.dp, borderColor)
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+        )
+    }
+}
+
