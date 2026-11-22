@@ -1628,8 +1628,14 @@ private fun MediaMasterFetchDialog(
         addUpcomingEpisodes: Boolean
     ) -> Unit
 ) {
-    val context = LocalContext.current
-    val savedPrefs = remember { LocalAdminCache.loadMediaModalPrefs(context) }
+    val defaultCheckedFields = remember {
+        setOf(
+            "backdropUrl", "title", "secondTitle", "type", "year",
+            "releaseDate", "country", "runtime", "ottPlatform", "imdbRating",
+            "imdbLink", "trailerUrl", "description", "cast", "genres", "languages"
+        )
+    }
+    val savedPrefs = remember { LocalAdminCache.loadMediaModalPrefs() }
 
     var query by remember { mutableStateOf(initialQuery) }
     var secondTitleQuery by remember { mutableStateOf(initialSecondTitle) }
@@ -1641,12 +1647,12 @@ private fun MediaMasterFetchDialog(
     var hasAutoSearched by remember { mutableStateOf(false) }
     var hasAutoLoadedSingle by remember { mutableStateOf(false) }
 
-    var checkedFields by remember { mutableStateOf(savedPrefs.checkedFields) }
+    var checkedFields by remember { mutableStateOf<Set<String>>(savedPrefs?.selectedFields ?: defaultCheckedFields) }
     var selectedSeasonNumbers by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var expandedSeasonNumbers by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var includeReleaseDates by remember { mutableStateOf(savedPrefs.includeReleaseDates) }
-    var includeDescriptions by remember { mutableStateOf(savedPrefs.includeDescriptions) }
-    var addUpcomingEpisodes by remember { mutableStateOf(savedPrefs.addUpcomingEpisodes) }
+    var includeReleaseDates by remember { mutableStateOf(savedPrefs?.includeEpisodeReleaseDates ?: true) }
+    var includeDescriptions by remember { mutableStateOf(savedPrefs?.includeEpisodeDescriptions ?: true) }
+    var addUpcomingEpisodes by remember { mutableStateOf(savedPrefs?.addUpcomingEpisodes ?: true) }
 
     fun persistPrefs(
         fields: Set<String> = checkedFields,
@@ -1655,11 +1661,10 @@ private fun MediaMasterFetchDialog(
         upcoming: Boolean = addUpcomingEpisodes
     ) {
         LocalAdminCache.saveMediaModalPrefs(
-            context,
             LocalAdminCache.MediaModalPrefs(
-                checkedFields = fields,
-                includeReleaseDates = relDates,
-                includeDescriptions = descs,
+                selectedFields = fields,
+                includeEpisodeReleaseDates = relDates,
+                includeEpisodeDescriptions = descs,
                 addUpcomingEpisodes = upcoming
             )
         )

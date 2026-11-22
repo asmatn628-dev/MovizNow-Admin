@@ -516,7 +516,7 @@ fun SyncAndSettingsScreen(
                             }
                             IconButton(
                                 onClick = {
-                                    clipboardManager.setText(AnnotatedString(effectiveNum))
+                                    clipboard.setText(AnnotatedString(effectiveNum))
                                     Toast.makeText(context, "Copied ${bank.name} number: $effectiveNum", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.size(34.dp)

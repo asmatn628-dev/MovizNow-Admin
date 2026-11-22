@@ -16,6 +16,7 @@ import com.moviznow.admin.data.model.CatalogPostItem
 import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
+import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
