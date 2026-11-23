@@ -88,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.model.BatchReviewItem
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
@@ -143,23 +144,35 @@ fun LinkCheckerModalDialog(
     var showDomainDialog by remember { mutableStateOf(false) }
 
     // Catalog Explorer state
-    var explorerProvider by remember { mutableStateOf("FilmyGo") }
+    var explorerProvider by remember { mutableStateOf(state.catalogActiveProvider.ifBlank { "FilmyGo" }) }
     var explorerQuery by remember(initialQuery) { mutableStateOf(initialQuery.trim()) }
-    var explorerPage by remember { mutableIntStateOf(1) }
+    var explorerPage by remember { mutableIntStateOf(state.catalogCurrentPage.coerceAtLeast(1)) }
     var pageJumpInput by remember { mutableStateOf("") }
     var explorerLibFilter by remember { mutableStateOf("all") } // all | missing | available
     var explorerCompactView by remember { mutableStateOf(false) }
     var selectedPostUrls by remember { mutableStateOf(setOf<String>()) }
+    var skymoviesVisibleLimit by remember { mutableIntStateOf(25) }
 
     // Hits Hierarchy state
     var selectedPostHits by remember { mutableStateOf<List<ExtractedLinkCandidate>>(emptyList()) }
     var selectedPostTitle by remember { mutableStateOf<String?>(null) }
+    var selectedPostProvider by remember { mutableStateOf<String?>(null) }
+    var seriesAutoSelectNotice by remember { mutableStateOf<String?>(null) }
     var isLoadingPostHits by remember { mutableStateOf(false) }
+    var fetchingHitUrls by remember { mutableStateOf(setOf<String>()) }
     var hitTypeFilter by remember { mutableStateOf("all") } // all | packs | episodes
     var hitQualityFilter by remember { mutableStateOf("all") } // all | 480p | 720p | 1080p | 2160p
     var selectedHitUrls by remember { mutableStateOf(setOf<String>()) }
     var expandedMDriveUrls by remember { mutableStateOf(setOf<String>()) }
     var collapsedSeasons by remember { mutableStateOf(setOf<Int?>()) }
+
+    LaunchedEffect(state.catalogCurrentPage) {
+        explorerPage = state.catalogCurrentPage.coerceAtLeast(1)
+    }
+
+    LaunchedEffect(state.catalogPosts, explorerProvider, explorerPage) {
+        skymoviesVisibleLimit = 25
+    }
 
     LaunchedEffect(initialAutoStartWaterfall, initialAutoStartInspect, initialQuery, initialInputMode) {
         if (initialAutoStartInspect && initialQuery.contains("http", true) && !state.isRunningLinkChecker) {
@@ -216,17 +229,19 @@ fun LinkCheckerModalDialog(
         when (selectedResultFilter) {
             "working" -> state.linkCheckerResults.filter { it.ok }
             "broken" -> state.linkCheckerResults.filter { !it.ok }
-            "recovery" -> state.linkCheckerResults.filter { !it.ok || it.statusLabel in setOf("SMALL_FILE", "MISSING_FILENAME", "REDIRECT") }
+            "recovery" -> state.linkCheckerResults.filter { !it.ok || it.statusLabel in setOf("SMALL_FILE", "MISSING_FILENAME", "MISSING_METADATA", "SIZE_MISMATCH", "REDIRECT") }
+            "missing_meta" -> state.linkCheckerResults.filter { it.statusLabel in setOf("MISSING_METADATA", "MISSING_FILENAME") }
+            "size_mismatch" -> state.linkCheckerResults.filter { it.statusLabel in setOf("SIZE_MISMATCH", "SMALL_FILE") }
             "non_hubcloud" -> state.linkCheckerResults.filter { !ChunkCodec.isHubcloudLibraryLink(it.url) }
             "sample" -> state.linkCheckerResults.filter { it.isSample }
             "hevc" -> state.linkCheckerResults.filter { it.isHevc }
             "dual" -> state.linkCheckerResults.filter { it.isDual }
             "no_pd" -> state.linkCheckerResults.filter { ChunkCodec.isMissingPixeldrain(it) }
-            "480p" -> state.linkCheckerResults.filter { ChunkCodec.getItemQualityCategory(it) == "480p" }
-            "720p" -> state.linkCheckerResults.filter { ChunkCodec.getItemQualityCategory(it) == "720p" }
-            "1080p" -> state.linkCheckerResults.filter { ChunkCodec.getItemQualityCategory(it) == "1080p" }
+            "480p" -> state.linkCheckerResults.filter { LinkCheckerUtils.getItemQualityCategory(it) == "480p" }
+            "720p" -> state.linkCheckerResults.filter { LinkCheckerUtils.getItemQualityCategory(it) == "720p" }
+            "1080p" -> state.linkCheckerResults.filter { LinkCheckerUtils.getItemQualityCategory(it) == "1080p" }
             "4k" -> state.linkCheckerResults.filter {
-                val q = ChunkCodec.getItemQualityCategory(it)
+                val q = LinkCheckerUtils.getItemQualityCategory(it)
                 q == "2160p" || q.contains("4k", true)
             }
             "warnings" -> state.linkCheckerResults.filter { it.mismatchWarnings.isNotEmpty() }
@@ -234,30 +249,57 @@ fun LinkCheckerModalDialog(
         }
     }
 
-    val filteredPosts = remember(state.catalogPosts, explorerLibFilter) {
+    // Reactive gallery availability check against live contentList, qualities & languages (fixes "MISSING even when available in library")
+    val contentTitleIndex = remember(state.contentList) {
+        LinkCheckerUtils.buildContentTitleIndex(state.contentList)
+    }
+    val postsWithAvailability = remember(state.catalogPosts, state.contentList, state.qualities, state.languages, contentTitleIndex) {
+        state.catalogPosts.map { post ->
+            val avail = LinkCheckerUtils.checkGalleryAvailability(
+                postTitle = post.title,
+                contentList = state.contentList,
+                qualities = state.qualities,
+                languages = state.languages,
+                titleIndex = contentTitleIndex
+            )
+            post.copy(
+                isAvailableInLibrary = avail.isAvailable,
+                matchedContentId = avail.matchedContent?.id,
+                matchedContentTitle = avail.matchedContent?.title,
+                availabilityReason = avail.reason,
+                availabilityBadge = avail.badgeLabel,
+                matchedContentYear = avail.matchedContent?.year,
+                parsedTitle = avail.parsed.title.takeIf { it.isNotBlank() } ?: post.parsedTitle,
+                parsedSeason = avail.parsed.season ?: post.parsedSeason,
+                parsedEpisode = avail.parsed.episode ?: post.parsedEpisode
+            )
+        }
+    }
+
+    val filteredPosts = remember(postsWithAvailability, explorerLibFilter) {
         when (explorerLibFilter) {
-            "missing" -> state.catalogPosts.filter { !it.isAvailableInLibrary }
-            "available" -> state.catalogPosts.filter { it.isAvailableInLibrary }
-            else -> state.catalogPosts
+            "missing" -> postsWithAvailability.filter { !it.isAvailableInLibrary }
+            "available" -> postsWithAvailability.filter { it.isAvailableInLibrary }
+            else -> postsWithAvailability
         }
     }
 
     val filteredHits = remember(selectedPostHits, hitTypeFilter, hitQualityFilter, seasonNumberFilter) {
         selectedPostHits.filter { h ->
             val seasonMatch = seasonNumberFilter == null || h.season == null || h.season == seasonNumberFilter
-            val isEp = h.episode != null || h.title.contains("episode", true) || Regex("""E\d+""", RegexOption.IGNORE_CASE).containsMatchIn(h.title)
-            val isPack = !isEp
+            val isEp = LinkCheckerUtils.isHitSingleEpisode(h)
+            val isPack = LinkCheckerUtils.isHitZipOrPack(h) || !isEp
             val typeMatch = when (hitTypeFilter) {
                 "packs" -> isPack
                 "episodes" -> isEp
                 else -> true
             }
-            val txt = "${h.quality.orEmpty()} ${h.title}".lowercase(Locale.US)
+            val qCat = LinkCheckerUtils.getHitQualityCategory(h)
             val qualMatch = when (hitQualityFilter) {
-                "480p" -> txt.contains("480p") || txt.contains("360p")
-                "720p" -> txt.contains("720p")
-                "1080p" -> txt.contains("1080p")
-                "2160p" -> txt.contains("2160p") || txt.contains("4k")
+                "480p" -> qCat == "480p"
+                "720p" -> qCat == "720p"
+                "1080p" -> qCat == "1080p"
+                "2160p" -> qCat == "2160p"
                 else -> true
             }
             seasonMatch && typeMatch && qualMatch
@@ -266,13 +308,16 @@ fun LinkCheckerModalDialog(
 
     fun loadHitsForPost(postTitle: String, postProvider: String, postUrl: String) {
         selectedPostTitle = postTitle
+        selectedPostProvider = postProvider
+        seriesAutoSelectNotice = null
         isLoadingPostHits = true
         selectedHitUrls = emptySet()
         hitQualityFilter = "all"
+        hitTypeFilter = "all"
         scope.launch {
             val hits = ApiClient.scrapeProviderPostLinks(postProvider, postUrl).getOrDefault(emptyList())
             val expanded = mutableListOf<ExtractedLinkCandidate>()
-            for (h in hits.take(20)) {
+            for (h in hits.take(24)) {
                 val lower = h.url.lowercase(Locale.US)
                 if (lower.contains("gdflix") || ChunkCodec.isHubcloudRecoveryLink(h.url)) continue
                 when {
@@ -293,7 +338,24 @@ fun LinkCheckerModalDialog(
                     else -> expanded.add(h)
                 }
             }
-            selectedPostHits = expanded.distinctBy { ChunkCodec.normalizeUrl(it.url) }
+            val sortedHits = LinkCheckerUtils.sortHitsByEpisodeAndQuality(
+                expanded.distinctBy { ChunkCodec.normalizeUrl(it.url) }
+            )
+            selectedPostHits = sortedHits
+
+            val isMdOrHd = postProvider.contains("moviesdrive", true) ||
+                postProvider.contains("hdhub4u", true) ||
+                postUrl.contains("moviesdrive", true) ||
+                postUrl.contains("hdhub4u", true)
+            if (isMdOrHd && LinkCheckerUtils.isSeriesPostOrHits(sortedHits, postUrl)) {
+                val autoRes = LinkCheckerUtils.selectMoviesdriveOrHdhub4uSeriesLinks(sortedHits, postUrl)
+                if (autoRes.canAutoSelect && autoRes.selectedHits.isNotEmpty()) {
+                    selectedHitUrls = autoRes.selectedHits.map { it.url }.toSet()
+                    seriesAutoSelectNotice = "Auto-selected ${autoRes.selectedHits.size} balanced series link(s) (480p/720p/1080p packs + 720p EPs)."
+                } else if (!autoRes.reason.isNullOrBlank()) {
+                    seriesAutoSelectNotice = "Manual review needed: ${autoRes.reason}"
+                }
+            }
             isLoadingPostHits = false
         }
     }
@@ -615,6 +677,8 @@ fun LinkCheckerModalDialog(
                             val brokenUrls = allRes.filter { !it.ok }.map { it.url }
                             val missingPdUrls = allRes.filter { ChunkCodec.isMissingPixeldrain(it) }.map { it.url }
                             val warningsCount = allRes.count { it.mismatchWarnings.isNotEmpty() }
+                            val missingMetaCount = allRes.count { it.statusLabel in setOf("MISSING_METADATA", "MISSING_FILENAME") }
+                            val sizeMismatchCount = allRes.count { it.statusLabel in setOf("SIZE_MISMATCH", "SMALL_FILE") }
 
                             HorizontalDivider(color = MovizColors.Border)
 
@@ -622,17 +686,17 @@ fun LinkCheckerModalDialog(
                             val tiles = listOf(
                                 Triple("working", "Working", allRes.count { it.ok } to MovizColors.Emerald),
                                 Triple("broken", "Broken", brokenUrls.size to MovizColors.Red),
-                                Triple("recovery", "Recovery", allRes.count { !it.ok || it.statusLabel in setOf("SMALL_FILE", "MISSING_FILENAME", "REDIRECT") } to MovizColors.Amber),
+                                Triple("recovery", "Recovery", allRes.count { !it.ok || it.statusLabel in setOf("SMALL_FILE", "MISSING_FILENAME", "MISSING_METADATA", "SIZE_MISMATCH", "REDIRECT") } to MovizColors.Amber),
                                 Triple("non_hubcloud", "Non-HC", allRes.count { !ChunkCodec.isHubcloudLibraryLink(it.url) } to MovizColors.Purple),
                                 Triple("sample", "Sample", allRes.count { it.isSample } to MovizColors.Pink),
                                 Triple("hevc", "HEVC", allRes.count { it.isHevc } to MovizColors.Purple),
                                 Triple("dual", "Dual", allRes.count { it.isDual } to MovizColors.Cyan),
                                 Triple("no_pd", "No PD", missingPdUrls.size to MovizColors.Amber),
-                                Triple("480p", "480p", allRes.count { ChunkCodec.getItemQualityCategory(it) == "480p" } to MovizColors.Sky),
-                                Triple("720p", "720p", allRes.count { ChunkCodec.getItemQualityCategory(it) == "720p" } to MovizColors.Sky),
-                                Triple("1080p", "1080p", allRes.count { ChunkCodec.getItemQualityCategory(it) == "1080p" } to MovizColors.Emerald),
+                                Triple("480p", "480p", allRes.count { LinkCheckerUtils.getItemQualityCategory(it) == "480p" } to MovizColors.Sky),
+                                Triple("720p", "720p", allRes.count { LinkCheckerUtils.getItemQualityCategory(it) == "720p" } to MovizColors.Sky),
+                                Triple("1080p", "1080p", allRes.count { LinkCheckerUtils.getItemQualityCategory(it) == "1080p" } to MovizColors.Emerald),
                                 Triple("4k", "4K", allRes.count {
-                                    val q = ChunkCodec.getItemQualityCategory(it)
+                                    val q = LinkCheckerUtils.getItemQualityCategory(it)
                                     q == "2160p" || q.contains("4k", true)
                                 } to MovizColors.Amber)
                             )
@@ -678,7 +742,7 @@ fun LinkCheckerModalDialog(
                                 }
                             }
 
-                            // All Reset + Warnings + Grouping + Retry Failed / Missing PD
+                            // All Reset + Warnings + Missing Meta + Size Mismatch + Grouping + Retry Failed / Missing PD
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -694,6 +758,20 @@ fun LinkCheckerModalDialog(
                                         selected = selectedResultFilter == "warnings",
                                         onClick = { selectedResultFilter = if (selectedResultFilter == "warnings") "all" else "warnings" },
                                         label = { Text("Warnings ($warningsCount)", fontSize = 10.sp, color = MovizColors.Amber) }
+                                    )
+                                }
+                                if (missingMetaCount > 0) {
+                                    FilterChip(
+                                        selected = selectedResultFilter == "missing_meta",
+                                        onClick = { selectedResultFilter = if (selectedResultFilter == "missing_meta") "all" else "missing_meta" },
+                                        label = { Text("Missing Meta ($missingMetaCount)", fontSize = 10.sp, color = MovizColors.Amber) }
+                                    )
+                                }
+                                if (sizeMismatchCount > 0) {
+                                    FilterChip(
+                                        selected = selectedResultFilter == "size_mismatch",
+                                        onClick = { selectedResultFilter = if (selectedResultFilter == "size_mismatch") "all" else "size_mismatch" },
+                                        label = { Text("Size Issues ($sizeMismatchCount)", fontSize = 10.sp, color = MovizColors.Red) }
                                     )
                                 }
                                 listOf("series" to "Series Tree", "flat" to "Flat", "quality" to "By Quality", "episode" to "By Episode").forEach { (gKey, gLbl) ->
@@ -1026,7 +1104,14 @@ fun LinkCheckerModalDialog(
                     }
                 } else {
                     // Provider Explorer — unified LazyColumn so mode tabs, providers, search, filters & pagination scroll away cleanly
-                    val postPairs = remember(filteredPosts) { filteredPosts.chunked(2) }
+                    val displayPosts = remember(filteredPosts, explorerProvider, skymoviesVisibleLimit) {
+                        if (explorerProvider.equals("SkyMoviesHD", true)) {
+                            filteredPosts.take(skymoviesVisibleLimit)
+                        } else {
+                            filteredPosts
+                        }
+                    }
+                    val postPairs = remember(displayPosts) { displayPosts.chunked(2) }
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
@@ -1040,419 +1125,503 @@ fun LinkCheckerModalDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 sectionTabsRow()
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("FilmyGo", "MoviesDrive", "HDHub4U", "SkyMoviesHD", "FilmyFly").forEach { prov ->
-                                FilterChip(
-                                    selected = explorerProvider == prov,
-                                    onClick = {
-                                        explorerProvider = prov
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("FilmyGo", "MoviesDrive", "HDHub4U", "SkyMoviesHD", "FilmyFly").forEach { prov ->
+                                        FilterChip(
+                                            selected = explorerProvider == prov,
+                                            onClick = {
+                                                explorerProvider = prov
+                                                explorerPage = 1
+                                                skymoviesVisibleLimit = 25
+                                                selectedPostHits = emptyList()
+                                                selectedPostTitle = null
+                                                selectedPostProvider = null
+                                                seriesAutoSelectNotice = null
+                                                selectedPostUrls = emptySet()
+                                                onLoadCatalogPosts(prov, explorerQuery, 1)
+                                            },
+                                            label = { Text(prov, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = explorerQuery,
+                                        onValueChange = { explorerQuery = it },
+                                        placeholder = { Text("Search $explorerProvider...") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = {
                                         explorerPage = 1
-                                        selectedPostHits = emptyList()
-                                        selectedPostTitle = null
-                                        selectedPostUrls = emptySet()
-                                        onLoadCatalogPosts(prov, explorerQuery, 1)
-                                    },
-                                    label = { Text(prov, fontSize = 11.sp) }
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = explorerQuery,
-                                onValueChange = { explorerQuery = it },
-                                placeholder = { Text("Search $explorerProvider...") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(onClick = {
-                                explorerPage = 1
-                                onLoadCatalogPosts(explorerProvider, explorerQuery, 1)
-                            }) {
-                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(onClick = { explorerCompactView = !explorerCompactView }) {
-                                Icon(
-                                    if (explorerCompactView) Icons.Default.ViewAgenda else Icons.Default.ViewList,
-                                    contentDescription = "Toggle Compact View",
-                                    tint = MovizColors.Sky
-                                )
-                            }
-                        }
-
-                        // Explorer Lib Filter Chips with Counts + Poster Grid/Compact View Toggle
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            listOf(
-                                "all" to "All (${state.catalogPosts.size})",
-                                "missing" to "Missing (${state.catalogPosts.count { !it.isAvailableInLibrary }})",
-                                "available" to "In Lib (${state.catalogPosts.count { it.isAvailableInLibrary }})"
-                            ).forEach { (k, lbl) ->
-                                FilterChip(selected = explorerLibFilter == k, onClick = { explorerLibFilter = k }, label = { Text(lbl, fontSize = 10.sp) })
-                            }
-                            FilterChip(
-                                selected = !explorerCompactView,
-                                onClick = { explorerCompactView = !explorerCompactView },
-                                label = { Text(if (explorerCompactView) "Compact List" else "2-Col Posters", fontSize = 10.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f), selectedLabelColor = MovizColors.Sky)
-                            )
-                        }
-
-                        // Numeric Pagination (First < 1 2 3 ... >) + Inline Page Jump
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    explorerPage = 1
-                                    onLoadCatalogPosts(explorerProvider, explorerQuery, 1)
-                                },
-                                enabled = explorerPage > 1,
-                                modifier = Modifier.size(28.dp)
-                            ) { Icon(Icons.Default.FirstPage, contentDescription = "First", modifier = Modifier.size(16.dp)) }
-                            TextButton(
-                                onClick = {
-                                    if (explorerPage > 1) {
-                                        explorerPage--
-                                        onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
+                                        skymoviesVisibleLimit = 25
+                                        onLoadCatalogPosts(explorerProvider, explorerQuery, 1)
+                                    }) {
+                                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                                     }
-                                },
-                                enabled = explorerPage > 1,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) { Text("<", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-
-                            val startPg = (explorerPage - 2).coerceAtLeast(1)
-                            val endPg = startPg + 4
-                            (startPg..endPg).forEach { pgNum ->
-                                val isCur = pgNum == explorerPage
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (isCur) MovizColors.Emerald else MovizColors.BgElevated,
-                                    border = BorderStroke(1.dp, if (isCur) MovizColors.Emerald else MovizColors.Border),
-                                    modifier = Modifier.clickable {
-                                        explorerPage = pgNum
-                                        onLoadCatalogPosts(explorerProvider, explorerQuery, pgNum)
+                                    IconButton(onClick = { explorerCompactView = !explorerCompactView }) {
+                                        Icon(
+                                            if (explorerCompactView) Icons.Default.ViewAgenda else Icons.Default.ViewList,
+                                            contentDescription = "Toggle Compact View",
+                                            tint = MovizColors.Sky
+                                        )
                                     }
-                                ) {
-                                    Text(
-                                        "$pgNum",
-                                        color = if (isCur) Color(0xFF022C22) else MovizColors.TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                }
+
+                                // Explorer Lib Filter Chips with live reactive Counts + Poster Grid/Compact View Toggle
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    listOf(
+                                        "all" to "All (${postsWithAvailability.size})",
+                                        "missing" to "Missing (${postsWithAvailability.count { !it.isAvailableInLibrary }})",
+                                        "available" to "In Lib (${postsWithAvailability.count { it.isAvailableInLibrary }})"
+                                    ).forEach { (k, lbl) ->
+                                        FilterChip(selected = explorerLibFilter == k, onClick = { explorerLibFilter = k }, label = { Text(lbl, fontSize = 10.sp) })
+                                    }
+                                    FilterChip(
+                                        selected = !explorerCompactView,
+                                        onClick = { explorerCompactView = !explorerCompactView },
+                                        label = { Text(if (explorerCompactView) "Compact List" else "2-Col Posters", fontSize = 10.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f), selectedLabelColor = MovizColors.Sky)
                                     )
                                 }
-                            }
 
-                            TextButton(
-                                onClick = {
-                                    explorerPage++
-                                    onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) { Text(">", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-                            OutlinedTextField(
-                                value = pageJumpInput,
-                                onValueChange = { pageJumpInput = it.filter { ch -> ch.isDigit() }.take(4) },
-                                placeholder = { Text("Pg#", fontSize = 10.sp) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.width(64.dp)
-                            )
-                            TextButton(
-                                onClick = {
-                                    val target = pageJumpInput.toIntOrNull()
-                                    if (target != null && target >= 1) {
-                                        explorerPage = target
-                                        onLoadCatalogPosts(explorerProvider, explorerQuery, target)
-                                        pageJumpInput = ""
-                                    }
-                                },
-                                enabled = (pageJumpInput.toIntOrNull() ?: 0) >= 1,
-                                contentPadding = PaddingValues(horizontal = 6.dp)
-                            ) { Text("Go", fontSize = 11.sp, color = MovizColors.Emerald, fontWeight = FontWeight.Bold) }
-                        }
-
-                        if (selectedPostUrls.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MovizColors.Emerald.copy(alpha = 0.1f),
-                                border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("${selectedPostUrls.size} post(s) checked", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                        TextButton(onClick = { selectedPostUrls = emptySet() }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                                            Text("Clear", fontSize = 10.sp)
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                        Button(
-                                            onClick = {
-                                                val postUrls = filteredPosts.filter { selectedPostUrls.contains(it.url) }.joinToString("\n") { it.url }
-                                                inputText = postUrls
-                                                inputMode = "urls"
-                                                activeSection = 0
-                                                selectedPostUrls = emptySet()
-                                                onInspectLinks(postUrls, targetContent)
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("Inspect Links", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val titles = filteredPosts.filter { selectedPostUrls.contains(it.url) }.joinToString("\n") { it.title }
-                                                inputText = titles
-                                                inputMode = "waterfall"
-                                                activeSection = 0
-                                                selectedPostUrls = emptySet()
-                                                onRunWaterfall(titles)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("Batch Waterfall", fontSize = 11.sp, color = MovizColors.Sky, fontWeight = FontWeight.Bold) }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (selectedPostTitle != null) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MovizColors.BgElevated,
-                                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .padding(10.dp)
-                                        .heightIn(max = 300.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                // Pagination metadata summary + Web getPaginationPages + Inline Page Jump
+                                val effectiveTotalPages = maxOf(state.catalogTotalPages, explorerPage).coerceAtLeast(1)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Hits: $selectedPostTitle", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        TextButton(onClick = {
-                                            selectedPostTitle = null
-                                            selectedPostHits = emptyList()
-                                            selectedHitUrls = emptySet()
-                                        }) { Text("Close", fontSize = 11.sp) }
-                                    }
-                                    if (isLoadingPostHits) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            listOf("all" to "All (${selectedPostHits.size})", "packs" to "Packs Only", "episodes" to "Episodes Only").forEach { (k, lbl) ->
-                                                FilterChip(selected = hitTypeFilter == k, onClick = { hitTypeFilter = k }, label = { Text(lbl, fontSize = 10.sp) })
+                                    Text(
+                                        text = "Total Found: ${state.catalogTotalFound.coerceAtLeast(postsWithAvailability.size)} • Page $explorerPage of $effectiveTotalPages",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            explorerPage = 1
+                                            skymoviesVisibleLimit = 25
+                                            onLoadCatalogPosts(explorerProvider, explorerQuery, 1)
+                                        },
+                                        enabled = explorerPage > 1,
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.FirstPage, contentDescription = "First", modifier = Modifier.size(16.dp)) }
+                                    TextButton(
+                                        onClick = {
+                                            if (explorerPage > 1) {
+                                                explorerPage--
+                                                skymoviesVisibleLimit = 25
+                                                onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
                                             }
-                                        }
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            listOf("all" to "All Qualities", "480p" to "480p", "720p" to "720p", "1080p" to "1080p", "2160p" to "4K").forEach { (qKey, qLbl) ->
-                                                FilterChip(
-                                                    selected = hitQualityFilter == qKey,
-                                                    onClick = { hitQualityFilter = qKey },
-                                                    label = { Text(qLbl, fontSize = 10.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = MovizColors.Amber.copy(alpha = 0.2f),
-                                                        selectedLabelColor = MovizColors.Amber
-                                                    )
+                                        },
+                                        enabled = explorerPage > 1,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) { Text("<", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+
+                                    val pageItems = remember(explorerPage, effectiveTotalPages) {
+                                        LinkCheckerUtils.getPaginationPages(explorerPage, effectiveTotalPages)
+                                    }
+                                    pageItems.forEach { pgNum ->
+                                        if (pgNum == null) {
+                                            Text(
+                                                "...",
+                                                color = MovizColors.TextMuted,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                        } else {
+                                            val isCur = pgNum == explorerPage
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (isCur) MovizColors.Emerald else MovizColors.BgElevated,
+                                                border = BorderStroke(1.dp, if (isCur) MovizColors.Emerald else MovizColors.Border),
+                                                modifier = Modifier.clickable {
+                                                    explorerPage = pgNum
+                                                    skymoviesVisibleLimit = 25
+                                                    onLoadCatalogPosts(explorerProvider, explorerQuery, pgNum)
+                                                }
+                                            ) {
+                                                Text(
+                                                    "$pgNum",
+                                                    color = if (isCur) Color(0xFF022C22) else MovizColors.TextPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
-                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            listOf("480p", "720p", "1080p").forEach { qTag ->
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        val matched = filteredHits.filter { "${it.title} ${it.quality.orEmpty()}".contains(qTag, true) }.map { it.url }.toSet()
-                                                        selectedHitUrls = selectedHitUrls + matched
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(26.dp)
-                                                ) { Text("Select $qTag", fontSize = 10.sp) }
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    selectedHitUrls = filteredHits.filter { it.episode == null && !it.title.contains("episode", true) }.map { it.url }.toSet()
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(26.dp)
-                                            ) { Text("Select Packs", fontSize = 10.sp) }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    selectedHitUrls = filteredHits.filter { it.episode != null || it.title.contains("episode", true) }.map { it.url }.toSet()
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(26.dp)
-                                            ) { Text("Select Episodes", fontSize = 10.sp) }
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                            val activePool = if (selectedHitUrls.isNotEmpty()) filteredHits.filter { selectedHitUrls.contains(it.url) } else filteredHits
-                                            Button(
-                                                onClick = {
-                                                    inputText = activePool.joinToString("\n") { it.url }
-                                                    inputMode = "urls"
-                                                    activeSection = 0
-                                                    onInspectLinks(inputText, targetContent)
-                                                },
-                                                enabled = activePool.isNotEmpty(),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Inspect ${activePool.size} Hit(s)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                            if (selectedHitUrls.isNotEmpty()) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        val direct = activePool.mapIndexed { idx, h ->
-                                                            LinkDef(
-                                                                id = "hit_${System.currentTimeMillis()}_$idx",
-                                                                name = h.quality ?: h.title.ifBlank { "Download" },
-                                                                url = ChunkCodec.normalizeHubcloudDomain(h.url, state.domainSettings.hubcloud),
-                                                                size = h.size,
-                                                                unit = h.unit.ifBlank { "MB" },
-                                                                season = h.season ?: seasonNumberFilter,
-                                                                episode = h.episode,
-                                                                isFullSeasonZip = h.title.contains("zip", true)
-                                                            )
-                                                        }
-                                                        onAddLinksToContent(direct)
-                                                        selectedHitUrls = emptySet()
-                                                    }
-                                                ) { Text("Add (${selectedHitUrls.size})", fontSize = 11.sp, color = MovizColors.Sky) }
-                                            }
-                                        }
+                                    }
 
-                                        val grouped = filteredHits.groupBy { it.season }
-                                        grouped.forEach { (sNum, seasonHits) ->
-                                            val isCollapsed = collapsedSeasons.contains(sNum)
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MovizColors.BgSurface,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        collapsedSeasons = if (isCollapsed) collapsedSeasons - sNum else collapsedSeasons + sNum
-                                                    }
+                                    TextButton(
+                                        onClick = {
+                                            explorerPage++
+                                            skymoviesVisibleLimit = 25
+                                            onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
+                                        },
+                                        enabled = state.catalogHasMore || explorerPage < effectiveTotalPages,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) { Text(">", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    OutlinedTextField(
+                                        value = pageJumpInput,
+                                        onValueChange = { pageJumpInput = it.filter { ch -> ch.isDigit() }.take(4) },
+                                        placeholder = { Text("Pg#", fontSize = 10.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(64.dp)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val target = pageJumpInput.toIntOrNull()
+                                            if (target != null && target >= 1) {
+                                                val clamped = if (effectiveTotalPages > 1) target.coerceAtMost(effectiveTotalPages) else target
+                                                explorerPage = clamped
+                                                skymoviesVisibleLimit = 25
+                                                onLoadCatalogPosts(explorerProvider, explorerQuery, clamped)
+                                                pageJumpInput = ""
+                                            }
+                                        },
+                                        enabled = (pageJumpInput.toIntOrNull() ?: 0) >= 1,
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) { Text("Go", fontSize = 11.sp, color = MovizColors.Emerald, fontWeight = FontWeight.Bold) }
+                                }
+
+                                if (selectedPostUrls.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MovizColors.Emerald.copy(alpha = 0.1f),
+                                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                Text("${selectedPostUrls.size} post(s) checked", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                TextButton(onClick = { selectedPostUrls = emptySet() }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                                    Text("Clear", fontSize = 10.sp)
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Button(
+                                                    onClick = {
+                                                        val postUrls = filteredPosts.filter { selectedPostUrls.contains(it.url) }.joinToString("\n") { it.url }
+                                                        inputText = postUrls
+                                                        inputMode = "urls"
+                                                        activeSection = 0
+                                                        selectedPostUrls = emptySet()
+                                                        onInspectLinks(postUrls, targetContent)
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Inspect Links", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val titles = filteredPosts.filter { selectedPostUrls.contains(it.url) }.joinToString("\n") { it.title }
+                                                        inputText = titles
+                                                        inputMode = "waterfall"
+                                                        activeSection = 0
+                                                        selectedPostUrls = emptySet()
+                                                        onRunWaterfall(titles)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Batch Waterfall", fontSize = 11.sp, color = MovizColors.Sky, fontWeight = FontWeight.Bold) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (selectedPostTitle != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MovizColors.BgElevated,
+                                        border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .padding(10.dp)
+                                                .heightIn(max = 320.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Hits: $selectedPostTitle", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                TextButton(onClick = {
+                                                    selectedPostTitle = null
+                                                    selectedPostProvider = null
+                                                    seriesAutoSelectNotice = null
+                                                    selectedPostHits = emptyList()
+                                                    selectedHitUrls = emptySet()
+                                                }) { Text("Close", fontSize = 11.sp) }
+                                            }
+                                            if (!seriesAutoSelectNotice.isNullOrBlank()) {
+                                                val isWarn = seriesAutoSelectNotice!!.startsWith("Manual", true)
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = (if (isWarn) MovizColors.Amber else MovizColors.Emerald).copy(alpha = 0.12f),
+                                                    border = BorderStroke(1.dp, (if (isWarn) MovizColors.Amber else MovizColors.Emerald).copy(alpha = 0.45f)),
+                                                    modifier = Modifier.fillMaxWidth()
                                                 ) {
                                                     Text(
-                                                        text = if (sNum != null) "Season $sNum (${seasonHits.size})" else "General / Movie Links (${seasonHits.size})",
-                                                        color = MovizColors.Amber,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 11.sp
-                                                    )
-                                                    Icon(
-                                                        if (isCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                                                        contentDescription = null,
-                                                        tint = MovizColors.Amber,
-                                                        modifier = Modifier.size(16.dp)
+                                                        text = seriesAutoSelectNotice!!,
+                                                        color = if (isWarn) MovizColors.Amber else MovizColors.Emerald,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                     )
                                                 }
                                             }
-                                            if (!isCollapsed) {
-                                                val byQuality = seasonHits.groupBy { h ->
-                                                    val txt = "${h.quality.orEmpty()} ${h.title}".lowercase(Locale.US)
-                                                    when {
-                                                        txt.contains("2160p") || txt.contains("4k") -> "2160p / 4K"
-                                                        txt.contains("1080p") -> "1080p"
-                                                        txt.contains("720p") -> "720p"
-                                                        txt.contains("480p") || txt.contains("360p") -> "480p"
-                                                        else -> h.quality?.takeIf { it.isNotBlank() } ?: "Other"
+                                            if (isLoadingPostHits) {
+                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    listOf("all" to "All (${selectedPostHits.size})", "packs" to "Packs Only", "episodes" to "Episodes Only").forEach { (k, lbl) ->
+                                                        FilterChip(selected = hitTypeFilter == k, onClick = { hitTypeFilter = k }, label = { Text(lbl, fontSize = 10.sp) })
                                                     }
                                                 }
-                                                byQuality.forEach { (qGroup, qHits) ->
-                                                    Text(
-                                                        text = "$qGroup (${qHits.size})",
-                                                        color = MovizColors.Sky,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 10.sp,
-                                                        modifier = Modifier.padding(start = 6.dp, top = 2.dp)
-                                                    )
-                                                    qHits.forEach { h ->
-                                                        val isChecked = selectedHitUrls.contains(h.url)
-                                                        val isEpisodePage = h.url.contains("mdrive", true) || h.url.contains("mdrvie", true) || h.title.contains("single episode", true)
-                                                        val isExpanded = expandedMDriveUrls.contains(h.url)
-                                                        val subEps = state.mdriveSubEpisodesCache[h.url].orEmpty()
-                                                        val isSubLoading = state.mdriveLoadingUrls.contains(h.url)
-
-                                                        Column(modifier = Modifier.fillMaxWidth().padding(start = 6.dp)) {
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .clickable { selectedHitUrls = if (isChecked) selectedHitUrls - h.url else selectedHitUrls + h.url },
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                Checkbox(
-                                                                    checked = isChecked,
-                                                                    onCheckedChange = { selectedHitUrls = if (isChecked) selectedHitUrls - h.url else selectedHitUrls + h.url },
-                                                                    modifier = Modifier.size(28.dp)
-                                                                )
-                                                                Column(modifier = Modifier.weight(1f)) {
-                                                                    Text(h.title.ifBlank { h.url }, color = MovizColors.TextPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                                        if (h.title.contains("zip", true) || (h.season != null && h.episode == null && !isEpisodePage)) {
-                                                                            StatusBadge(text = "Zip Pack", color = MovizColors.Purple)
-                                                                        } else if (h.episode != null || isEpisodePage) {
-                                                                            StatusBadge(text = if (h.episode != null) "Episode ${h.episode}" else "Single Episode", color = MovizColors.Sky)
-                                                                        }
-                                                                        if (h.size.isNotBlank()) {
-                                                                            StatusBadge(text = "${h.size} ${h.unit}", color = MovizColors.Emerald)
-                                                                        }
-                                                                    }
+                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    listOf("all" to "All Qualities", "480p" to "480p", "720p" to "720p", "1080p" to "1080p", "2160p" to "4K").forEach { (qKey, qLbl) ->
+                                                        FilterChip(
+                                                            selected = hitQualityFilter == qKey,
+                                                            onClick = { hitQualityFilter = qKey },
+                                                            label = { Text(qLbl, fontSize = 10.sp) },
+                                                            colors = FilterChipDefaults.filterChipColors(
+                                                                selectedContainerColor = MovizColors.Amber.copy(alpha = 0.2f),
+                                                                selectedLabelColor = MovizColors.Amber
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    listOf("480p", "720p", "1080p").forEach { qTag ->
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                val matched = filteredHits.filter { LinkCheckerUtils.getHitQualityCategory(it) == qTag }.map { it.url }.toSet()
+                                                                selectedHitUrls = selectedHitUrls + matched
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                            modifier = Modifier.height(26.dp)
+                                                        ) { Text("Select $qTag", fontSize = 10.sp) }
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            selectedHitUrls = filteredHits.filter { !LinkCheckerUtils.isHitSingleEpisode(it) }.map { it.url }.toSet()
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                        modifier = Modifier.height(26.dp)
+                                                    ) { Text("Select Packs", fontSize = 10.sp) }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            selectedHitUrls = filteredHits.filter { LinkCheckerUtils.isHitSingleEpisode(it) }.map { it.url }.toSet()
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                        modifier = Modifier.height(26.dp)
+                                                    ) { Text("Select Episodes", fontSize = 10.sp) }
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                                    val activePool = if (selectedHitUrls.isNotEmpty()) filteredHits.filter { selectedHitUrls.contains(it.url) } else filteredHits
+                                                    Button(
+                                                        onClick = {
+                                                            inputText = activePool.joinToString("\n") { it.url }
+                                                            inputMode = "urls"
+                                                            activeSection = 0
+                                                            onInspectLinks(inputText, targetContent)
+                                                        },
+                                                        enabled = activePool.isNotEmpty(),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Inspect ${activePool.size} Hit(s)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                    if (selectedHitUrls.isNotEmpty()) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                val direct = activePool.mapIndexed { idx, h ->
+                                                                    LinkDef(
+                                                                        id = "hit_${System.currentTimeMillis()}_$idx",
+                                                                        name = h.quality ?: h.title.ifBlank { "Download" },
+                                                                        url = ChunkCodec.normalizeHubcloudDomain(h.url, state.domainSettings.hubcloud),
+                                                                        size = h.size,
+                                                                        unit = h.unit.ifBlank { "MB" },
+                                                                        season = h.season ?: seasonNumberFilter,
+                                                                        episode = h.episode,
+                                                                        isFullSeasonZip = h.title.contains("zip", true) || h.isPack
+                                                                    )
                                                                 }
-                                                                if (isEpisodePage) {
-                                                                    TextButton(
-                                                                        onClick = {
-                                                                            expandedMDriveUrls = if (isExpanded) expandedMDriveUrls - h.url else expandedMDriveUrls + h.url
-                                                                            if (!isExpanded && subEps.isEmpty()) {
-                                                                                onFetchMDriveSubEpisodes(h.url)
-                                                                            }
-                                                                        },
-                                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                                                    ) {
-                                                                        if (isSubLoading) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
-                                                                        else Text(if (isExpanded) "Hide Eps" else "Sub-Eps", fontSize = 10.sp, color = MovizColors.Amber)
-                                                                    }
-                                                                }
+                                                                onAddLinksToContent(direct)
+                                                                selectedHitUrls = emptySet()
                                                             }
-                                                            if (isExpanded && subEps.isNotEmpty()) {
-                                                                Column(modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                    subEps.forEach { se ->
-                                                                        val seChecked = selectedHitUrls.contains(se.url)
-                                                                        Row(
-                                                                            modifier = Modifier
-                                                                                .fillMaxWidth()
-                                                                                .clickable { selectedHitUrls = if (seChecked) selectedHitUrls - se.url else selectedHitUrls + se.url },
-                                                                            verticalAlignment = Alignment.CenterVertically
-                                                                        ) {
-                                                                            Checkbox(
-                                                                                checked = seChecked,
-                                                                                onCheckedChange = { selectedHitUrls = if (seChecked) selectedHitUrls - se.url else selectedHitUrls + se.url },
-                                                                                modifier = Modifier.size(24.dp)
-                                                                            )
-                                                                            Text(
-                                                                                "${se.episode?.let { e -> "E$e • " }.orEmpty()}${se.title} (${se.size} ${se.unit})",
-                                                                                color = MovizColors.TextSecondary,
-                                                                                fontSize = 10.sp,
-                                                                                maxLines = 1,
-                                                                                overflow = TextOverflow.Ellipsis
-                                                                            )
+                                                        ) { Text("Add (${selectedHitUrls.size})", fontSize = 11.sp, color = MovizColors.Sky) }
+                                                    }
+                                                }
+
+                                                val grouped = filteredHits.groupBy { it.season }
+                                                grouped.forEach { (sNum, seasonHits) ->
+                                                    val isCollapsed = collapsedSeasons.contains(sNum)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MovizColors.BgSurface,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable {
+                                                                collapsedSeasons = if (isCollapsed) collapsedSeasons - sNum else collapsedSeasons + sNum
+                                                            }
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = if (sNum != null) "Season $sNum (${seasonHits.size})" else "General / Movie Links (${seasonHits.size})",
+                                                                color = MovizColors.Amber,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 11.sp
+                                                            )
+                                                            Icon(
+                                                                if (isCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                                                contentDescription = null,
+                                                                tint = MovizColors.Amber,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (!isCollapsed) {
+                                                        val byQuality = seasonHits.groupBy { h ->
+                                                            val cat = LinkCheckerUtils.getHitQualityCategory(h)
+                                                            if (cat == "2160p") "2160p / 4K" else if (cat != "Other") cat else (h.quality?.takeIf { it.isNotBlank() } ?: "Other")
+                                                        }
+                                                        byQuality.forEach { (qGroup, qHits) ->
+                                                            Text(
+                                                                text = "$qGroup (${qHits.size})",
+                                                                color = MovizColors.Sky,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 10.sp,
+                                                                modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                                                            )
+                                                            qHits.forEach { h ->
+                                                                val isChecked = selectedHitUrls.contains(h.url)
+                                                                val isEpisodePage = h.url.contains("mdrive", true) || h.url.contains("mdrvie", true) || h.title.contains("single episode", true)
+                                                                val isExpanded = expandedMDriveUrls.contains(h.url)
+                                                                val subEps = state.mdriveSubEpisodesCache[h.url].orEmpty()
+                                                                val isSubLoading = state.mdriveLoadingUrls.contains(h.url)
+                                                                val isFetchingSize = fetchingHitUrls.contains(h.url)
+                                                                val isHubUrl = ChunkCodec.isHubcloudLibraryLink(h.url)
+
+                                                                Column(modifier = Modifier.fillMaxWidth().padding(start = 6.dp)) {
+                                                                    Row(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth()
+                                                                            .clickable { selectedHitUrls = if (isChecked) selectedHitUrls - h.url else selectedHitUrls + h.url },
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                                    ) {
+                                                                        Checkbox(
+                                                                            checked = isChecked,
+                                                                            onCheckedChange = { selectedHitUrls = if (isChecked) selectedHitUrls - h.url else selectedHitUrls + h.url },
+                                                                            modifier = Modifier.size(28.dp)
+                                                                        )
+                                                                        Column(modifier = Modifier.weight(1f)) {
+                                                                            Text((h.fileName ?: h.title).ifBlank { h.url }, color = MovizColors.TextPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                                if (h.title.contains("zip", true) || h.isPack || (h.season != null && h.episode == null && !isEpisodePage)) {
+                                                                                    StatusBadge(text = "Zip Pack", color = MovizColors.Purple)
+                                                                                } else if (h.episode != null || isEpisodePage) {
+                                                                                    StatusBadge(text = if (h.episode != null) "Episode ${h.episode}" else "Single Episode", color = MovizColors.Sky)
+                                                                                }
+                                                                                if (h.size.isNotBlank()) {
+                                                                                    StatusBadge(text = "${h.size} ${h.unit}", color = MovizColors.Emerald)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        if (isHubUrl && h.size.isBlank()) {
+                                                                            TextButton(
+                                                                                onClick = {
+                                                                                    if (!isFetchingSize) {
+                                                                                        fetchingHitUrls = fetchingHitUrls + h.url
+                                                                                        scope.launch {
+                                                                                            val dRes = ApiClient.extractHubCloudDirectLink(h.url).getOrNull()
+                                                                                            if (dRes != null) {
+                                                                                                val sz = dRes.optString("size").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                                                                                                val un = dRes.optString("unit").takeIf { it.isNotBlank() && it != "null" }.orEmpty().ifBlank { "MB" }
+                                                                                                val fn = dRes.optString("original_title").takeIf { it.isNotBlank() && it != "null" }
+                                                                                                    ?: dRes.optString("title").takeIf { it.isNotBlank() && it != "null" }
+                                                                                                selectedPostHits = selectedPostHits.map { cur ->
+                                                                                                    if (cur.url == h.url) {
+                                                                                                        cur.copy(
+                                                                                                            size = sz.replace(Regex("[^0-9.]"), "").ifBlank { cur.size },
+                                                                                                            unit = if (sz.isNotBlank()) un.uppercase(Locale.US) else cur.unit,
+                                                                                                            fileName = fn ?: cur.fileName
+                                                                                                        )
+                                                                                                    } else cur
+                                                                                                }
+                                                                                            }
+                                                                                            fetchingHitUrls = fetchingHitUrls - h.url
+                                                                                        }
+                                                                                    }
+                                                                                },
+                                                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                                            ) {
+                                                                                if (isFetchingSize) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                                                                else Text("Fetch Size", fontSize = 9.sp, color = MovizColors.Cyan)
+                                                                            }
+                                                                        }
+                                                                        if (isEpisodePage) {
+                                                                            TextButton(
+                                                                                onClick = {
+                                                                                    expandedMDriveUrls = if (isExpanded) expandedMDriveUrls - h.url else expandedMDriveUrls + h.url
+                                                                                    if (!isExpanded && subEps.isEmpty()) {
+                                                                                        onFetchMDriveSubEpisodes(h.url)
+                                                                                    }
+                                                                                },
+                                                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                                            ) {
+                                                                                if (isSubLoading) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                                                                else Text(if (isExpanded) "Hide Eps" else "Sub-Eps", fontSize = 10.sp, color = MovizColors.Amber)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if (isExpanded && subEps.isNotEmpty()) {
+                                                                        Column(modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                            subEps.forEach { se ->
+                                                                                val seChecked = selectedHitUrls.contains(se.url)
+                                                                                Row(
+                                                                                    modifier = Modifier
+                                                                                        .fillMaxWidth()
+                                                                                        .clickable { selectedHitUrls = if (seChecked) selectedHitUrls - se.url else selectedHitUrls + se.url },
+                                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                                ) {
+                                                                                    Checkbox(
+                                                                                        checked = seChecked,
+                                                                                        onCheckedChange = { selectedHitUrls = if (seChecked) selectedHitUrls - se.url else selectedHitUrls + se.url },
+                                                                                        modifier = Modifier.size(24.dp)
+                                                                                    )
+                                                                                    Text(
+                                                                                        "${se.episode?.let { e -> "E$e • " }.orEmpty()}${se.title} (${se.size} ${se.unit})",
+                                                                                        color = MovizColors.TextSecondary,
+                                                                                        fontSize = 10.sp,
+                                                                                        maxLines = 1,
+                                                                                        overflow = TextOverflow.Ellipsis
+                                                                                    )
+                                                                                }
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -1464,8 +1633,6 @@ fun LinkCheckerModalDialog(
                                         }
                                     }
                                 }
-                            }
-                        }
                             }
                         }
 
@@ -1515,46 +1682,55 @@ fun LinkCheckerModalDialog(
                                                                 .height(120.dp)
                                                                 .clip(RoundedCornerShape(8.dp))
                                                         )
-                                                        } else {
-                                                            Surface(
-                                                                color = MovizColors.BgSurface,
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(120.dp)
-                                                            ) {
-                                                                Box(contentAlignment = Alignment.Center) {
-                                                                    Text(post.provider, color = MovizColors.TextMuted, fontSize = 11.sp)
-                                                                }
+                                                    } else {
+                                                        Surface(
+                                                            color = MovizColors.BgSurface,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(120.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Text(post.provider, color = MovizColors.TextMuted, fontSize = 11.sp)
                                                             }
                                                         }
-                                                        Checkbox(
-                                                            checked = postChecked,
-                                                            onCheckedChange = { checked ->
-                                                                selectedPostUrls = if (checked) selectedPostUrls + post.url else selectedPostUrls - post.url
-                                                            },
-                                                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald),
-                                                            modifier = Modifier.align(Alignment.TopEnd).size(26.dp)
-                                                        )
                                                     }
+                                                    Checkbox(
+                                                        checked = postChecked,
+                                                        onCheckedChange = { checked ->
+                                                            selectedPostUrls = if (checked) selectedPostUrls + post.url else selectedPostUrls - post.url
+                                                        },
+                                                        colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald),
+                                                        modifier = Modifier.align(Alignment.TopEnd).size(26.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    post.title,
+                                                    color = MovizColors.TextPrimary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    post.year?.let { StatusBadge(text = it.toString(), color = MovizColors.Sky) }
+                                                    StatusBadge(
+                                                        text = if (post.isAvailableInLibrary) "IN LIB" else "MISSING",
+                                                        color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber
+                                                    )
+                                                }
+                                                if (!post.availabilityReason.isNullOrBlank()) {
                                                     Text(
-                                                        post.title,
-                                                        color = MovizColors.TextPrimary,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 11.sp,
+                                                        text = post.availabilityReason,
+                                                        color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber,
+                                                        fontSize = 9.sp,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        post.year?.let { StatusBadge(text = it.toString(), color = MovizColors.Sky) }
-                                                        StatusBadge(
-                                                            text = if (post.isAvailableInLibrary) "IN LIB" else "MISSING",
-                                                            color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber
-                                                        )
-                                                    }
                                                 }
                                             }
                                         }
+                                    }
                                     if (pair.size == 1) {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
@@ -1563,38 +1739,63 @@ fun LinkCheckerModalDialog(
                         } else {
                             // Compact List View
                             items(
-                                items = filteredPosts,
+                                items = displayPosts,
                                 key = { it.url },
                                 contentType = { "compact_post" }
                             ) { post ->
-                                    val postChecked = selectedPostUrls.contains(post.url)
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MovizColors.BgElevated,
-                                        border = if (postChecked) BorderStroke(1.dp, MovizColors.Emerald) else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { loadHitsForPost(post.title, post.provider, post.url) }
-                                    ) {
-                                        Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(
-                                                checked = postChecked,
-                                                onCheckedChange = { checked ->
-                                                    selectedPostUrls = if (checked) selectedPostUrls + post.url else selectedPostUrls - post.url
-                                                },
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(post.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    post.year?.let { StatusBadge(text = it.toString(), color = MovizColors.Sky) }
-                                                    StatusBadge(
-                                                        text = if (post.isAvailableInLibrary) "IN LIBRARY" else "MISSING",
-                                                        color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber
+                                val postChecked = selectedPostUrls.contains(post.url)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgElevated,
+                                    border = if (postChecked) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { loadHitsForPost(post.title, post.provider, post.url) }
+                                ) {
+                                    Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = postChecked,
+                                            onCheckedChange = { checked ->
+                                                selectedPostUrls = if (checked) selectedPostUrls + post.url else selectedPostUrls - post.url
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(post.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                post.year?.let { StatusBadge(text = it.toString(), color = MovizColors.Sky) }
+                                                StatusBadge(
+                                                    text = if (post.isAvailableInLibrary) "IN LIBRARY" else "MISSING",
+                                                    color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber
+                                                )
+                                                if (!post.availabilityReason.isNullOrBlank()) {
+                                                    Text(
+                                                        text = post.availabilityReason,
+                                                        color = if (post.isAvailableInLibrary) MovizColors.Emerald else MovizColors.Amber,
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!state.isLoadingCatalog && explorerProvider.equals("SkyMoviesHD", true) && filteredPosts.size > skymoviesVisibleLimit) {
+                            item(key = "skymovies_load_more") {
+                                OutlinedButton(
+                                    onClick = { skymoviesVisibleLimit += 25 },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "Load More (+25) • Showing ${displayPosts.size} of ${filteredPosts.size}",
+                                        fontSize = 11.sp,
+                                        color = MovizColors.Sky,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -1656,9 +1857,13 @@ private fun LinkCheckResultRow(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val isRangeMkv = res.isFullSeasonMkv || (!res.isFullSeasonZip && ChunkCodec.isEpisodeRangeText("${res.fileName.orEmpty()} ${res.url}"))
+                        val isRangeMkv = res.isFullSeasonMkv || (!res.isFullSeasonZip && LinkCheckerUtils.isEpisodeRange("${res.fileName.orEmpty()} ${res.url}"))
                         StatusBadge(text = res.statusLabel, color = if (res.ok) MovizColors.Emerald else MovizColors.Red)
+                        if (!res.ok && !res.locationTag.isNullOrBlank()) {
+                            StatusBadge(text = res.locationTag, color = MovizColors.Purple)
+                        }
                         res.qualityLabel?.let { StatusBadge(text = it, color = MovizColors.Sky) }
+                        res.year?.let { StatusBadge(text = it.toString(), color = MovizColors.Sky) }
                         if (res.isFullSeasonZip) StatusBadge(text = "ZIP PACK", color = MovizColors.Purple)
                         if (isRangeMkv) StatusBadge(text = "FULL MKV", color = MovizColors.Cyan)
                         if (res.isHevc) StatusBadge(text = "HEVC", color = MovizColors.Purple)

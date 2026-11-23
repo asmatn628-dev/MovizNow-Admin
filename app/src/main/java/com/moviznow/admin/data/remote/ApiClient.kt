@@ -2,13 +2,17 @@ package com.moviznow.admin.data.remote
 
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.model.CatalogPostItem
+import com.moviznow.admin.data.model.CatalogPostsPageResult
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.EmailSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.GoogleContactPerson
+import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkCheckCandidate
 import com.moviznow.admin.data.model.LinkCheckResult
+import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.SyncDiffItem
@@ -47,7 +51,10 @@ data class ProviderScrapeResponse(
     val extractedUrl: String? = null,
     val isMovie: Boolean = false,
     val isSeries: Boolean = false,
-    val postTitle: String? = null
+    val postTitle: String? = null,
+    val totalFound: Int = 0,
+    val totalPages: Int = 1,
+    val hasMore: Boolean = false
 )
 
 object ApiClient {
@@ -845,27 +852,61 @@ object ApiClient {
         }
     }
 
-    private fun parseProviderScrapeJson(providerLabel: String, json: JSONObject): ProviderScrapeResponse {
-        val isSearch = json.optBoolean("is_search", false)
-        val postsArr = json.optJSONArray("posts") ?: JSONArray()
-        val posts = (0 until postsArr.length()).mapNotNull { i ->
-            val p = postsArr.optJSONObject(i) ?: return@mapNotNull null
+    private fun parsePostsArray(providerLabel: String, arr: JSONArray): List<CatalogPostItem> {
+        return (0 until arr.length()).mapNotNull { i ->
+            val p = arr.optJSONObject(i) ?: return@mapNotNull null
             val title = p.optString("title")
             val postUrl = p.optString("url")
             if (title.isBlank() || postUrl.isBlank()) return@mapNotNull null
-            val (_, yr) = ChunkCodec.extractTitleAndYear(title)
+            val parsed = LinkCheckerUtils.extractTitleAndYear(title)
             CatalogPostItem(
                 title = title,
                 url = postUrl,
                 poster = p.optString("image").takeIf { it.isNotBlank() && it != "null" },
                 provider = providerLabel,
-                year = yr
+                year = parsed.year,
+                parsedTitle = parsed.title.takeIf { it.isNotBlank() },
+                parsedSeason = parsed.season,
+                parsedEpisode = parsed.episode
             )
         }
+    }
+
+    private fun readTotalFound(json: JSONObject, fallback: Int): Int {
+        val raw = when {
+            json.has("total_found") && !json.isNull("total_found") -> json.optInt("total_found", 0)
+            json.has("totalFound") && !json.isNull("totalFound") -> json.optInt("totalFound", 0)
+            json.has("found") && !json.isNull("found") -> json.optInt("found", 0)
+            else -> 0
+        }
+        return if (raw > 0) raw else fallback
+    }
+
+    private fun readTotalPages(json: JSONObject, currentPage: Int, hasMore: Boolean): Int {
+        val raw = when {
+            json.has("total_pages") && !json.isNull("total_pages") -> json.optInt("total_pages", 0)
+            json.has("totalPages") && !json.isNull("totalPages") -> json.optInt("totalPages", 0)
+            else -> 0
+        }
+        return when {
+            raw > 0 -> maxOf(raw, currentPage)
+            hasMore -> currentPage + 1
+            else -> currentPage.coerceAtLeast(1)
+        }
+    }
+
+    private fun parseProviderScrapeJson(providerLabel: String, json: JSONObject): ProviderScrapeResponse {
+        val isSearch = json.optBoolean("is_search", false)
+        val postsArr = json.optJSONArray("posts") ?: JSONArray()
+        val posts = parsePostsArray(providerLabel, postsArr)
         val hitsArr = json.optJSONArray("hits")
             ?: json.optJSONArray("candidates")
             ?: json.optJSONArray("links")
             ?: JSONArray()
+        val explicitHasMore = json.optBoolean("has_more", false) || json.optBoolean("hasMore", false)
+        val totalPages = readTotalPages(json, 1, explicitHasMore)
+        val hasMore = explicitHasMore || totalPages > 1
+        val totalFound = readTotalFound(json, posts.size)
         return ProviderScrapeResponse(
             providerName = providerLabel,
             isSearch = isSearch || (posts.isNotEmpty() && hitsArr.length() == 0),
@@ -874,16 +915,19 @@ object ApiClient {
             extractedUrl = json.optString("url").takeIf { it.isNotBlank() && it != "null" },
             isMovie = json.optBoolean("is_movie", false),
             isSeries = json.optBoolean("is_series", false),
-            postTitle = json.optString("post_title").takeIf { it.isNotBlank() && it != "null" }
+            postTitle = json.optString("post_title").takeIf { it.isNotBlank() && it != "null" },
+            totalFound = totalFound,
+            totalPages = totalPages,
+            hasMore = hasMore
         )
     }
 
-    suspend fun scrapeProviderPosts(
+    suspend fun scrapeProviderPostsPaged(
         provider: String,
         domain: String,
         query: String = "",
         page: Int = 1
-    ): Result<List<CatalogPostItem>> {
+    ): Result<CatalogPostsPageResult> {
         val cleanDomain = domain.trim().trimEnd('/')
         val cleanQuery = query.trim()
         val qEnc = URLEncoder.encode(cleanQuery, "UTF-8")
@@ -923,21 +967,29 @@ object ApiClient {
         val extra = if (normProvider == "filmyfly" && cleanQuery.isNotBlank()) "&search=$qEnc" else ""
         return getJson("$endpoint?url=$urlParam$extra").map { json ->
             val arr = json.optJSONArray("posts") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { i ->
-                val p = arr.optJSONObject(i) ?: return@mapNotNull null
-                val title = p.optString("title")
-                val postUrl = p.optString("url")
-                if (title.isBlank() || postUrl.isBlank()) return@mapNotNull null
-                val (_, yr) = ChunkCodec.extractTitleAndYear(title)
-                CatalogPostItem(
-                    title = title,
-                    url = postUrl,
-                    poster = p.optString("image").takeIf { it.isNotBlank() && it != "null" },
-                    provider = provider,
-                    year = yr
-                )
-            }
+            val posts = parsePostsArray(provider, arr)
+            val explicitHasMore = json.optBoolean("has_more", false) || json.optBoolean("hasMore", false)
+            val totalPages = readTotalPages(json, safePage, explicitHasMore)
+            val hasMore = explicitHasMore || (safePage < totalPages)
+            val totalFound = readTotalFound(json, posts.size)
+            CatalogPostsPageResult(
+                posts = posts,
+                totalFound = totalFound,
+                totalPages = totalPages,
+                hasMore = hasMore,
+                pageUrl = targetUrl,
+                page = safePage
+            )
         }
+    }
+
+    suspend fun scrapeProviderPosts(
+        provider: String,
+        domain: String,
+        query: String = "",
+        page: Int = 1
+    ): Result<List<CatalogPostItem>> {
+        return scrapeProviderPostsPaged(provider, domain, query, page).map { it.posts }
     }
 
     suspend fun scrapeProviderPostLinks(provider: String, postUrl: String): Result<List<ExtractedLinkCandidate>> {
@@ -1031,86 +1083,120 @@ object ApiClient {
         }.getOrNull()
     }
 
-    private fun enrichLinkCheckMetadata(raw: LinkCheckResult): LinkCheckResult {
+    private fun enrichLinkCheckMetadata(
+        raw: LinkCheckResult,
+        languages: List<Language> = emptyList(),
+        qualities: List<Quality> = emptyList(),
+        expectedSize: String? = null,
+        expectedUnit: String? = null,
+        extractedMeta: LinkCheckerUtils.DetectedLinkMetadata? = null
+    ): LinkCheckResult {
         val resolvedName = raw.fileName?.takeIf { it.isNotBlank() }
             ?: extractFilenameFromUrlPath(raw.finalUrl ?: raw.url)
-        val combined = "${resolvedName.orEmpty()} ${raw.finalUrl ?: raw.url}"
+        val resolvedFinal = raw.finalUrl ?: raw.url
+        val combined = "${resolvedName.orEmpty()} $resolvedFinal ${raw.url}"
         val lower = combined.lowercase(Locale.US)
 
-        val qualityLabel = raw.qualityLabel?.takeIf { it.isNotBlank() } ?: when {
-            Regex("""\b(2160p|4k|uhd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "2160p"
-            Regex("""\b1080p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "1080p"
-            Regex("""\b720p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "720p"
-            Regex("""\b480p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "480p"
-            Regex("""\b360p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "360p"
-            else -> null
-        }
+        val detected = LinkCheckerUtils.detectFromFilename(
+            fileName = resolvedName,
+            finalUrl = resolvedFinal,
+            languages = languages,
+            qualities = qualities,
+            rawUrl = raw.url
+        )
 
-        val codecLabel = raw.codecLabel?.takeIf { it.isNotBlank() } ?: when {
-            Regex("""\b(hevc|x265|h\.?265|10\s*bit)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HEVC"
-            Regex("""\b(x264|h\.?264|avc)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "x264"
-            else -> null
-        }
+        val qualityLabel = raw.qualityLabel?.takeIf { it.isNotBlank() }
+            ?: detected.qualityLabel
+            ?: extractedMeta?.qualityLabel
 
-        val audioLabel = raw.audioLabel?.takeIf { it.isNotBlank() } ?: when {
-            lower.contains("multi") -> "Multi Audio"
-            lower.contains("dual") -> "Dual Audio"
-            Regex("""\bhindi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) &&
-                Regex("""\b(eng|english)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Hindi + English"
-            Regex("""\bhindi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Hindi"
-            Regex("""\burdu\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Urdu"
-            Regex("""\bpunjabi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Punjabi"
-            Regex("""\btamil\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Tamil"
-            Regex("""\btelugu\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Telugu"
-            Regex("""\bkorean\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Korean"
-            Regex("""\b(english|eng)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "English"
-            else -> null
-        }
+        val codecLabel = raw.codecLabel?.takeIf { it.isNotBlank() }
+            ?: detected.codecLabel
+            ?: extractedMeta?.codecLabel
 
-        val printQualityLabel = raw.printQualityLabel?.takeIf { it.isNotBlank() } ?: when {
-            Regex("""\b(bluray|blu-ray|bdrip|brrip|remux)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "BluRay"
-            Regex("""\b(web-?dl|amzn|nf|dsnp|jiocinema|hotstar|zee5)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "WEB-DL"
-            Regex("""\bwebrip\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "WEBRip"
-            Regex("""\bhdrip\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDRip"
-            Regex("""\b(hdtc|hq-?hdtc|v2-?hdtc|predvd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDTC"
-            Regex("""\b(hdcam|camrip|hdts|tsrip)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDCAM"
-            else -> null
-        }
+        val audioLabel = raw.audioLabel?.takeIf { it.isNotBlank() }
+            ?: detected.audioLabel
+            ?: extractedMeta?.audioLabel
 
-        val subtitleLabel = raw.subtitleLabel?.takeIf { it.isNotBlank() } ?: when {
-            Regex("""\b(esub|esubs|msub|msubs|hcsub|subbed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "ESub"
-            else -> null
-        }
+        val printQualityLabel = raw.printQualityLabel?.takeIf { it.isNotBlank() }
+            ?: detected.printQualityLabel
+            ?: extractedMeta?.printQualityLabel
 
-        val parsedSeason = raw.season
-            ?: Regex("""(?:S|Season[\s._-]*)0?(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val isZip = raw.isFullSeasonZip || lower.contains(".zip") || Regex("""\b(zip|rar|pack)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
-        val isRangeMkv = !isZip && (raw.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText(combined) ||
-            Regex("""\b(complete\s*season|all\s*episodes|full\s*season)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined))
+        val subtitleLabel = raw.subtitleLabel?.takeIf { it.isNotBlank() }
+            ?: detected.subtitleLabel
+            ?: extractedMeta?.subtitleLabel
+
+        val parsedSeason = raw.season ?: detected.season ?: extractedMeta?.season
+        val isZip = raw.isFullSeasonZip || detected.isFullSeasonZip ||
+            (detected.episode == null && extractedMeta?.isFullSeasonZip == true) ||
+            lower.contains(".zip")
+        val isRangeMkv = !isZip && (raw.isFullSeasonMkv || detected.isFullSeasonMkv ||
+            (detected.episode == null && extractedMeta?.isFullSeasonMkv == true) ||
+            LinkCheckerUtils.isEpisodeRange(combined))
         val parsedEpisode = if (isZip || isRangeMkv) null else {
-            raw.episode ?: Regex("""(?:S\d{1,2}[\s._-]*E|E|Ep|Episode[\s._-]*)0?(\d{1,3})\b""", RegexOption.IGNORE_CASE)
-                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            raw.episode ?: detected.episode ?: extractedMeta?.episode
         }
+        val parsedYear = raw.year ?: detected.year ?: extractedMeta?.year
 
         val isSample = raw.isSample || Regex("""\bsample\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
         val isHevc = raw.isHevc || codecLabel.equals("HEVC", true) || lower.contains("hevc") || lower.contains("x265")
         val isDual = raw.isDual || lower.contains("dual") || lower.contains("multi")
         val hasPix = raw.hasPixeldrain ||
-            isPixeldrainUrl(raw.finalUrl ?: raw.url) ||
+            isPixeldrainUrl(resolvedFinal) ||
             raw.candidates.any { it.text.contains("pixel", true) || it.href.contains("pixeldrain", true) }
 
         val sizeBytes = if (raw.fileSize > 0L) raw.fileSize else parseSizeBytes(raw.fileSizeText)
-        val statusLabel = when {
-            !raw.ok -> raw.statusLabel
-            !isSample && sizeBytes in 1L until (20L * 1024L * 1024L) -> "SMALL_FILE"
-            resolvedName.isNullOrBlank() && raw.statusLabel == "WORKING" -> "MISSING_FILENAME"
-            else -> raw.statusLabel
+
+        // Check expected size mismatch (> 50MB tolerance, matching Web linkScanner.ts:1251-1255)
+        var sizeMismatchMsg: String? = null
+        if (raw.ok && !expectedSize.isNullOrBlank() && sizeBytes > 0L) {
+            val expBytes = LinkCheckerUtils.parseSizeToBytes(
+                if (!expectedUnit.isNullOrBlank() && !expectedSize.contains(expectedUnit, true)) "$expectedSize $expectedUnit"
+                else expectedSize
+            )
+            if (expBytes > 0L && kotlin.math.abs(sizeBytes - expBytes) > 50_000_000L) {
+                val actualLabel = raw.fileSizeText?.takeIf { it.isNotBlank() }
+                    ?: String.format(Locale.US, "%.2f MB", sizeBytes / 1_000_000.0)
+                val expLabel = if (!expectedUnit.isNullOrBlank() && !expectedSize.contains(expectedUnit, true)) {
+                    "$expectedSize $expectedUnit"
+                } else expectedSize
+                sizeMismatchMsg = "File size mismatch (Expected: $expLabel, Actual: $actualLabel)"
+            }
         }
-        val finalOk = raw.ok && statusLabel != "SMALL_FILE"
+
+        var statusLabel = raw.statusLabel
+        var finalOk = raw.ok
+        var finalMsg = raw.message
+
+        if (raw.ok) {
+            when {
+                !isSample && sizeBytes in 1L until 20_000_000L -> {
+                    statusLabel = "SMALL_FILE"
+                    finalOk = false
+                    finalMsg = "File too small (likely broken or placeholder)"
+                }
+                sizeMismatchMsg != null -> {
+                    statusLabel = "SIZE_MISMATCH"
+                    finalOk = false
+                    finalMsg = sizeMismatchMsg
+                }
+                resolvedName.isNullOrBlank() -> {
+                    statusLabel = "MISSING_FILENAME"
+                }
+                !isSample && qualityLabel.isNullOrBlank() -> {
+                    statusLabel = "MISSING_METADATA"
+                    finalMsg = "Missing Quality in filename"
+                }
+                !isSample && audioLabel.isNullOrBlank() -> {
+                    statusLabel = "MISSING_METADATA"
+                    finalMsg = "Missing Language in filename"
+                }
+            }
+        }
 
         return raw.copy(
             ok = finalOk,
             statusLabel = statusLabel,
+            message = finalMsg,
             fileName = resolvedName,
             fileSize = sizeBytes,
             qualityLabel = qualityLabel,
@@ -1120,6 +1206,7 @@ object ApiClient {
             subtitleLabel = subtitleLabel,
             season = parsedSeason,
             episode = parsedEpisode,
+            year = parsedYear,
             isFullSeasonZip = isZip,
             isFullSeasonMkv = isRangeMkv,
             isSample = isSample,
@@ -1135,14 +1222,19 @@ object ApiClient {
      * - Token stripping retry (?token=)
      * - Pixeldrain .dev fallback
      * - Redirect follow & automatic double-check for failed/unknown links
-     * - Full filename/quality/codec/audio/print/season/episode enrichment
+     * - Full filename/quality/codec/audio/print/season/episode enrichment & Web validations
      */
     suspend fun performFullLinkScan(
         url: String,
         force: Boolean = false,
         contextTitle: String? = null,
         contextSize: String? = null,
-        hubcloudDomain: String = ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN
+        hubcloudDomain: String = ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN,
+        languages: List<Language> = emptyList(),
+        qualities: List<Quality> = emptyList(),
+        expectedSize: String? = null,
+        expectedUnit: String? = null,
+        extractedMeta: LinkCheckerUtils.DetectedLinkMetadata? = null
     ): LinkCheckResult {
         val trimmed = url.trim()
         val normalizedUrl = ChunkCodec.normalizeHubcloudDomain(trimmed, hubcloudDomain)
@@ -1292,7 +1384,14 @@ object ApiClient {
             current = current.copy(fileSizeText = contextSize)
         }
 
-        return enrichLinkCheckMetadata(current)
+        return enrichLinkCheckMetadata(
+            raw = current,
+            languages = languages,
+            qualities = qualities,
+            expectedSize = expectedSize,
+            expectedUnit = expectedUnit,
+            extractedMeta = extractedMeta
+        )
     }
 
     private fun parseHitsArray(hits: JSONArray?): List<ExtractedLinkCandidate> {
@@ -1302,34 +1401,78 @@ object ApiClient {
             val h = hits.optJSONObject(i) ?: continue
             val u = h.optString("url").ifBlank { h.optString("href") }.trim()
             if (u.isBlank()) continue
-            val title = h.optString("file_name").ifBlank { h.optString("label") }.ifBlank { h.optString("text") }.ifBlank { "File ${i + 1}" }
+            val fileNameVal = h.optString("file_name").takeIf { it.isNotBlank() && it != "null" }
+                ?: h.optString("fileName").takeIf { it.isNotBlank() && it != "null" }
+            val title = fileNameVal
+                ?: h.optString("label").takeIf { it.isNotBlank() && it != "null" }
+                ?: h.optString("text").takeIf { it.isNotBlank() && it != "null" }
+                ?: "File ${i + 1}"
             // Unified with Web: always filter out gdflix & hubcloud recovery links
             if (u.contains("gdflix", true) || title.contains("gdflix", true) || ChunkCodec.isHubcloudRecoveryLink(u)) {
                 continue
             }
             val rawSize = h.optString("size").takeIf { it.isNotBlank() && it != "null" }
+                ?: h.optString("fileSize").takeIf { it.isNotBlank() && it != "null" }
                 ?: Regex("""\[?\s*(\d+(?:\.\d+)?\s*(?:GB|MB|KB))\s*\]?""", RegexOption.IGNORE_CASE)
                     .find(title)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
                 ?: ""
-            val unit = when {
-                rawSize.contains("GB", ignoreCase = true) -> "GB"
-                rawSize.contains("KB", ignoreCase = true) -> "KB"
-                else -> "MB"
-            }
+            val unit = h.optString("unit").takeIf { it.isNotBlank() && it != "null" }?.uppercase(Locale.US)
+                ?: when {
+                    rawSize.contains("GB", ignoreCase = true) -> "GB"
+                    rawSize.contains("KB", ignoreCase = true) -> "KB"
+                    else -> "MB"
+                }
             val numSize = rawSize.replace(Regex("[^0-9.]"), "")
+            val rawQual = h.optString("rawQuality").takeIf { it.isNotBlank() && it != "null" }
+                ?: h.optString("quality").takeIf { it.isNotBlank() && it != "null" }
+            val qual = h.optString("quality").takeIf { it.isNotBlank() && it != "null" } ?: rawQual
             val seasonMatch = Regex("""(?:S|Season\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
             val epMatch = Regex("""(?:E|Ep|Episode\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
             val jsonSeason = if (h.has("season") && !h.isNull("season")) h.optInt("season") else null
             val jsonEp = if (h.has("episode") && !h.isNull("episode")) h.optInt("episode") else null
+            val isSampleVal = h.optBoolean("is_sample", false) ||
+                h.optBoolean("isSample", false) ||
+                Regex("""\bsample\b""", RegexOption.IGNORE_CASE).containsMatchIn("$title ${qual.orEmpty()} $u")
+            val isPackVal = h.optBoolean("isPack", false) ||
+                h.optBoolean("isZip", false) ||
+                h.optBoolean("isFullSeasonZIP", false) ||
+                h.optBoolean("isFullSeasonMKV", false) ||
+                LinkCheckerUtils.isEpisodeRange(title) ||
+                title.lowercase(Locale.US).contains(".zip")
+            val parsedEp = jsonEp ?: if (isPackVal) null else epMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val isSingleEpVal = h.optBoolean("isEpisode", false) || (parsedEp != null && !isPackVal)
+            val isHevcVal = h.optBoolean("hevc", false) ||
+                h.optBoolean("isHevc", false) ||
+                "$title ${qual.orEmpty()}".contains("hevc", true) ||
+                "$title ${qual.orEmpty()}".contains("x265", true) ||
+                "$title ${qual.orEmpty()}".contains("h265", true) ||
+                "$title ${qual.orEmpty()}".contains("10bit", true)
+            val bytesVal = if (h.has("bytes") && !h.isNull("bytes")) h.optLong("bytes", 0L)
+            else if (numSize.isNotBlank()) LinkCheckerUtils.parseSizeToBytes("$numSize $unit") else 0L
+            val seLabel = h.optString("seasonEpLabel").takeIf { it.isNotBlank() && it != "null" }
+            val heading = h.optString("headingText").takeIf { it.isNotBlank() && it != "null" }
+                ?: h.optString("heading").takeIf { it.isNotBlank() && it != "null" }
+            val postUrl = h.optString("postUrl").takeIf { it.isNotBlank() && it != "null" }
+
             out.add(
                 ExtractedLinkCandidate(
                     title = title,
                     url = u,
                     size = numSize,
                     unit = unit,
-                    quality = h.optString("quality").takeIf { it.isNotBlank() && it != "null" },
+                    quality = qual,
                     season = jsonSeason ?: seasonMatch?.groupValues?.getOrNull(1)?.toIntOrNull(),
-                    episode = jsonEp ?: epMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    episode = parsedEp,
+                    rawQuality = rawQual,
+                    fileName = fileNameVal ?: title,
+                    isSample = isSampleVal,
+                    isPack = isPackVal,
+                    isSingleEpisode = isSingleEpVal,
+                    isHevc = isHevcVal,
+                    seasonEpLabel = seLabel,
+                    bytes = bytesVal,
+                    headingText = heading,
+                    postUrl = postUrl
                 )
             )
         }

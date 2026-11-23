@@ -504,18 +504,8 @@ object ChunkCodec {
     }
 
     fun extractTitleAndYear(rawInput: String): Pair<String, Int?> {
-        val cleaned = rawInput.trim()
-        val yearMatch = Regex("""(?:^|[\s(\[._-])(19\d\d|20[0-2]\d)(?:$|[\s)\].,_-])""").findAll(cleaned).lastOrNull()
-        val year = yearMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val title = cleaned
-            .replace(Regex("""\s*\(\s*(19\d\d|20[0-2]\d)\s*\)\s*"""), " ")
-            .replace(Regex("""\s*\[\s*(19\d\d|20[0-2]\d)\s*\]\s*"""), " ")
-            .replace(Regex("""\b(19\d\d|20[0-2]\d)\b"""), " ")
-            .replace(Regex("""\b(480p|720p|1080p|2160p|4K|HD|CAM|PreDVD|WEB-?DL|WEBRip|BluRay|HEVC|x264|x265|Dual Audio|Hindi|English)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""[._]+"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        return title to year
+        val parsed = LinkCheckerUtils.extractTitleAndYear(rawInput)
+        return parsed.title to parsed.year
     }
 
     fun parseSizeToBytes(sizeStr: String?, unitHint: String? = null): Long {
@@ -547,14 +537,7 @@ object ChunkCodec {
     }
 
     fun getItemQualityCategory(r: LinkCheckResult): String {
-        val text = "${r.qualityLabel.orEmpty()} ${r.fileName.orEmpty()} ${r.url} ${r.finalUrl.orEmpty()}".lowercase(Locale.US)
-        return when {
-            text.contains("2160p") || text.contains("4k") -> "2160p"
-            text.contains("1080p") -> "1080p"
-            text.contains("720p") -> "720p"
-            text.contains("480p") || text.contains("360p") -> "480p"
-            else -> r.qualityLabel ?: "Other"
-        }
+        return LinkCheckerUtils.getItemQualityCategory(r)
     }
 
     fun isPixeldrainUrl(url: String?): Boolean {
@@ -609,6 +592,67 @@ object ChunkCodec {
     fun isRomanized(str: String?): Boolean {
         if (str.isNullOrBlank()) return false
         return !Regex("""[^\x00-\u024F\u1E00-\u1EFF\u2000-\u206F]""").containsMatchIn(str)
+    }
+
+    fun formatContentCardTitle(item: ContentItem): String {
+        val sec = item.secondTitle?.trim().orEmpty()
+        val hasDistinctSecond = sec.isNotBlank() &&
+            !sec.equals(item.title, ignoreCase = true) &&
+            isRomanized(sec)
+        val baseTitle = if (hasDistinctSecond) "${item.title} ($sec)" else item.title
+        if (item.type.equals("movie", ignoreCase = true)) return baseTitle
+        val seasons = item.seasons
+        if (seasons.isEmpty()) return baseTitle
+        return if (seasons.size == 1) {
+            val season = seasons[0]
+            val lastEp = season.episodes.maxOfOrNull { it.episodeNumber } ?: 0
+            if (lastEp > 0) "$baseTitle (Season ${season.seasonNumber} Episode $lastEp)"
+            else "$baseTitle (Season ${season.seasonNumber})"
+        } else if (seasons.size == 2) {
+            val nums = seasons.map { it.seasonNumber }.sorted()
+            "$baseTitle (Season ${nums.joinToString(",")})"
+        } else {
+            val nums = seasons.map { it.seasonNumber }.sorted()
+            "$baseTitle (Season ${nums.first()}-${nums.last()})"
+        }
+    }
+
+    fun formatRuntime(runtime: String?): String {
+        if (runtime.isNullOrBlank()) return ""
+        val trimmed = runtime.trim()
+        val colonMatch = Regex("""^(\d{1,2}):(\d{2})$""").find(trimmed)
+        if (colonMatch != null) {
+            val hours = colonMatch.groupValues[1].toIntOrNull() ?: 0
+            val minutes = colonMatch.groupValues[2].toIntOrNull() ?: 0
+            return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+        }
+        var totalMinutes = 0
+        val isEpisode = trimmed.contains("/episode", ignoreCase = true)
+        val hMatch = Regex("""(\d+)\s*h""", RegexOption.IGNORE_CASE).find(trimmed)
+        val mMatch = Regex("""(\d+)\s*m""", RegexOption.IGNORE_CASE).find(trimmed)
+        if (hMatch != null || mMatch != null) {
+            if (hMatch != null) totalMinutes += (hMatch.groupValues[1].toIntOrNull() ?: 0) * 60
+            if (mMatch != null) totalMinutes += mMatch.groupValues[1].toIntOrNull() ?: 0
+        } else {
+            val numMatch = Regex("""^(\d+)$""").find(trimmed)
+            if (numMatch != null) totalMinutes = numMatch.groupValues[1].toIntOrNull() ?: 0
+        }
+        if (totalMinutes > 0) {
+            val h = totalMinutes / 60
+            val m = totalMinutes % 60
+            val res = if (h > 0) "${h}h ${m}m" else "${m}m"
+            return if (isEpisode) "$res/episode" else res
+        }
+        return trimmed
+    }
+
+    fun cleanImdbRating(rawRating: String?): String {
+        val cleaned = rawRating?.replace("/10", "")?.trim().orEmpty()
+        return if (cleaned.isBlank() || cleaned == "0" || cleaned == "0.0" || cleaned.equals("N/A", ignoreCase = true)) {
+            ""
+        } else {
+            cleaned
+        }
     }
 
     fun scoreTMDBItem(
@@ -1841,8 +1885,7 @@ object ChunkCodec {
     }
 
     fun isEpisodeRangeText(text: String): Boolean {
-        return Regex("""\bE(?:p(?:isode)?)?\.?\s*0?\d{1,3}\s*(?:-|to|–)\s*(?:E(?:p(?:isode)?)?\.?\s*)?0?\d{1,3}\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-            Regex("""\b\d{1,3}\s*(?:-|to|–)\s*\d{1,3}\s*(?:Episodes|Eps)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return LinkCheckerUtils.isEpisodeRange(text)
     }
 
     fun mergeLinksIntoContent(

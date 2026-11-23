@@ -13,8 +13,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -151,6 +155,22 @@ fun contrastTextColor(bg: Color): Color {
     return if (luminance > 0.5f) Color.Black else Color.White
 }
 
+fun getQualityPillColors(qualityLabel: String, qualityColorHex: String?): Pair<Color, Color> {
+    val resolvedHex = qualityColorHex?.trim().orEmpty().ifEmpty {
+        val qLower = qualityLabel.lowercase()
+        when {
+            qLower.contains("v2") || qLower.contains("hdtv") -> "#10b981"
+            qLower.contains("hdtc") || qLower.contains("predvd") || qLower.contains("cam") || qLower.contains("ts") -> "#ff0000"
+            qLower.contains("web") || qLower.contains("bluray") || qLower.contains("hdrip") || qLower.contains("4k") -> "#00ff00"
+            else -> "#10b981"
+        }
+    }
+    val bgColor = parseHexColorOrDefault(resolvedHex, MovizColors.Emerald)
+    val luminance = 0.299f * bgColor.red + 0.587f * bgColor.green + 0.114f * bgColor.blue
+    val textColor = if (luminance > 0.56f) Color(0xFF09090B) else Color.White
+    return bgColor to textColor
+}
+
 data class OttBadgeStyle(
     val label: String,
     val bg: Color,
@@ -162,31 +182,81 @@ fun getOttBadgeStyle(platform: String?): OttBadgeStyle? {
     val raw = platform?.trim() ?: return null
     if (raw.isEmpty()) return null
     val p = raw.lowercase()
-    return when {
-        p.contains("netflix") -> OttBadgeStyle("Netflix", Color(0xFFE50914), Color.White, Color(0xFFE50914))
-        p.contains("amazon") || p.contains("prime") -> OttBadgeStyle("Prime Video", Color(0xFF00A8E1), Color.White, Color(0xFF00A8E1))
-        p.contains("disney") -> OttBadgeStyle("Disney+", Color(0xFF113CCF), Color.White, Color(0xFF113CCF))
-        p.contains("apple") -> OttBadgeStyle("Apple TV+", Color(0xFF18181B), Color.White, Color(0xFF3F3F46))
-        p.contains("hbo") || p.contains("max") -> OttBadgeStyle("HBO Max", Color(0xFF6814D4), Color.White, Color(0xFF6814D4))
-        p.contains("hulu") -> OttBadgeStyle("Hulu", Color(0xFF1CE783), Color.Black, Color(0xFF1CE783))
-        p.contains("paramount") -> OttBadgeStyle("Paramount+", Color(0xFF0064FF), Color.White, Color(0xFF0064FF))
-        p.contains("peacock") -> OttBadgeStyle("Peacock", Color(0xFF00C2CB), Color.Black, Color(0xFF00C2CB))
-        p.contains("jiocinema") || p.contains("jio") -> OttBadgeStyle("JioCinema", Color(0xFFDB2777), Color.White, Color(0xFFEC4899))
-        p.contains("hotstar") -> OttBadgeStyle("Hotstar", Color(0xFF0F1014), Color(0xFF38BDF8), Color(0xFF38BDF8))
-        p.contains("zee5") -> OttBadgeStyle("ZEE5", Color.White, Color.Black, Color(0xFFD4D4D8))
-        p.contains("sonyliv") || p.contains("sony liv") -> OttBadgeStyle("SonyLIV", Color(0xFF1E1B4B), Color(0xFFF59E0B), Color(0xFFF59E0B))
-        p.contains("starz") -> OttBadgeStyle("STARZ", Color.Black, Color.White, Color(0xFF3F3F46))
-        p.contains("plex") -> OttBadgeStyle("Plex", Color(0xFFE5A00D), Color.Black, Color(0xFFFCD34D))
-        p.contains("bbc") -> OttBadgeStyle(if (p.contains("one")) "BBC One" else "BBC", Color(0xFFBB1919), Color.White, Color(0xFFEF4444))
-        p.contains("tvn") -> OttBadgeStyle("tvN", Color(0xFFFF0033), Color.White, Color(0xFFF87171))
-        p.contains("vod") || p.contains("rental") -> OttBadgeStyle("VOD Rental", Color(0xFFD97706), Color.White, Color(0xFFFBBF24))
-        p.contains("natgeo") || p.contains("national geographic") -> OttBadgeStyle("NatGeo", Color(0xFF141414), Color(0xFFFFCC00), Color(0xFFFFCC00))
-        p.contains("skyshow") -> OttBadgeStyle("SkyShowtime", Color(0xFF632CA6), Color.White, Color(0xFFEC4899))
-        p.contains("crunchyroll") -> OttBadgeStyle("Crunchyroll", Color(0xFFF47521), Color.White, Color(0xFFF47521))
-        p.contains("youtube") -> OttBadgeStyle("YouTube", Color(0xFFFF0000), Color.White, Color(0xFFFF0000))
-        else -> OttBadgeStyle(raw, Color(0xFF27272A), Color(0xFFFAFAFA), Color(0xFF52525B))
+    val (bg, fg) = when {
+        p.contains("netflix") -> Color(0xFFE50914) to Color.White
+        p.contains("amazon") || p.contains("prime") -> Color(0xFF00A8E1) to Color.White
+        p.contains("disney") -> Color(0xFF113CCF) to Color.White
+        p.contains("apple") -> Color(0xFF18181B) to Color.White
+        p.contains("hbo") || p.contains("max") -> Color(0xFF6814D4) to Color.White
+        p.contains("hulu") -> Color(0xFF1CE783) to Color.Black
+        p.contains("paramount") -> Color(0xFF0064FF) to Color.White
+        p.contains("peacock") -> Color(0xFF00C2CB) to Color.Black
+        p.contains("jiocinema") || p.contains("jio") -> Color(0xFFDB2777) to Color.White
+        p.contains("globo") -> Color(0xFF1D71B8) to Color.White
+        p.contains("natgeo") || p.contains("national geographic") -> Color(0xFF141414) to Color(0xFFFFCC00)
+        p.contains("skyshowtime") || p.contains("skyshow") -> Color(0xFF003B95) to Color.White
+        p.contains("gmm") -> Color(0xFF00529C) to Color.White
+        p.contains("one31") || p.contains("one 31") -> Color(0xFFD3122A) to Color.White
+        p.contains("starz") -> Color.Black to Color.White
+        p.contains("vod") || p.contains("rental") -> Color(0xFFD97706) to Color.White
+        p.contains("freeform") -> Color(0xFF00A8B5) to Color.White
+        p.contains("zee5") || p.contains("zee") -> Color.White to Color.Black
+        p.contains("kableone") || p.contains("kable one") -> Color(0xFF581C87) to Color.White
+        p.contains("sbs") -> Color(0xFF004799) to Color.White
+        p.contains("bloodstream") -> Color(0xFF450A0A) to Color(0xFFFEE2E2)
+        p.contains("wavve") -> Color(0xFF0051FF) to Color.White
+        p.contains("kocowa") -> Color(0xFF5D3BFF) to Color.White
+        p.contains("philo") -> Color(0xFF00D09C) to Color.White
+        p.contains("xumo") -> Color(0xFFFFD800) to Color.Black
+        p.contains("fandango") || p.contains("vudu") -> Color(0xFF0073E6) to Color.White
+        p.contains("nippon") -> Color(0xFFE60012) to Color.White
+        p.contains("hoopla") -> Color(0xFF0082C8) to Color.White
+        p.contains("fuji") -> Color(0xFFE60012) to Color.White
+        p.contains("bbc") -> Color(0xFFBB1919) to Color.White
+        p.contains("tvn") -> Color(0xFFFF0033) to Color.White
+        p.contains("angel") -> Color(0xFF064E3B) to Color(0xFFFDE68A)
+        p.contains("plex") -> Color(0xFFE5A00D) to Color.Black
+        p.contains("player") -> Color(0xFFFF5500) to Color.White
+        p.contains("spectrum") -> Color(0xFF0066CC) to Color.White
+        p.contains("hungama") -> Color(0xFFE91E63) to Color.White
+        p.contains("gunma") -> Color(0xFF008080) to Color.White
+        p.contains("color") -> Color(0xFF8E24AA) to Color.White
+        p.contains("fox") -> Color(0xFF09090B) to Color.White
+        p.contains("kbs") -> Color(0xFF003B7A) to Color.White
+        p.contains("mbc") -> Color(0xFF0055A5) to Color.White
+        p.contains("kutingg") -> Color(0xFFFF5722) to Color.White
+        p.contains("youku") -> Color(0xFF0084FF) to Color.White
+        p.contains("hoichoi") -> Color(0xFFE31E24) to Color.White
+        p.contains("sun nxt") || p.contains("sunnxt") -> Color(0xFFE41B23) to Color.White
+        p.contains("google play") || p.contains("google tv") || p.contains("play movies") -> Color(0xFF4285F4) to Color.White
+        p.contains("shemaroo") -> Color(0xFFEC1C24) to Color.White
+        p.contains("fubo") -> Color(0xFFFF4E00) to Color.White
+        p.contains("brew") -> Color(0xFF78350F) to Color(0xFFFEF3C7)
+        p.contains("tubi") -> Color(0xFFFA2E00) to Color.White
+        p.contains("tencent") -> Color(0xFF0072FF) to Color.White
+        p.contains("watcha") -> Color(0xFFFF0558) to Color.White
+        p.contains("tokyo mx") || p.contains("tokyomx") -> Color(0xFF00A1E9) to Color.White
+        p.contains("youtube") -> Color(0xFFFF0000) to Color.White
+        p.contains("aha") -> Color(0xFFFF5000) to Color.White
+        p.contains("epix") || p.contains("mgm") -> Color(0xFF09090B) to Color(0xFFFBBF24)
+        p.contains("sonyliv") || p.contains("sony") -> Color(0xFFD97706) to Color.White
+        p.contains("hotstar") -> Color(0xFF0C2044) to Color(0xFFFBBF24)
+        p.contains("crunchyroll") -> Color(0xFFF97316) to Color.White
+        p.contains("viki") || p.contains("rakuten") -> Color(0xFF0D9488) to Color.White
+        p.contains("lionsgate") -> Color(0xFFCA8A04) to Color.White
+        else -> Color(0xFF27272A) to Color.White
     }
+    return OttBadgeStyle(
+        label = raw,
+        bg = bg,
+        fg = fg,
+        border = fg.copy(alpha = 0.3f)
+    )
 }
+
+private val CompactPillTextStyle = TextStyle(
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
 
 @Composable
 fun MiniPillBadge(
@@ -194,24 +264,41 @@ fun MiniPillBadge(
     bgColor: Color,
     textColor: Color = Color.White,
     borderColor: Color = bgColor,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 8.5.sp,
+    fontWeight: FontWeight = FontWeight.ExtraBold,
+    letterSpacing: TextUnit = 0.2.sp,
+    borderWidth: Dp = 0.5.dp,
+    horizontalPadding: Dp = 6.dp,
+    verticalPadding: Dp = 2.dp,
+    leadingIcon: (@Composable () -> Unit)? = null
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
         color = bgColor,
-        border = BorderStroke(0.75.dp, borderColor)
+        border = BorderStroke(borderWidth, borderColor)
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            if (leadingIcon != null) {
+                leadingIcon()
+            }
+            Text(
+                text = text,
+                color = textColor,
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                letterSpacing = letterSpacing,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                style = CompactPillTextStyle
+            )
+        }
     }
 }
 

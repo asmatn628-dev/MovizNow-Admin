@@ -488,7 +488,11 @@ data class LinkCheckResult(
     val candidates: List<LinkCheckCandidate> = emptyList(),
     val source: String? = null,
     val confidenceScore: Int = 0,
-    val mismatchWarnings: List<String> = emptyList()
+    val mismatchWarnings: List<String> = emptyList(),
+    val year: Int? = null,
+    val locationTag: String? = null,
+    val locationName: String? = null,
+    val linkName: String? = null
 )
 
 data class BatchMediaPreferences(
@@ -583,7 +587,22 @@ data class CatalogPostItem(
     val year: Int? = null,
     val isAvailableInLibrary: Boolean = false,
     val matchedContentId: String? = null,
-    val matchedContentTitle: String? = null
+    val matchedContentTitle: String? = null,
+    val availabilityReason: String? = null,
+    val availabilityBadge: String = "Missing",
+    val matchedContentYear: Int? = null,
+    val parsedTitle: String? = null,
+    val parsedSeason: Int? = null,
+    val parsedEpisode: Int? = null
+)
+
+data class CatalogPostsPageResult(
+    val posts: List<CatalogPostItem> = emptyList(),
+    val totalFound: Int = 0,
+    val totalPages: Int = 1,
+    val hasMore: Boolean = false,
+    val pageUrl: String = "",
+    val page: Int = 1
 )
 
 data class WaterfallSearchResult(
@@ -656,7 +675,17 @@ data class ExtractedLinkCandidate(
     val unit: String = "MB",
     val quality: String? = null,
     val season: Int? = null,
-    val episode: Int? = null
+    val episode: Int? = null,
+    val rawQuality: String? = null,
+    val fileName: String? = null,
+    val isSample: Boolean = false,
+    val isPack: Boolean = false,
+    val isSingleEpisode: Boolean = false,
+    val isHevc: Boolean = false,
+    val seasonEpLabel: String? = null,
+    val bytes: Long = 0L,
+    val headingText: String? = null,
+    val postUrl: String? = null
 )
 
 data class WhatsAppLookupResult(

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
@@ -140,8 +141,8 @@ import com.moviznow.admin.ui.components.TelegramDownloadModal
 import com.moviznow.admin.ui.theme.MiniPillBadge
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
-import com.moviznow.admin.ui.theme.contrastTextColor
 import com.moviznow.admin.ui.theme.getOttBadgeStyle
+import com.moviznow.admin.ui.theme.getQualityPillColors
 import com.moviznow.admin.ui.theme.parseHexColorOrDefault
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
@@ -1077,6 +1078,19 @@ fun ContentScreen(
                             val genreNamesText = remember(item.genreIds, genresMap) {
                                 item.genreIds.mapNotNull { genresMap[it] }.joinToString(", ")
                             }
+                            val formattedTitle = remember(item.id, item.title, item.secondTitle, item.type, item.seasons.size) {
+                                ChunkCodec.formatContentCardTitle(item)
+                            }
+                            val formattedRuntime = remember(item.id, item.runtime) {
+                                ChunkCodec.formatRuntime(item.runtime)
+                            }
+                            val cleanRating = remember(item.id, item.imdbRating) {
+                                ChunkCodec.cleanImdbRating(item.imdbRating)
+                            }
+                            val hasNonRomanSecondTitle = remember(item.secondTitle, item.title) {
+                                val sec = item.secondTitle?.trim().orEmpty()
+                                sec.isNotBlank() && !sec.equals(item.title, ignoreCase = true) && !ChunkCodec.isRomanized(sec)
+                            }
                             val totalLinksCount = remember(item) {
                                 if (item.type == "series") {
                                     item.seasons.sumOf { s ->
@@ -1184,42 +1198,37 @@ fun ContentScreen(
                                                     }
                                                 }
 
-                                                // Print Quality mini chip overlay on poster (exact Web stored color) + quick picker
+                                                // Print Quality mini chip overlay on poster (exact User App getQualityPillColors + contrast) + quick picker
                                                 Box(
                                                     modifier = Modifier
                                                         .align(Alignment.BottomCenter)
                                                         .padding(3.dp)
                                                 ) {
-                                                    val qBg = if (qualityObj != null) {
-                                                        parseHexColorOrDefault(qualityObj.color, MovizColors.Emerald)
+                                                    val (qBg, qFg) = if (qualityObj != null) {
+                                                        getQualityPillColors(qualityObj.name, qualityObj.color)
                                                     } else {
-                                                        MovizColors.Amber
+                                                        Color(0xFFF59E0B) to Color.White
                                                     }
-                                                    val qFg = if (qualityObj != null) contrastTextColor(qBg) else Color.White
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = qBg.copy(alpha = 0.95f),
-                                                        border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.25f)),
+                                                    MiniPillBadge(
+                                                        text = qualityObj?.name?.trim()?.ifBlank { "Set Q" } ?: "Set Q",
+                                                        bgColor = qBg,
+                                                        textColor = qFg,
+                                                        borderColor = if (qualityObj != null) qFg.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.25f),
+                                                        fontSize = 7.5.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        letterSpacing = 0.2.sp,
+                                                        borderWidth = 0.5.dp,
+                                                        horizontalPadding = 6.dp,
+                                                        verticalPadding = 2.dp,
                                                         modifier = Modifier.clickable { showQualityMenu = true }
-                                                    ) {
-                                                        Text(
-                                                            text = qualityObj?.name ?: "Set Q",
-                                                            color = qFg,
-                                                            fontSize = 8.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                        )
-                                                    }
+                                                    )
                                                     DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
                                                         DropdownMenuItem(
                                                             text = { Text("Clear Quality", fontSize = 12.sp) },
                                                             onClick = { showQualityMenu = false; onUpdateQuickQuality(item, null) }
                                                         )
                                                         state.qualities.forEach { q ->
-                                                            val dotClr = parseHexColorOrDefault(q.color, MovizColors.Emerald)
+                                                            val (dotClr, _) = getQualityPillColors(q.name, q.color)
                                                             DropdownMenuItem(
                                                                 text = {
                                                                     Row(
@@ -1242,33 +1251,39 @@ fun ContentScreen(
                                                 }
                                             }
 
-                                            // Under poster: Mini chip bubble of Type (Web colors: Blue for Movie, Purple for Series)
-                                            val typeBg = if (item.type == "movie") Color(0xFF3B82F6) else Color(0xFFA855F7)
+                                            // Under poster: Content Type chip bubble (exact User App colors & borders: Blue-600 Movie / Purple-600 Series)
+                                            val typeBg = if (item.type.equals("movie", ignoreCase = true)) Color(0xFF2563EB) else Color(0xFF9333EA)
                                             MiniPillBadge(
-                                                text = if (item.type == "movie") "MOVIE" else "SERIES",
+                                                text = item.type.trim().uppercase().ifBlank { "MOVIE" },
                                                 bgColor = typeBg,
                                                 textColor = Color.White,
-                                                borderColor = typeBg
+                                                borderColor = Color.White.copy(alpha = 0.25f),
+                                                fontSize = 7.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                letterSpacing = 0.2.sp,
+                                                borderWidth = 0.5.dp,
+                                                horizontalPadding = 7.dp,
+                                                verticalPadding = 2.dp
                                             )
                                         }
 
-                                        // RIGHT COLUMN: Title -> 2nd Title -> Year • Languages (1 row) -> Genres (1 row) -> Status, Total Links, OTT, Missing pills
+                                        // RIGHT COLUMN: Formatted Title -> Non-Romanized 2nd Title -> Year • Runtime -> Genres -> Languages (Emerald) -> Pills
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Text(
-                                                text = item.title,
+                                                text = formattedTitle,
                                                 color = MovizColors.TextPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.5.sp,
                                                 lineHeight = 17.sp,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (!item.secondTitle.isNullOrBlank()) {
+                                            if (hasNonRomanSecondTitle && !item.secondTitle.isNullOrBlank()) {
                                                 Text(
-                                                    text = item.secondTitle,
+                                                    text = item.secondTitle.trim(),
                                                     color = MovizColors.TextMuted,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
@@ -1276,26 +1291,57 @@ fun ContentScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            val yearAndLanguagesText = listOfNotNull(
-                                                item.year.takeIf { it > 0 }?.toString(),
-                                                languageNamesText.takeIf { it.isNotBlank() }
-                                            ).joinToString(" • ")
-                                            if (yearAndLanguagesText.isNotBlank()) {
+                                            if (item.year > 0 || formattedRuntime.isNotBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    if (item.year > 0) {
+                                                        Text(
+                                                            text = item.year.toString(),
+                                                            color = MovizColors.TextSecondary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                    if (item.year > 0 && formattedRuntime.isNotBlank()) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(3.5.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MovizColors.TextMuted)
+                                                        )
+                                                    }
+                                                    if (formattedRuntime.isNotBlank()) {
+                                                        Text(
+                                                            text = formattedRuntime,
+                                                            color = MovizColors.TextSecondary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (genreNamesText.isNotBlank()) {
                                                 Text(
-                                                    text = yearAndLanguagesText,
-                                                    color = MovizColors.Cyan,
-                                                    fontSize = 10.sp,
+                                                    text = genreNamesText,
+                                                    color = MovizColors.TextSecondary,
+                                                    fontSize = 10.5.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (genreNamesText.isNotBlank()) {
+                                            if (languageNamesText.isNotBlank()) {
                                                 Text(
-                                                    text = genreNamesText,
-                                                    color = MovizColors.TextSecondary,
-                                                    fontSize = 10.sp,
+                                                    text = languageNamesText,
+                                                    color = MovizColors.Emerald,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = TextOverflow.Ellipsis
@@ -1304,26 +1350,69 @@ fun ContentScreen(
 
                                             Spacer(modifier = Modifier.height(1.dp))
 
-                                            // Data Mini Chips Pills: Status, Total Links, OTT, Duplicate markers, Missing items (respectively)
+                                            // Data Mini Chips Pills: IMDb Rating, OTT Platform, Status, Total Links, Duplicate markers, Missing items
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                // 1. Status of content (exact Web badge colors)
-                                                val (statusText, statusBg, statusFg) = when (item.status) {
-                                                    "published" -> Triple("PUBLISHED", MovizColors.Emerald.copy(alpha = 0.20f), MovizColors.Emerald)
-                                                    "draft" -> Triple("DRAFT", Color(0xFFEAB308), Color.Black)
-                                                    "selected_content" -> Triple("SCO", MovizColors.Pink, Color.White)
-                                                    else -> Triple(item.status.replace("_", " ").uppercase(), MovizColors.Amber.copy(alpha = 0.22f), MovizColors.Amber)
+                                                // 1. IMDb Rating badge (exact User App ImdbBadgeBg & StarYellow)
+                                                if (cleanRating.isNotEmpty()) {
+                                                    MiniPillBadge(
+                                                        text = cleanRating,
+                                                        bgColor = Color.Black.copy(alpha = 0.85f),
+                                                        textColor = Color(0xFFFACC15),
+                                                        borderColor = Color(0xFFEAB308).copy(alpha = 0.45f),
+                                                        borderWidth = 0.8.dp,
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Star,
+                                                                contentDescription = null,
+                                                                tint = Color(0xFFFACC15),
+                                                                modifier = Modifier.size(9.dp)
+                                                            )
+                                                        }
+                                                    )
                                                 }
-                                                MiniPillBadge(
-                                                    text = statusText,
-                                                    bgColor = statusBg,
-                                                    textColor = statusFg,
-                                                    borderColor = if (item.status == "published") MovizColors.Emerald.copy(alpha = 0.5f) else statusBg
-                                                )
 
-                                                // 2. Total links
+                                                // 2. Content Status badge (exact User App DraftBadgeBg & ScoBadgeBg + Star)
+                                                when (item.status.lowercase()) {
+                                                    "published" -> MiniPillBadge(
+                                                        text = "PUBLISHED",
+                                                        bgColor = MovizColors.Emerald.copy(alpha = 0.20f),
+                                                        textColor = MovizColors.Emerald,
+                                                        borderColor = MovizColors.Emerald.copy(alpha = 0.5f)
+                                                    )
+                                                    "draft" -> MiniPillBadge(
+                                                        text = "DRAFT",
+                                                        bgColor = Color(0xFFF59E0B),
+                                                        textColor = Color.White,
+                                                        borderColor = Color.White.copy(alpha = 0.25f)
+                                                    )
+                                                    "selected_content" -> MiniPillBadge(
+                                                        text = "SCO",
+                                                        bgColor = Color(0xFFEC4899),
+                                                        textColor = Color.White,
+                                                        borderColor = Color.White.copy(alpha = 0.25f),
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Star,
+                                                                contentDescription = null,
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(8.5.dp)
+                                                            )
+                                                        }
+                                                    )
+                                                    else -> MiniPillBadge(
+                                                        text = item.status.replace("_", " ").uppercase(),
+                                                        bgColor = MovizColors.Amber.copy(alpha = 0.22f),
+                                                        textColor = MovizColors.Amber,
+                                                        borderColor = MovizColors.Amber.copy(alpha = 0.5f)
+                                                    )
+                                                }
+
+                                                // 3. Total links
                                                 val linksLabel = if (item.type == "series") {
                                                     "${item.seasons.size}S • $totalLinksCount Link${if (totalLinksCount == 1) "" else "s"}"
                                                 } else {
@@ -1336,13 +1425,14 @@ fun ContentScreen(
                                                     borderColor = MovizColors.Sky.copy(alpha = 0.4f)
                                                 )
 
-                                                // 3. OTT Platform (exact Web OttBadge color)
+                                                // 4. OTT Platform (exact User App OttBadge color, border & exact label)
                                                 if (ottStyle != null) {
                                                     MiniPillBadge(
                                                         text = ottStyle.label,
                                                         bgColor = ottStyle.bg,
                                                         textColor = ottStyle.fg,
-                                                        borderColor = ottStyle.border
+                                                        borderColor = ottStyle.border,
+                                                        fontWeight = FontWeight.ExtraBold
                                                     )
                                                 }
 
