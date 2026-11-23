@@ -67,7 +67,6 @@ android {
         }
         debug {
             if (!fastTest) {
-                applicationIdSuffix = ".debug"
                 versionNameSuffix = "-debug"
             } else {
                 ndk {
