@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
@@ -1122,9 +1122,7 @@ private fun UserAdminCard(
         }
     }
 
-    val hasExtraChips = user.web ||
-        user.isAndroidUser ||
-        user.isWhitelisted ||
+    val hasExtraChips = user.isWhitelisted ||
         user.conshare ||
         (user.trialActivated && user.role != "trial") ||
         !langBadgeText.isNullOrBlank() ||
@@ -1266,6 +1264,49 @@ private fun UserAdminCard(
                         textColor = statusTint,
                         borderColor = statusTint.copy(alpha = 0.45f)
                     )
+
+                    // Web & Android compact icon-only badges in a single row under Status
+                    if (user.web || user.isAndroidUser) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (user.web) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MovizColors.Blue.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.75.dp, MovizColors.Blue.copy(alpha = 0.45f)),
+                                    modifier = Modifier.size(18.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(
+                                            imageVector = Icons.Default.Language,
+                                            contentDescription = "Web",
+                                            tint = MovizColors.Blue,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (user.isAndroidUser) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MovizColors.Emerald.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.75.dp, MovizColors.Emerald.copy(alpha = 0.45f)),
+                                    modifier = Modifier.size(18.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(
+                                            imageVector = Icons.Default.Android,
+                                            contentDescription = "Android",
+                                            tint = MovizColors.Emerald,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // RIGHT COLUMN: Name + City (priority to Name) -> Email -> Phone -> Last Active + Expiry (same row, green/red) -> Small data pill chips
@@ -1341,16 +1382,6 @@ private fun UserAdminCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (user.web) {
-                                UserMiniDataPill(text = "Web", color = MovizColors.Blue) {
-                                    Icon(Icons.Default.Language, contentDescription = null, tint = MovizColors.Blue, modifier = Modifier.size(9.dp))
-                                }
-                            }
-                            if (user.isAndroidUser) {
-                                UserMiniDataPill(text = "Android", color = MovizColors.Emerald) {
-                                    Icon(Icons.Default.Smartphone, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(9.dp))
-                                }
-                            }
                             if (user.isWhitelisted) {
                                 UserMiniDataPill(text = "Whitelisted", color = MovizColors.Emerald) {
                                     Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(9.dp))

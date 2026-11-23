@@ -1078,18 +1078,11 @@ fun ContentScreen(
                             val genreNamesText = remember(item.genreIds, genresMap) {
                                 item.genreIds.mapNotNull { genresMap[it] }.joinToString(", ")
                             }
-                            val formattedTitle = remember(item.id, item.title, item.secondTitle, item.type, item.seasons.size) {
-                                ChunkCodec.formatContentCardTitle(item)
-                            }
                             val formattedRuntime = remember(item.id, item.runtime) {
                                 ChunkCodec.formatRuntime(item.runtime)
                             }
                             val cleanRating = remember(item.id, item.imdbRating) {
                                 ChunkCodec.cleanImdbRating(item.imdbRating)
-                            }
-                            val hasNonRomanSecondTitle = remember(item.secondTitle, item.title) {
-                                val sec = item.secondTitle?.trim().orEmpty()
-                                sec.isNotBlank() && !sec.equals(item.title, ignoreCase = true) && !ChunkCodec.isRomanized(sec)
                             }
                             val totalLinksCount = remember(item) {
                                 if (item.type == "series") {
@@ -1267,13 +1260,13 @@ fun ContentScreen(
                                             )
                                         }
 
-                                        // RIGHT COLUMN: Formatted Title -> Non-Romanized 2nd Title -> Year • Runtime -> Genres -> Languages (Emerald) -> Pills
+                                        // RIGHT COLUMN: Title -> 2nd Title (if available) -> Year • Languages -> Genres -> Other labels
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Text(
-                                                text = formattedTitle,
+                                                text = item.title,
                                                 color = MovizColors.TextPrimary,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 13.5.sp,
@@ -1281,9 +1274,10 @@ fun ContentScreen(
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (hasNonRomanSecondTitle && !item.secondTitle.isNullOrBlank()) {
+                                            val secondTitleText = item.secondTitle?.trim().orEmpty()
+                                            if (secondTitleText.isNotEmpty() && !secondTitleText.equals(item.title.trim(), ignoreCase = true)) {
                                                 Text(
-                                                    text = item.secondTitle.trim(),
+                                                    text = secondTitleText,
                                                     color = MovizColors.TextMuted,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
@@ -1291,39 +1285,20 @@ fun ContentScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (item.year > 0 || formattedRuntime.isNotBlank()) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    if (item.year > 0) {
-                                                        Text(
-                                                            text = item.year.toString(),
-                                                            color = MovizColors.TextSecondary,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    }
-                                                    if (item.year > 0 && formattedRuntime.isNotBlank()) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(3.5.dp)
-                                                                .clip(CircleShape)
-                                                                .background(MovizColors.TextMuted)
-                                                        )
-                                                    }
-                                                    if (formattedRuntime.isNotBlank()) {
-                                                        Text(
-                                                            text = formattedRuntime,
-                                                            color = MovizColors.TextSecondary,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
+                                            val yearAndLanguagesText = listOfNotNull(
+                                                item.year.takeIf { it > 0 }?.toString(),
+                                                languageNamesText.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            if (yearAndLanguagesText.isNotBlank()) {
+                                                Text(
+                                                    text = yearAndLanguagesText,
+                                                    color = MovizColors.Cyan,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                             if (genreNamesText.isNotBlank()) {
                                                 Text(
@@ -1336,25 +1311,22 @@ fun ContentScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (languageNamesText.isNotBlank()) {
-                                                Text(
-                                                    text = languageNamesText,
-                                                    color = MovizColors.Emerald,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
 
                                             Spacer(modifier = Modifier.height(1.dp))
 
-                                            // Data Mini Chips Pills: IMDb Rating, OTT Platform, Status, Total Links, Duplicate markers, Missing items
+                                            // Other labels: IMDb Rating, Status, Total Links, OTT, Runtime, Duplicate markers, Missing items
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                if (formattedRuntime.isNotBlank()) {
+                                                    MiniPillBadge(
+                                                        text = formattedRuntime,
+                                                        bgColor = MovizColors.BgElevated,
+                                                        textColor = MovizColors.TextSecondary,
+                                                        borderColor = MovizColors.Border
+                                                    )
+                                                }
                                                 // 1. IMDb Rating badge (exact User App ImdbBadgeBg & StarYellow)
                                                 if (cleanRating.isNotEmpty()) {
                                                     MiniPillBadge(
