@@ -3584,8 +3584,8 @@ class AdminViewModel(
         viewModelScope.launch {
             showToast("Re-scanning ${item.title}...")
             val wf = executeWaterfallSearchInternal(
-                title = item.title,
-                year = item.year,
+                cleanTitle = item.title,
+                year = item.year.takeIf { it > 1900 },
                 type = item.type,
                 stopAfterFound = false,
                 secondTitle = item.secondTitle

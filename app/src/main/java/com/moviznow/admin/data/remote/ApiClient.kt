@@ -1150,8 +1150,8 @@ object ApiClient {
         var sizeMismatchMsg: String? = null
         if (raw.ok && !expectedSize.isNullOrBlank() && sizeBytes > 0L) {
             val expBytes = LinkCheckerUtils.parseSizeToBytes(
-                if (!expectedUnit.isNullOrBlank() && !expectedSize.contains(expectedUnit, true)) "$expectedSize $expectedUnit"
-                else expectedSize
+                size = expectedSize,
+                unit = expectedUnit
             )
             if (expBytes > 0L && kotlin.math.abs(sizeBytes - expBytes) > 50_000_000L) {
                 val actualLabel = raw.fileSizeText?.takeIf { it.isNotBlank() }
@@ -1448,7 +1448,7 @@ object ApiClient {
                 "$title ${qual.orEmpty()}".contains("h265", true) ||
                 "$title ${qual.orEmpty()}".contains("10bit", true)
             val bytesVal = if (h.has("bytes") && !h.isNull("bytes")) h.optLong("bytes", 0L)
-            else if (numSize.isNotBlank()) LinkCheckerUtils.parseSizeToBytes("$numSize $unit") else 0L
+            else if (numSize.isNotBlank()) LinkCheckerUtils.parseSizeToBytes(size = numSize, unit = unit) else 0L
             val seLabel = h.optString("seasonEpLabel").takeIf { it.isNotBlank() && it != "null" }
             val heading = h.optString("headingText").takeIf { it.isNotBlank() && it != "null" }
                 ?: h.optString("heading").takeIf { it.isNotBlank() && it != "null" }
