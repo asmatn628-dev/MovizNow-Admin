@@ -4082,7 +4082,7 @@ class AdminViewModel(
         if (initial != null) return initial
         val imdbMatch = content.imdbLink?.let { Regex("tt\\d+").find(it)?.value }
         if (!imdbMatch.isNullOrBlank()) {
-            val fromImdb = ApiClient.masterFetchByImdb(imdbMatch, content.type)
+            val fromImdb = ApiClient.findTmdbByImdb(imdbMatch, content.type)
                 .getOrNull()?.overview?.trim()?.takeIf { it.isNotBlank() }
             if (fromImdb != null) return fromImdb
         }

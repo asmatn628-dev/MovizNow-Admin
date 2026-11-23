@@ -110,7 +110,7 @@ import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.FcmStatus
-import com.moviznow.admin.data.model.GoogleContactComparison
+import com.moviznow.admin.data.model.GoogleContactComparisonItem
 import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.UserProfile
@@ -2546,7 +2546,7 @@ fun GoogleContactsCompareModal(
     var emailInput by remember { mutableStateOf(state.googleContactsEmail ?: "wmoviznow@gmail.com") }
     var filterAction by remember { mutableStateOf("needs_action") }
 
-    val list by produceState(initialValue = emptyList<GoogleContactComparison>(), state.googleContactComparisons, filterAction) {
+    val list by produceState(initialValue = emptyList<GoogleContactComparisonItem>(), state.googleContactComparisons, filterAction) {
         value = withContext(Dispatchers.Default) {
             when (filterAction) {
                 "needs_action" -> state.googleContactComparisons.filter { it.action != "synced" }
