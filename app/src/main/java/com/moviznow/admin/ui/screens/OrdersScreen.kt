@@ -285,7 +285,7 @@ fun OrdersScreen(
                 }
             }
         } else {
-            items(filtered, key = { "${it.userId}_${it.id}" }) { order ->
+            items(filtered, key = { "${it.userId}_${it.id}" }, contentType = { "order_card" }) { order ->
                 val linkedUser = usersById[order.userId]
                 val userPhone = linkedUser?.phone?.takeIf { it.isNotBlank() }.orEmpty()
                 val displayContact = userPhone.ifBlank { order.userEmail.ifBlank { order.userId } }

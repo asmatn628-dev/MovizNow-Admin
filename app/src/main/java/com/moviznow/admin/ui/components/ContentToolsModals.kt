@@ -7,9 +7,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +72,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +80,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -102,6 +107,7 @@ import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.UpgradeCandidate
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
+import com.moviznow.admin.ui.theme.parseHexColorOrDefault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -488,17 +494,46 @@ fun AdjustContentsDialog(
                 ) {
                     items(visible.take(visibleLimit), key = { it.second.id }) { (idx, item) ->
                         val isChecked = selectedIds.contains(item.id)
+                        var isDragging by remember { mutableStateOf(false) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isChecked) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgElevated,
-                            border = if (isChecked) BorderStroke(1.dp, MovizColors.Emerald) else null,
-                            modifier = Modifier.fillMaxWidth()
+                            color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.14f) else if (isChecked) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgElevated,
+                            border = if (isDragging || isChecked) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggableReorderItem(isDragging, dragOffsetY)
                         ) {
                             Row(
                                 modifier = Modifier.padding(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                DragHandleButton(
+                                    enabled = !isSearchActive,
+                                    canMoveUp = !isSearchActive && idx > 0,
+                                    canMoveDown = !isSearchActive && idx < ordered.lastIndex,
+                                    stepDp = 64.dp,
+                                    onMoveUp = {
+                                        if (idx > 0) {
+                                            val mut = ordered.toMutableList()
+                                            val tmp = mut[idx - 1]
+                                            mut[idx - 1] = mut[idx]
+                                            mut[idx] = tmp
+                                            ordered = mut
+                                        }
+                                    },
+                                    onMoveDown = {
+                                        if (idx < ordered.lastIndex) {
+                                            val mut = ordered.toMutableList()
+                                            val tmp = mut[idx + 1]
+                                            mut[idx + 1] = mut[idx]
+                                            mut[idx] = tmp
+                                            ordered = mut
+                                        }
+                                    },
+                                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                )
                                 Checkbox(
                                     checked = isChecked,
                                     onCheckedChange = { selectedIds = if (isChecked) selectedIds - item.id else selectedIds + item.id },
@@ -526,7 +561,7 @@ fun AdjustContentsDialog(
                                     },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
-                                    modifier = Modifier.width(66.dp)
+                                    modifier = Modifier.width(62.dp)
                                 )
                                 IconButton(
                                     onClick = {
@@ -822,24 +857,56 @@ fun ManageTaxonomyDialog(
                     }
 
                     2 -> {
+                        val presetColors = remember {
+                            listOf("#10B981", "#3B82F6", "#06B6D4", "#8B5CF6", "#EC4899", "#F59E0B", "#F97316", "#EF4444", "#84CC16", "#64748B")
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(value = newQual, onValueChange = { newQual = it }, label = { Text("Quality Name") }, singleLine = true, modifier = Modifier.weight(1.2f))
                             OutlinedTextField(value = newQualColor, onValueChange = { newQualColor = it }, label = { Text("Hex") }, singleLine = true, modifier = Modifier.weight(0.8f))
                             Button(onClick = {
                                 if (newQual.isNotBlank()) {
-                                    onSaveQuality(editingQualId, newQual.trim(), newQualColor.trim())
+                                    onSaveQuality(editingQualId, newQual.trim(), newQualColor.trim().ifBlank { "#10B981" })
                                     newQual = ""
                                     editingQualId = null
                                 }
                             }) { Text(if (editingQualId != null) "Save" else "Add", fontSize = 11.sp) }
                         }
-                        LazyColumn(modifier = Modifier.height(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            presetColors.forEach { hex ->
+                                val isSel = newQualColor.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColorOrDefault(hex, MovizColors.Emerald))
+                                        .clickable { newQualColor = hex },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSel) {
+                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color.White))
+                                    }
+                                }
+                            }
+                            StatusBadge(
+                                text = newQual.ifBlank { "Preview" },
+                                color = parseHexColorOrDefault(newQualColor, MovizColors.Emerald)
+                            )
+                        }
+                        LazyColumn(modifier = Modifier.height(270.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(qualities, key = { it.id }) { q ->
+                                val qColor = parseHexColorOrDefault(q.color, MovizColors.Emerald)
                                 Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                                     Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(q.name, color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                            Text(q.color ?: "#10B981", color = MovizColors.TextMuted, fontSize = 10.sp)
+                                        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(qColor))
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                StatusBadge(text = q.name, color = qColor)
+                                                Text(q.color ?: "#10B981", color = MovizColors.TextMuted, fontSize = 10.sp)
+                                            }
                                         }
                                         IconButton(onClick = { editingQualId = q.id; newQual = q.name; newQualColor = q.color ?: "#10B981" }, modifier = Modifier.size(28.dp)) {
                                             Icon(Icons.Default.Edit, contentDescription = "Edit", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))

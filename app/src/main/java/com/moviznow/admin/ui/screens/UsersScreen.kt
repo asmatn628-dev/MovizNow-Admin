@@ -76,9 +76,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.FcmStatus
 import com.moviznow.admin.data.model.MovieRequestRecord
@@ -306,16 +307,6 @@ fun UsersScreen(
     }
 
     val usersById = remember(state.users) { state.users.associateBy { it.uid } }
-    val hasAnyOnline = remember(filteredUsers) { filteredUsers.any { ChunkCodec.isUserOnline(it.lastActive) } }
-    val sharedPulseAlpha = if (hasAnyOnline) {
-        val pulseTransition = rememberInfiniteTransition(label = "users_online_pulse")
-        pulseTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(animation = tween(800), repeatMode = RepeatMode.Reverse),
-            label = "users_online_pulse_alpha"
-        ).value
-    } else 1f
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -734,12 +725,11 @@ fun UsersScreen(
             }
         }
 
-        items(filteredUsers, key = { it.uid }) { user ->
+        items(filteredUsers, key = { it.uid }, contentType = { "user_card" }) { user ->
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 UserAdminCard(
                     user = user,
                     usersById = usersById,
-                    onlinePulseAlpha = sharedPulseAlpha,
                     hasPending = state.pendingUserUpdates.containsKey(user.uid),
                     selectionMode = selectionMode || selectedUids.isNotEmpty(),
                     isSelected = selectedUids.contains(user.uid),
@@ -1055,7 +1045,6 @@ fun UsersScreen(
 private fun UserAdminCard(
     user: UserProfile,
     usersById: Map<String, UserProfile>,
-    onlinePulseAlpha: Float,
     hasPending: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
@@ -1073,8 +1062,18 @@ private fun UserAdminCard(
     onDataFields: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
-    val pulseAlpha = if (isOnline) onlinePulseAlpha else 1f
+    val formattedLastActive = remember(user.lastActive) { ChunkCodec.formatRelativeTime(user.lastActive) }
+    val avatarRequest = remember(user.photoURL, context) {
+        user.photoURL?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(128)
+                .crossfade(false)
+                .build()
+        }
+    }
     val mgrName = remember(user.managedBy, usersById) {
         user.managedBy?.let { mid -> usersById[mid]?.effectiveName ?: mid }
     }
@@ -1161,9 +1160,9 @@ private fun UserAdminCard(
                         modifier = Modifier.size(58.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!user.photoURL.isNullOrBlank()) {
+                        if (avatarRequest != null) {
                             AsyncImage(
-                                model = user.photoURL,
+                                model = avatarRequest,
                                 contentDescription = user.effectiveName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1246,17 +1245,9 @@ private fun UserAdminCard(
                             }
                         }
 
-                        // Bottom-right online pulse indicator
+                        // Bottom-right online pulse indicator (isolated draw-phase animation, zero parent recompositions)
                         if (isOnline) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MovizColors.Emerald,
-                                border = BorderStroke(1.5.dp, MovizColors.BgSurface),
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .align(Alignment.BottomEnd)
-                                    .alpha(pulseAlpha)
-                            ) {}
+                            OnlinePulseDot(modifier = Modifier.align(Alignment.BottomEnd))
                         }
                     }
 
@@ -1322,7 +1313,7 @@ private fun UserAdminCard(
                                 modifier = Modifier.size(11.dp)
                             )
                             Text(
-                                text = if (isOnline) "Online now" else "Active: ${ChunkCodec.formatRelativeTime(user.lastActive)}",
+                                text = if (isOnline) "Online now" else "Active: $formattedLastActive",
                                 color = if (isOnline) MovizColors.Emerald else MovizColors.TextMuted,
                                 fontSize = 10.5.sp,
                                 fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal,
@@ -1566,4 +1557,26 @@ private fun UserMiniDataPill(
             )
         }
     }
+}
+
+@Composable
+private fun OnlinePulseDot(modifier: Modifier = Modifier) {
+    val pulseTransition = rememberInfiniteTransition(label = "online_dot_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "online_dot_alpha"
+    )
+    Surface(
+        shape = CircleShape,
+        color = MovizColors.Emerald,
+        border = BorderStroke(1.5.dp, MovizColors.BgSurface),
+        modifier = modifier
+            .size(11.dp)
+            .graphicsLayer { alpha = pulseAlpha }
+    ) {}
 }

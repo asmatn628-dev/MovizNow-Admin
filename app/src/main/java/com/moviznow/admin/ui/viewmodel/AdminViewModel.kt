@@ -4213,26 +4213,16 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingCatalog = true) }
             val d = _uiState.value.domainSettings
-            val domain = when (provider.lowercase(Locale.US)) {
-                "filmygo" -> d.filmygo
-                "moviesdrive" -> d.moviesdrive
-                "hdhub4u" -> d.hdhub4u
-                "skymovies" -> d.skymovies
+            val pLower = provider.lowercase(Locale.US)
+            val domain = when {
+                pLower.contains("filmygo") || pLower.contains("filmycab") -> d.filmygo
+                pLower.contains("moviesdrive") || pLower.contains("mdrive") -> d.moviesdrive
+                pLower.contains("hdhub4u") -> d.hdhub4u
+                pLower.contains("skymovies") -> d.skymovies
                 else -> d.filmyfly
             }
             ApiClient.scrapeProviderPosts(provider, domain, query, page).onSuccess { posts ->
-                val libTitles = _uiState.value.contentList
-                val matched = posts.map { post ->
-                    val (cleanTitle, yr) = ChunkCodec.extractTitleAndYear(post.title)
-                    val found = libTitles.firstOrNull { c ->
-                        c.title.equals(cleanTitle, ignoreCase = true) && (yr == null || c.year == yr || kotlin.math.abs(c.year - yr) <= 1)
-                    }
-                    post.copy(
-                        isAvailableInLibrary = found != null,
-                        matchedContentId = found?.id,
-                        matchedContentTitle = found?.title
-                    )
-                }
+                val matched = matchCatalogPostsAgainstLibrary(posts)
                 _uiState.update { it.copy(isLoadingCatalog = false, catalogPosts = matched) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoadingCatalog = false) }
@@ -4241,12 +4231,172 @@ class AdminViewModel(
         }
     }
 
+    private fun matchCatalogPostsAgainstLibrary(posts: List<CatalogPostItem>): List<CatalogPostItem> {
+        val libTitles = _uiState.value.contentList
+        return posts.map { post ->
+            val (cleanTitle, yr) = ChunkCodec.extractTitleAndYear(post.title)
+            val normPost = cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val found = libTitles.firstOrNull { c ->
+                val normLib = c.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                val titleMatch = c.title.equals(cleanTitle, ignoreCase = true) ||
+                    (normPost.length >= 4 && normLib == normPost)
+                titleMatch && (yr == null || c.year == yr || kotlin.math.abs(c.year - yr) <= 1)
+            }
+            post.copy(
+                isAvailableInLibrary = found != null,
+                matchedContentId = found?.id,
+                matchedContentTitle = found?.title
+            )
+        }
+    }
+
+    private fun scoreCheckedResult(r: LinkCheckResult, targetContent: ContentItem?): LinkCheckResult {
+        val warnings = r.mismatchWarnings.toMutableList()
+        var score = when {
+            !r.ok -> 15
+            r.hasPixeldrain -> 95
+            else -> 82
+        }
+        if (targetContent != null && !r.fileName.isNullOrBlank()) {
+            val (fnTitle, fnYear) = ChunkCodec.extractTitleAndYear(r.fileName)
+            val normFn = fnTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val normTarget = targetContent.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val prefix = normTarget.take(6)
+            if (normFn.isNotBlank() && prefix.length >= 3 && !normFn.contains(prefix) && !normTarget.contains(normFn.take(6))) {
+                warnings.add("Title mismatch vs '${targetContent.title}'")
+                score -= 25
+            }
+            if (fnYear != null && targetContent.year > 1900 && kotlin.math.abs(fnYear - targetContent.year) > 1) {
+                warnings.add("Year mismatch ($fnYear vs ${targetContent.year})")
+                score -= 20
+            }
+        }
+        if (r.isSample) {
+            warnings.add("Sample Clip Detected")
+        }
+        if (r.statusLabel == "SMALL_FILE") {
+            warnings.add("File smaller than 20 MB")
+            score -= 40
+        }
+        val isRangeMkv = !r.isFullSeasonZip &&
+            (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}"))
+        return r.copy(
+            episode = if (isRangeMkv) null else r.episode,
+            isFullSeasonMkv = isRangeMkv,
+            confidenceScore = score.coerceIn(0, 100),
+            mismatchWarnings = warnings.distinct()
+        )
+    }
+
+    /**
+     * Unified Web recursive URL extraction:
+     * Unwraps provider post URLs, MDrive archive URLs, HowBlogs, FilesDL, workers.dev, etc.
+     * Returns (finalDirectUrls, extractedMetaMap, detectedSearchPosts).
+     */
+    private suspend fun recursivelyExtractUrlsWebParity(
+        initialUrls: List<String>,
+        onLog: (String) -> Unit
+    ): Triple<List<String>, Map<String, Pair<String?, String?>>, List<CatalogPostItem>> {
+        val d = _uiState.value.domainSettings
+        val processed = mutableSetOf<String>()
+        val contextMeta = mutableMapOf<String, Pair<String?, String?>>() // url -> (title, sizeText)
+        var frontier = initialUrls.distinct()
+        val finalDirect = mutableListOf<String>()
+        var searchPosts: List<CatalogPostItem> = emptyList()
+
+        for (depth in 1..4) {
+            val extractables = frontier.filter { u ->
+                val normKey = ChunkCodec.normalizeUrl(u)
+                ApiClient.isExtractableWrapperUrl(u, d) && !processed.contains(normKey)
+            }
+            val directNow = frontier.filterNot { u ->
+                val normKey = ChunkCodec.normalizeUrl(u)
+                ApiClient.isExtractableWrapperUrl(u, d) && !processed.contains(normKey)
+            }
+            finalDirect.addAll(directNow)
+            if (extractables.isEmpty()) break
+
+            onLog("[Pass $depth] Unwrapping ${extractables.size} provider/wrapper link(s)...")
+            val nextFrontier = mutableListOf<String>()
+            val sem = Semaphore(5)
+            val responses = coroutineScope {
+                extractables.take(20).map { targetUrl ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            targetUrl to ApiClient.scrapeAnyProviderUrl(targetUrl, d).getOrNull()
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            for ((origUrl, resp) in responses) {
+                processed.add(ChunkCodec.normalizeUrl(origUrl))
+                if (resp == null) {
+                    onLog("Failed to extract: ${origUrl.take(65)}")
+                    continue
+                }
+                if (resp.isSearch && resp.posts.isNotEmpty()) {
+                    searchPosts = resp.posts
+                    onLog("Detected ${resp.providerName} catalog/search page (${resp.posts.size} posts).")
+                    continue
+                }
+                val validHits = resp.hits.filter { h ->
+                    h.url.startsWith("http", true) &&
+                        !h.url.contains("gdflix", true) &&
+                        !ChunkCodec.isHubcloudRecoveryLink(h.url)
+                }
+                if (validHits.isNotEmpty()) {
+                    // Prefer HubCloud/VCloud/HubDrive direct hits when mixed with junk mirrors (matching Web)
+                    val hubHits = validHits.filter { h ->
+                        Regex("""(hubcloud|vcloud|hubdrive|drivehub|hubcdn|hblinks)""", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(h.url)
+                    }
+                    val wrapperHits = validHits.filter { h ->
+                        ApiClient.isExtractableWrapperUrl(h.url, d)
+                    }
+                    val chosenHits = when {
+                        validHits.size == 1 -> validHits
+                        hubHits.isNotEmpty() && wrapperHits.isEmpty() -> hubHits
+                        hubHits.isNotEmpty() -> (hubHits + wrapperHits).distinctBy { ChunkCodec.normalizeUrl(it.url) }
+                        else -> validHits
+                    }
+                    onLog("${resp.providerName}: extracted ${chosenHits.size} candidate link(s)")
+                    for (h in chosenHits) {
+                        val normU = ChunkCodec.normalizeHubcloudDomain(h.url, d.hubcloud)
+                        val szText = if (h.size.isNotBlank()) "${h.size} ${h.unit.ifBlank { "MB" }}" else null
+                        contextMeta[normU] = h.title.takeIf { it.isNotBlank() } to szText
+                        contextMeta[ChunkCodec.normalizeUrl(normU)] = h.title.takeIf { it.isNotBlank() } to szText
+                        if (!processed.contains(ChunkCodec.normalizeUrl(normU))) {
+                            nextFrontier.add(normU)
+                        }
+                    }
+                } else if (!resp.extractedUrl.isNullOrBlank() && resp.extractedUrl != origUrl) {
+                    val normU = ChunkCodec.normalizeHubcloudDomain(resp.extractedUrl, d.hubcloud)
+                    onLog("${resp.providerName}: unwrapped -> ${normU.take(65)}")
+                    if (!processed.contains(ChunkCodec.normalizeUrl(normU))) {
+                        nextFrontier.add(normU)
+                    }
+                }
+            }
+            frontier = nextFrontier.distinctBy { ChunkCodec.normalizeUrl(it) }
+            if (frontier.isEmpty()) break
+        }
+        finalDirect.addAll(frontier)
+
+        val cleaned = finalDirect
+            .map { ChunkCodec.normalizeHubcloudDomain(it.trim(), d.hubcloud) }
+            .filter { it.startsWith("http", true) && !it.contains("gdflix", true) && !ChunkCodec.isHubcloudRecoveryLink(it) }
+            .distinctBy { ChunkCodec.normalizeUrl(it) }
+        return Triple(cleaned, contextMeta, searchPosts)
+    }
+
     fun inspectLinksInLinkChecker(rawText: String, targetContent: ContentItem? = null) {
+        val d = _uiState.value.domainSettings
         val urls = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
             .findAll(rawText)
-            .map { ChunkCodec.normalizeHubcloudDomain(it.value.trimEnd('.', ',', ';', ')'), _uiState.value.domainSettings.hubcloud) }
-            .filterNot { ChunkCodec.isHubcloudRecoveryLink(it) }
-            .distinct()
+            .map { ChunkCodec.normalizeHubcloudDomain(it.value.trimEnd('.', ',', ';', ')'), d.hubcloud) }
+            .filterNot { ChunkCodec.isHubcloudRecoveryLink(it) || it.contains("gdflix", true) }
+            .distinctBy { ChunkCodec.normalizeUrl(it) }
             .toList()
         if (urls.isEmpty()) {
             showToast("No valid URLs found to check")
@@ -4258,48 +4408,70 @@ class AdminViewModel(
                 it.copy(
                     isRunningLinkChecker = true,
                     linkCheckerResults = emptyList(),
-                    linkCheckerLogs = listOf("Checking ${urls.size} URL(s)...")
+                    linkCheckerLogs = listOf("Starting Web-unified inspection for ${urls.size} URL(s)...")
                 )
             }
-            val collected = mutableListOf<LinkCheckResult>()
-            val chunks = urls.chunked(12)
-            for (batch in chunks) {
-                val res = ApiClient.checkLinksBatchDetailed(batch, force = false).getOrNull()
-                if (res != null) {
-                    val scored = res.map { r ->
-                        val warnings = mutableListOf<String>()
-                        var score = if (r.ok) 85 else 15
-                        if (targetContent != null && !r.fileName.isNullOrBlank()) {
-                            val (fnTitle, fnYear) = ChunkCodec.extractTitleAndYear(r.fileName)
-                            if (fnTitle.isNotBlank() && !r.fileName.contains(targetContent.title.take(5), true)) {
-                                warnings.add("Title mismatch vs '${targetContent.title}'")
-                                score -= 25
-                            }
-                            if (fnYear != null && kotlin.math.abs(fnYear - targetContent.year) > 1) {
-                                warnings.add("Year mismatch ($fnYear vs ${targetContent.year})")
-                                score -= 20
-                            }
-                        }
-                        if (r.isSample) {
-                            warnings.add("Sample Clip Detected")
-                        }
-                        val isRangeMkv = !r.isFullSeasonZip &&
-                            (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}"))
-                        r.copy(
-                            episode = if (isRangeMkv) null else r.episode,
-                            isFullSeasonMkv = isRangeMkv,
-                            confidenceScore = score.coerceIn(0, 100),
-                            mismatchWarnings = warnings
-                        )
-                    }
-                    collected.addAll(scored)
+            val logAppend: (String) -> Unit = { msg ->
+                _uiState.update { it.copy(linkCheckerLogs = (it.linkCheckerLogs + msg).takeLast(60)) }
+            }
+
+            // Phase 1: Recursive Provider / Wrapper Unwrapping (mdrive, moviesdrive, filmygo, hdhub4u, skymovies, filmyfly, howblogs, filesdl)
+            val (resolvedUrls, contextMeta, searchPosts) = recursivelyExtractUrlsWebParity(urls, logAppend)
+            if (searchPosts.isNotEmpty() && resolvedUrls.isEmpty()) {
+                val matched = matchCatalogPostsAgainstLibrary(searchPosts)
+                _uiState.update {
+                    it.copy(
+                        isRunningLinkChecker = false,
+                        catalogPosts = matched,
+                        linkCheckerLogs = it.linkCheckerLogs + "Loaded ${matched.size} posts into Provider Explorer!"
+                    )
                 }
+                showToast("Loaded ${matched.size} posts into Provider Explorer")
+                return@launch
+            }
+
+            if (resolvedUrls.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isRunningLinkChecker = false,
+                        linkCheckerLogs = it.linkCheckerLogs + "No downloadable links found after extraction."
+                    )
+                }
+                return@launch
+            }
+
+            logAppend("Verifying ${resolvedUrls.size} direct link(s) via HubCloud & LinkScanner...")
+            // Phase 2: Concurrent Web-parity performFullLinkScan (6 parallel workers, incremental streaming)
+            val collected = mutableListOf<LinkCheckResult>()
+            val sem = Semaphore(6)
+            for (chunk in resolvedUrls.chunked(6)) {
+                val scanned = coroutineScope {
+                    chunk.map { targetUrl ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                val meta = contextMeta[targetUrl] ?: contextMeta[ChunkCodec.normalizeUrl(targetUrl)]
+                                val res = ApiClient.performFullLinkScan(
+                                    url = targetUrl,
+                                    force = false,
+                                    contextTitle = meta?.first,
+                                    contextSize = meta?.second,
+                                    hubcloudDomain = d.hubcloud
+                                )
+                                scoreCheckedResult(res, targetContent)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                collected.addAll(scanned)
                 _uiState.update { it.copy(linkCheckerResults = collected.toList()) }
             }
+
+            val okCount = collected.count { it.ok }
+            val pdCount = collected.count { it.ok && it.hasPixeldrain }
             _uiState.update {
                 it.copy(
                     isRunningLinkChecker = false,
-                    linkCheckerLogs = it.linkCheckerLogs + "Done: ${collected.count { r -> r.ok }} working / ${collected.size} total."
+                    linkCheckerLogs = it.linkCheckerLogs + "Done: $okCount/${collected.size} working ($pdCount with Pixeldrain)."
                 )
             }
         }
@@ -4324,6 +4496,7 @@ class AdminViewModel(
     }
 
     fun retryLinkCheckerUrls(urls: List<String>, targetContent: ContentItem? = null) {
+        val d = _uiState.value.domainSettings
         val distinct = urls.map { it.trim() }.filter { it.startsWith("http", true) }.distinct()
         if (distinct.isEmpty()) {
             showToast("No URLs matching retry criteria")
@@ -4334,47 +4507,40 @@ class AdminViewModel(
             _uiState.update {
                 it.copy(
                     isRunningLinkChecker = true,
-                    linkCheckerLogs = it.linkCheckerLogs + "Retrying ${distinct.size} URL(s) (force=true)..."
+                    linkCheckerLogs = it.linkCheckerLogs + "Force-retrying ${distinct.size} URL(s) (HubCloud direct-link + Pixeldrain rescue)..."
                 )
             }
+            val existingByUrl = _uiState.value.linkCheckerResults.associateBy { it.url }
             val refreshed = mutableListOf<LinkCheckResult>()
-            for (batch in distinct.chunked(10)) {
-                val res = ApiClient.checkLinksBatchDetailed(batch, force = true).getOrNull()
-                if (res != null) {
-                    val scored = res.map { r ->
-                        val warnings = mutableListOf<String>()
-                        var score = if (r.ok) 85 else 15
-                        if (targetContent != null && !r.fileName.isNullOrBlank()) {
-                            val (fnTitle, fnYear) = ChunkCodec.extractTitleAndYear(r.fileName)
-                            if (fnTitle.isNotBlank() && !r.fileName.contains(targetContent.title.take(5), true)) {
-                                warnings.add("Title mismatch vs '${targetContent.title}'")
-                                score -= 25
-                            }
-                            if (fnYear != null && kotlin.math.abs(fnYear - targetContent.year) > 1) {
-                                warnings.add("Year mismatch ($fnYear vs ${targetContent.year})")
-                                score -= 20
+            val sem = Semaphore(6)
+            for (batch in distinct.chunked(6)) {
+                val scanned = coroutineScope {
+                    batch.map { targetUrl ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                val prev = existingByUrl[targetUrl]
+                                val res = ApiClient.performFullLinkScan(
+                                    url = targetUrl,
+                                    force = true,
+                                    contextTitle = prev?.fileName,
+                                    contextSize = prev?.fileSizeText,
+                                    hubcloudDomain = d.hubcloud
+                                )
+                                scoreCheckedResult(res, targetContent)
                             }
                         }
-                        if (r.isSample) warnings.add("Sample Clip Detected")
-                        val isRangeMkv = !r.isFullSeasonZip &&
-                            (r.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText("${r.fileName.orEmpty()} ${r.url}"))
-                        r.copy(
-                            episode = if (isRangeMkv) null else r.episode,
-                            isFullSeasonMkv = isRangeMkv,
-                            confidenceScore = score.coerceIn(0, 100),
-                            mismatchWarnings = warnings
-                        )
-                    }
-                    refreshed.addAll(scored)
+                    }.awaitAll()
+                }
+                refreshed.addAll(scanned)
+                val mapNow = refreshed.associateBy { it.url }
+                _uiState.update { st ->
+                    st.copy(linkCheckerResults = st.linkCheckerResults.map { old -> mapNow[old.url] ?: old })
                 }
             }
-            val map = refreshed.associateBy { it.url }
             _uiState.update { st ->
-                val merged = st.linkCheckerResults.map { old -> map[old.url] ?: old }
                 st.copy(
                     isRunningLinkChecker = false,
-                    linkCheckerResults = merged,
-                    linkCheckerLogs = st.linkCheckerLogs + "Retry done: ${refreshed.count { it.ok }}/${refreshed.size} working."
+                    linkCheckerLogs = st.linkCheckerLogs + "Retry done: ${refreshed.count { it.ok }}/${refreshed.size} working (${refreshed.count { it.hasPixeldrain }} Pixeldrain)."
                 )
             }
         }
@@ -4488,23 +4654,31 @@ class AdminViewModel(
     fun runWaterfallBatchImport(queriesRaw: String) {
         val lines = queriesRaw.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return
+        val isSingleTitle = lines.size == 1
         linkCheckerJob?.cancel()
         linkCheckerJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isRunningLinkChecker = true,
-                    linkCheckerLogs = listOf("Starting 5-Stage Waterfall Import for ${lines.size} title(s)..."),
+                    linkCheckerResults = emptyList(),
+                    linkCheckerLogs = listOf(
+                        if (isSingleTitle) "Starting 5-Stage Waterfall for '${lines.first()}'..."
+                        else "Starting Bulk 5-Stage Waterfall for ${lines.size} title(s)..."
+                    ),
                     batchReviewItems = emptyList()
                 )
             }
             val reviewList = mutableListOf<BatchReviewItem>()
-            for ((idx, line) in lines.withIndex()) {
+            val allScannedResults = mutableListOf<LinkCheckResult>()
+
+            if (isSingleTitle) {
+                val line = lines.first()
                 val (cleanTitle, year) = ChunkCodec.extractTitleAndYear(line)
                 val hintedType = if (Regex("(?i)\\b(s\\d{1,2}|season\\s*\\d+|e\\d{1,2})\\b").containsMatchIn(line)) "series" else "all"
-                _uiState.update { it.copy(linkCheckerLogs = it.linkCheckerLogs + "[${idx + 1}/${lines.size}] Searching: $cleanTitle (${year ?: "Any"})") }
                 val wf = executeWaterfallSearchInternal(cleanTitle, year, hintedType, stopAfterFound = false)
+                allScannedResults.addAll(wf.results)
                 val item = buildBatchReviewItem(
-                    id = "br_${System.currentTimeMillis()}_$idx",
+                    id = "br_${System.currentTimeMillis()}_0",
                     originalQuery = line,
                     cleanTitle = cleanTitle,
                     year = year,
@@ -4513,18 +4687,82 @@ class AdminViewModel(
                 reviewList.add(item)
                 _uiState.update {
                     it.copy(
+                        isRunningLinkChecker = false,
+                        linkCheckerResults = allScannedResults.distinctBy { r -> ChunkCodec.normalizeUrl(r.url) },
                         batchReviewItems = reviewList.toList(),
-                        linkCheckerLogs = it.linkCheckerLogs + wf.logs
+                        linkCheckerLogs = (it.linkCheckerLogs + wf.logs + "Waterfall finished: ${wf.results.count { r -> r.ok }} working link(s) found (${wf.providerUsed}).").takeLast(60)
+                    )
+                }
+            } else {
+                val sem = Semaphore(4)
+                for (chunk in lines.withIndex().chunked(4)) {
+                    val batchOut = coroutineScope {
+                        chunk.map { (idx, line) ->
+                            async(Dispatchers.IO) {
+                                sem.withPermit {
+                                    val (cleanTitle, year) = ChunkCodec.extractTitleAndYear(line)
+                                    val hintedType = if (Regex("(?i)\\b(s\\d{1,2}|season\\s*\\d+|e\\d{1,2})\\b").containsMatchIn(line)) "series" else "all"
+                                    _uiState.update { it.copy(linkCheckerLogs = (it.linkCheckerLogs + "[${idx + 1}/${lines.size}] Searching: $cleanTitle (${year ?: "Any"})").takeLast(60)) }
+                                    val wf = executeWaterfallSearchInternal(cleanTitle, year, hintedType, stopAfterFound = false)
+                                    val item = buildBatchReviewItem(
+                                        id = "br_${System.currentTimeMillis()}_$idx",
+                                        originalQuery = line,
+                                        cleanTitle = cleanTitle,
+                                        year = year,
+                                        wf = wf
+                                    )
+                                    wf to item
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    batchOut.forEach { (wf, item) ->
+                        allScannedResults.addAll(wf.results)
+                        reviewList.add(item)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            linkCheckerResults = allScannedResults.distinctBy { r -> ChunkCodec.normalizeUrl(r.url) },
+                            batchReviewItems = reviewList.toList(),
+                            linkCheckerLogs = (it.linkCheckerLogs + batchOut.flatMap { p -> p.first.logs }).takeLast(60)
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isRunningLinkChecker = false,
+                        showBatchReviewModal = reviewList.isNotEmpty()
                     )
                 }
             }
-            _uiState.update {
-                it.copy(
-                    isRunningLinkChecker = false,
-                    showBatchReviewModal = reviewList.isNotEmpty()
-                )
+        }
+    }
+
+    private fun scoreWaterfallPostMatch(post: CatalogPostItem, queryTitle: String, queryYear: Int?): Int {
+        val (pTitle, pYear) = ChunkCodec.extractTitleAndYear(post.title)
+        val normP = pTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        val normQ = queryTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+        if (normP.isBlank() || normQ.isBlank()) return -1000
+        var score = when {
+            normP == normQ -> 1000
+            normP.startsWith(normQ) || normQ.startsWith(normP) -> 500
+            normP.contains(normQ) || normQ.contains(normP) -> 250
+            else -> {
+                val qWords = queryTitle.lowercase(Locale.US).split(Regex("\\s+")).filter { it.length >= 3 }
+                val matchedWords = qWords.count { post.title.lowercase(Locale.US).contains(it) }
+                if (qWords.isNotEmpty() && matchedWords == qWords.size) 200 else -500
             }
         }
+        val yr = pYear ?: post.year
+        if (queryYear != null && yr != null) {
+            val diff = kotlin.math.abs(yr - queryYear)
+            score += when {
+                diff == 0 -> 400
+                diff == 1 -> 150
+                else -> -450
+            }
+        }
+        return score
     }
 
     private suspend fun executeWaterfallSearchInternal(
@@ -4557,38 +4795,48 @@ class AdminViewModel(
         )
 
         val allChecked = mutableListOf<LinkCheckResult>()
+        val seenUrls = mutableSetOf<String>()
         var usedProvider = ""
-        for ((providerName, domain) in stages) {
-            logs.add("Querying $providerName ($domain) for '$queryTitle'...")
+        for ((stageIdx, stagePair) in stages.withIndex()) {
+            val (providerName, domain) = stagePair
+            logs.add("[Stage ${stageIdx + 1}/5] Querying $providerName for '$queryTitle'...")
             val posts = ApiClient.scrapeProviderPosts(providerName, domain, queryTitle, 1).getOrDefault(emptyList())
-            val matchedPost = posts.firstOrNull { p ->
-                p.title.contains(queryTitle.take(6), true) && (queryYear == null || p.year == null || kotlin.math.abs(p.year - queryYear) <= 1)
-            } ?: posts.firstOrNull { it.title.contains(queryTitle.take(5), true) }
-            if (matchedPost != null) {
-                usedProvider = providerName
-                val hits = ApiClient.scrapeProviderPostLinks(providerName, matchedPost.url).getOrDefault(emptyList())
-                val expandedUrls = mutableListOf<String>()
-                for (h in hits.take(10)) {
-                    val lower = h.url.lowercase(Locale.US)
-                    if (lower.contains("mdrive", true) || lower.contains("mdrvie", true)) {
-                        ApiClient.extractMDrive(h.url).getOrDefault(emptyList()).forEach { mh ->
-                            if (!mh.url.contains("gdflix", true)) expandedUrls.add(mh.url)
-                        }
-                    } else if (lower.contains("howblogs") || lower.contains("filesdl")) {
-                        expandedUrls.add(ApiClient.unwrapIntermediateLink(h.url))
-                    } else {
-                        expandedUrls.add(h.url)
-                    }
+            val bestPost = posts
+                .map { it to scoreWaterfallPostMatch(it, queryTitle, queryYear) }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
+            if (bestPost != null) {
+                logs.add("  Matched on $providerName: ${bestPost.title.take(60)}")
+                val (directUrls, contextMeta, _) = recursivelyExtractUrlsWebParity(listOf(bestPost.url)) { m ->
+                    logs.add("  $m")
                 }
-                val validHubUrls = expandedUrls
-                    .filter { !ChunkCodec.isHubcloudRecoveryLink(it) }
-                    .map { ChunkCodec.normalizeHubcloudDomain(it, d.hubcloud) }
-                    .distinct()
-                    .take(12)
-                if (validHubUrls.isNotEmpty()) {
-                    val checked = ApiClient.checkLinksBatchDetailed(validHubUrls, force = false).getOrDefault(emptyList())
-                    allChecked.addAll(checked.filter { it.ok })
-                    val working = allChecked.filter { !it.isSample && ChunkCodec.isHubcloudLibraryLink(it.url) }
+                val freshUrls = directUrls
+                    .filter { seenUrls.add(ChunkCodec.normalizeUrl(it)) }
+                    .take(16)
+                if (freshUrls.isNotEmpty()) {
+                    val sem = Semaphore(6)
+                    val checked = coroutineScope {
+                        freshUrls.map { u ->
+                            async(Dispatchers.IO) {
+                                sem.withPermit {
+                                    val meta = contextMeta[u] ?: contextMeta[ChunkCodec.normalizeUrl(u)]
+                                    ApiClient.performFullLinkScan(
+                                        url = u,
+                                        force = false,
+                                        contextTitle = meta?.first,
+                                        contextSize = meta?.second,
+                                        hubcloudDomain = d.hubcloud
+                                    )
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    allChecked.addAll(checked)
+                    val working = allChecked.filter { it.ok && !it.isSample && ChunkCodec.isHubcloudLibraryLink(it.url) }
+                    if (working.isNotEmpty() && usedProvider.isBlank()) {
+                        usedProvider = providerName
+                    }
                     val has480 = working.any { ChunkCodec.getItemQualityCategory(it) == "480p" }
                     val has720 = working.any { ChunkCodec.getItemQualityCategory(it) == "720p" }
                     val has1080 = working.any { ChunkCodec.getItemQualityCategory(it) == "1080p" }

@@ -3,6 +3,7 @@ package com.moviznow.admin.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,17 +12,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.DatePicker
@@ -37,14 +37,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
@@ -52,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.ui.theme.MovizColors
 import java.text.SimpleDateFormat
@@ -67,6 +75,7 @@ import java.util.TimeZone
 fun SelectableDialog(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
+    selectable: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val safeProps = remember(properties) {
@@ -75,20 +84,22 @@ fun SelectableDialog(
             dismissOnClickOutside = properties.dismissOnClickOutside,
             securePolicy = properties.securePolicy,
             usePlatformDefaultWidth = properties.usePlatformDefaultWidth,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = true
         )
     }
     Dialog(onDismissRequest = onDismissRequest, properties = safeProps) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
+                .safeDrawingPadding()
                 .padding(vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            SelectionContainer {
+            if (selectable) {
+                SelectionContainer {
+                    content()
+                }
+            } else {
                 content()
             }
         }
@@ -389,3 +400,115 @@ fun ExpiryDateSettingField(
         }
     }
 }
+
+/**
+ * Applies smooth visual lift & vertical translation when an item is being drag-reordered.
+ */
+fun Modifier.draggableReorderItem(
+    isDragging: Boolean,
+    dragOffsetY: Float
+): Modifier = this
+    .zIndex(if (isDragging) 12f else 0f)
+    .graphicsLayer {
+        translationY = if (isDragging) dragOffsetY else 0f
+        scaleX = if (isDragging) 1.018f else 1f
+        scaleY = if (isDragging) 1.018f else 1f
+        shadowElevation = if (isDragging) 16f else 0f
+    }
+
+/**
+ * Reusable touch-drag handle button for all order-adjusting lists (LazyColumn & Column).
+ * Supports continuous vertical dragging with step-by-step live reordering & haptic feedback.
+ */
+@Composable
+fun DragHandleButton(
+    enabled: Boolean = true,
+    canMoveUp: Boolean = true,
+    canMoveDown: Boolean = true,
+    stepDp: Dp = 54.dp,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDragStateChange: (isDragging: Boolean, offsetY: Float) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val stepPx = with(LocalDensity.current) { stepDp.toPx().coerceAtLeast(36f) }
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestCanUp by rememberUpdatedState(canMoveUp)
+    val latestCanDown by rememberUpdatedState(canMoveDown)
+    val latestMoveUp by rememberUpdatedState(onMoveUp)
+    val latestMoveDown by rememberUpdatedState(onMoveDown)
+    val latestDragCallback by rememberUpdatedState(onDragStateChange)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isDragging -> MovizColors.Emerald.copy(alpha = 0.24f)
+                    enabled -> MovizColors.BgSurface.copy(alpha = 0.7f)
+                    else -> Color.Transparent
+                }
+            )
+            .pointerInput(stepPx) {
+                detectDragGestures(
+                    onDragStart = {
+                        if (!latestEnabled) return@detectDragGestures
+                        isDragging = true
+                        dragAccumY = 0f
+                        latestDragCallback(true, 0f)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        dragAccumY = 0f
+                        latestDragCallback(false, 0f)
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        dragAccumY = 0f
+                        latestDragCallback(false, 0f)
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (!latestEnabled || !isDragging) return@detectDragGestures
+                        change.consume()
+                        dragAccumY += dragAmount.y
+                        while (dragAccumY <= -stepPx && latestCanUp) {
+                            latestMoveUp()
+                            dragAccumY += stepPx
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        while (dragAccumY >= stepPx && latestCanDown) {
+                            latestMoveDown()
+                            dragAccumY -= stepPx
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        // Clamp visual drift at list boundaries
+                        val clamped = when {
+                            !latestCanUp && dragAccumY < 0f -> dragAccumY.coerceAtLeast(-stepPx * 0.25f)
+                            !latestCanDown && dragAccumY > 0f -> dragAccumY.coerceAtMost(stepPx * 0.25f)
+                            else -> dragAccumY.coerceIn(-stepPx, stepPx)
+                        }
+                        latestDragCallback(true, clamped)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.DragIndicator,
+            contentDescription = "Drag to Reorder",
+            tint = when {
+                isDragging -> MovizColors.Emerald
+                enabled -> MovizColors.TextSecondary
+                else -> MovizColors.TextMuted.copy(alpha = 0.45f)
+            },
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+

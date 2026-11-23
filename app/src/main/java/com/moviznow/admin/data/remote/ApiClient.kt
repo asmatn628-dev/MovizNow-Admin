@@ -3,6 +3,7 @@ package com.moviznow.admin.data.remote
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.CatalogPostItem
+import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.EmailSettings
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.GoogleContactPerson
@@ -17,6 +18,7 @@ import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.TmdbSearchResult
 import com.moviznow.admin.data.model.YoutubeTrailerOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,6 +26,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -33,6 +37,17 @@ data class BatchLinkHealthItem(
     val statusLabel: String,
     val message: String,
     val fileSizeText: String? = null
+)
+
+data class ProviderScrapeResponse(
+    val providerName: String = "",
+    val isSearch: Boolean = false,
+    val posts: List<CatalogPostItem> = emptyList(),
+    val hits: List<ExtractedLinkCandidate> = emptyList(),
+    val extractedUrl: String? = null,
+    val isMovie: Boolean = false,
+    val isSeries: Boolean = false,
+    val postTitle: String? = null
 )
 
 object ApiClient {
@@ -697,11 +712,170 @@ object ApiClient {
         return postJson("/api/hubcloud/extract", payload)
     }
 
-    suspend fun extractHubCloudDirectLink(url: String): Result<JSONObject> {
+    suspend fun extractHubCloudDirectLink(url: String, force: Boolean = false, checkOnly: Boolean = false): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("url", ChunkCodec.normalizeHubcloudDomain(url.trim()))
+            put("checkOnly", checkOnly)
+            put("force", force)
         }
         return postJson("/api/hubcloud/direct-link", payload)
+    }
+
+    private fun normalizeProviderKey(provider: String): String {
+        val p = provider.trim().lowercase(Locale.US)
+        return when {
+            p.contains("filmygo") || p.contains("filmycab") -> "filmygo"
+            p.contains("moviesdrive") || p.contains("mdrive") -> "moviesdrive"
+            p.contains("hdhub4u") -> "hdhub4u"
+            p.contains("skymovies") -> "skymovies"
+            else -> "filmyfly"
+        }
+    }
+
+    private fun providerApiEndpoint(provider: String): String = when (normalizeProviderKey(provider)) {
+        "filmygo" -> "/api/filmygo"
+        "moviesdrive" -> "/api/moviesdrive"
+        "hdhub4u" -> "/api/hdhub4u"
+        "skymovies" -> "/api/skymovieshd"
+        else -> "/api/filmyfly"
+    }
+
+    private fun hostToken(domainOrUrl: String): String {
+        return domainOrUrl.trim()
+            .lowercase(Locale.US)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore("/")
+            .trim()
+    }
+
+    fun isExtractableWrapperUrl(url: String, domainSettings: DomainSettings): Boolean {
+        val norm = url.trim().lowercase(Locale.US)
+        if (!norm.startsWith("http")) return false
+        val mdHost = hostToken(domainSettings.moviesdrive)
+        val skyHost = hostToken(domainSettings.skymovies)
+        val fgHost = hostToken(domainSettings.filmygo)
+        val hdHost = hostToken(domainSettings.hdhub4u)
+        val ffHost = hostToken(domainSettings.filmyfly)
+        return norm.contains("howblogs.xyz") ||
+            norm.contains("sky-blogs.xyz") ||
+            norm.contains("filesdl.") ||
+            norm.contains("linkmake.") ||
+            norm.contains("mdrive.lol") ||
+            norm.contains("mdrvie.lol") ||
+            norm.contains("moviesdrive.") ||
+            norm.contains("moviesdrives.") ||
+            norm.contains("workers.dev") ||
+            norm.contains("telegra.ph") ||
+            norm.contains("filmygo.") ||
+            norm.contains("filmycab.") ||
+            norm.contains("skymovies") ||
+            norm.contains("hdhub4u") ||
+            norm.contains("filmyfly") ||
+            (mdHost.isNotBlank() && norm.contains(mdHost)) ||
+            (skyHost.isNotBlank() && norm.contains(skyHost)) ||
+            (fgHost.isNotBlank() && norm.contains(fgHost)) ||
+            (hdHost.isNotBlank() && norm.contains(hdHost)) ||
+            (ffHost.isNotBlank() && norm.contains(ffHost))
+    }
+
+    suspend fun scrapeAnyProviderUrl(
+        url: String,
+        domainSettings: DomainSettings
+    ): Result<ProviderScrapeResponse> {
+        val cleanUrl = url.trim()
+        val norm = cleanUrl.lowercase(Locale.US)
+        val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
+        val mdHost = hostToken(domainSettings.moviesdrive)
+        val skyHost = hostToken(domainSettings.skymovies)
+        val fgHost = hostToken(domainSettings.filmygo)
+        val hdHost = hostToken(domainSettings.hdhub4u)
+        val ffHost = hostToken(domainSettings.filmyfly)
+
+        return when {
+            norm.contains("mdrive.lol") || norm.contains("mdrvie.lol") -> {
+                getJson("/api/mdrive?url=$encoded").map { json ->
+                    ProviderScrapeResponse(
+                        providerName = "MoviesDrive",
+                        isSearch = false,
+                        hits = parseHitsArray(json.optJSONArray("hits") ?: json.optJSONArray("links")),
+                        isMovie = json.optBoolean("is_movie", false),
+                        isSeries = json.optBoolean("is_series", false),
+                        postTitle = json.optString("post_title").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                }
+            }
+            norm.contains("howblogs.xyz") || norm.contains("sky-blogs.xyz") -> {
+                getJson("/api/howblogs?url=$encoded").map { json ->
+                    val single = json.optString("url").takeIf { it.isNotBlank() && it != "null" }
+                    ProviderScrapeResponse(
+                        providerName = "HowBlogs",
+                        extractedUrl = single,
+                        hits = parseHitsArray(json.optJSONArray("hits") ?: json.optJSONArray("links"))
+                    )
+                }
+            }
+            norm.contains("filesdl.") || norm.contains("linkmake.") -> {
+                getJson("/api/filesdl?url=$encoded").map { json ->
+                    val single = json.optString("url").takeIf { it.isNotBlank() && it != "null" }
+                    ProviderScrapeResponse(
+                        providerName = "FilesDL",
+                        extractedUrl = single,
+                        hits = parseHitsArray(json.optJSONArray("hits") ?: json.optJSONArray("links"))
+                    )
+                }
+            }
+            norm.contains("moviesdrives.") || norm.contains("moviesdrive.") || norm.contains("workers.dev") || norm.contains("telegra.ph") || (mdHost.isNotBlank() && norm.contains(mdHost)) -> {
+                getJson("/api/moviesdrive?url=$encoded").map { parseProviderScrapeJson("MoviesDrive", it) }
+            }
+            norm.contains("filmygo.") || norm.contains("filmycab.") || (fgHost.isNotBlank() && norm.contains(fgHost)) -> {
+                getJson("/api/filmygo?url=$encoded").map { parseProviderScrapeJson("FilmyGo", it) }
+            }
+            norm.contains("hdhub4u") || (hdHost.isNotBlank() && norm.contains(hdHost)) -> {
+                getJson("/api/hdhub4u?url=$encoded").map { parseProviderScrapeJson("HDHub4U", it) }
+            }
+            norm.contains("skymovies") || (skyHost.isNotBlank() && norm.contains(skyHost)) -> {
+                getJson("/api/skymovieshd?url=$encoded").map { parseProviderScrapeJson("SkyMoviesHD", it) }
+            }
+            norm.contains("filmyfly") || (ffHost.isNotBlank() && norm.contains(ffHost)) -> {
+                getJson("/api/filmyfly?url=$encoded").map { parseProviderScrapeJson("FilmyFly", it) }
+            }
+            else -> Result.success(ProviderScrapeResponse(providerName = "Direct", extractedUrl = cleanUrl))
+        }
+    }
+
+    private fun parseProviderScrapeJson(providerLabel: String, json: JSONObject): ProviderScrapeResponse {
+        val isSearch = json.optBoolean("is_search", false)
+        val postsArr = json.optJSONArray("posts") ?: JSONArray()
+        val posts = (0 until postsArr.length()).mapNotNull { i ->
+            val p = postsArr.optJSONObject(i) ?: return@mapNotNull null
+            val title = p.optString("title")
+            val postUrl = p.optString("url")
+            if (title.isBlank() || postUrl.isBlank()) return@mapNotNull null
+            val (_, yr) = ChunkCodec.extractTitleAndYear(title)
+            CatalogPostItem(
+                title = title,
+                url = postUrl,
+                poster = p.optString("image").takeIf { it.isNotBlank() && it != "null" },
+                provider = providerLabel,
+                year = yr
+            )
+        }
+        val hitsArr = json.optJSONArray("hits")
+            ?: json.optJSONArray("candidates")
+            ?: json.optJSONArray("links")
+            ?: JSONArray()
+        return ProviderScrapeResponse(
+            providerName = providerLabel,
+            isSearch = isSearch || (posts.isNotEmpty() && hitsArr.length() == 0),
+            posts = posts,
+            hits = parseHitsArray(hitsArr),
+            extractedUrl = json.optString("url").takeIf { it.isNotBlank() && it != "null" },
+            isMovie = json.optBoolean("is_movie", false),
+            isSeries = json.optBoolean("is_series", false),
+            postTitle = json.optString("post_title").takeIf { it.isNotBlank() && it != "null" }
+        )
     }
 
     suspend fun scrapeProviderPosts(
@@ -710,24 +884,43 @@ object ApiClient {
         query: String = "",
         page: Int = 1
     ): Result<List<CatalogPostItem>> {
-        val cleanDomain = domain.trimEnd('/')
-        val qEnc = URLEncoder.encode(query.trim(), "UTF-8")
-        val targetUrl = when (provider.lowercase(Locale.US)) {
-            "filmygo" -> if (query.isNotBlank()) "$cleanDomain/site-search.html?to-search=$qEnc&to-page=$page" else "$cleanDomain/page/$page"
-            "moviesdrive" -> if (query.isNotBlank()) "$cleanDomain/search.html?q=$qEnc&page=$page" else "$cleanDomain/page/$page"
-            "hdhub4u" -> if (query.isNotBlank()) "$cleanDomain/search.html?q=$qEnc&page=$page" else "$cleanDomain/page/$page"
-            "skymovies" -> if (query.isNotBlank()) "$cleanDomain/search.php?search=$qEnc&page=$page&cat=All" else "$cleanDomain/page/$page"
-            else -> if (query.isNotBlank()) "$cleanDomain/search.html?search=$qEnc&page=$page" else "$cleanDomain/page/$page"
+        val cleanDomain = domain.trim().trimEnd('/')
+        val cleanQuery = query.trim()
+        val qEnc = URLEncoder.encode(cleanQuery, "UTF-8")
+        val normProvider = normalizeProviderKey(provider)
+        val safePage = page.coerceAtLeast(1)
+
+        // Exact Web URL patterns from LinkCheckerModal.tsx
+        val targetUrl = when (normProvider) {
+            "filmygo" -> if (cleanQuery.isNotBlank()) {
+                "$cleanDomain/site-search.html?to-search=$qEnc&to-page=$safePage"
+            } else {
+                "$cleanDomain/?to-page=$safePage"
+            }
+            "moviesdrive" -> if (cleanQuery.isNotBlank()) {
+                if (safePage <= 1) "$cleanDomain/search.html?q=$qEnc" else "$cleanDomain/search.html?q=$qEnc&page=$safePage"
+            } else {
+                if (safePage <= 1) "$cleanDomain/" else "$cleanDomain/page/$safePage/"
+            }
+            "hdhub4u" -> if (cleanQuery.isNotBlank()) {
+                if (safePage <= 1) "$cleanDomain/search.html?q=$qEnc" else "$cleanDomain/search.html?q=$qEnc&page=$safePage"
+            } else {
+                if (safePage <= 1) "$cleanDomain/" else "$cleanDomain/page/$safePage/"
+            }
+            "skymovies" -> if (cleanQuery.isNotBlank()) {
+                "$cleanDomain/search.php?search=$qEnc&cat=All&page=$safePage"
+            } else {
+                if (safePage <= 1) "$cleanDomain/" else "$cleanDomain/page/$safePage/"
+            }
+            else -> if (cleanQuery.isNotBlank()) {
+                "$cleanDomain/search.html?search=$qEnc&page=$safePage"
+            } else {
+                if (safePage <= 1) "$cleanDomain/" else "$cleanDomain/?page=$safePage"
+            }
         }
-        val endpoint = when (provider.lowercase(Locale.US)) {
-            "filmygo" -> "/api/filmygo"
-            "moviesdrive" -> "/api/moviesdrive"
-            "hdhub4u" -> "/api/hdhub4u"
-            "skymovies" -> "/api/skymovieshd"
-            else -> "/api/filmyfly"
-        }
+        val endpoint = providerApiEndpoint(normProvider)
         val urlParam = URLEncoder.encode(targetUrl, "UTF-8")
-        val extra = if (provider.equals("filmyfly", true) && query.isNotBlank()) "&search=$qEnc" else ""
+        val extra = if (normProvider == "filmyfly" && cleanQuery.isNotBlank()) "&search=$qEnc" else ""
         return getJson("$endpoint?url=$urlParam$extra").map { json ->
             val arr = json.optJSONArray("posts") ?: JSONArray()
             (0 until arr.length()).mapNotNull { i ->
@@ -748,13 +941,7 @@ object ApiClient {
     }
 
     suspend fun scrapeProviderPostLinks(provider: String, postUrl: String): Result<List<ExtractedLinkCandidate>> {
-        val endpoint = when (provider.lowercase(Locale.US)) {
-            "filmygo" -> "/api/filmygo"
-            "moviesdrive" -> "/api/moviesdrive"
-            "hdhub4u" -> "/api/hdhub4u"
-            "skymovies" -> "/api/skymovieshd"
-            else -> "/api/filmyfly"
-        }
+        val endpoint = providerApiEndpoint(provider)
         val encoded = URLEncoder.encode(postUrl.trim(), "UTF-8")
         return getJson("$endpoint?url=$encoded").map { json ->
             val arr = json.optJSONArray("hits")
@@ -769,11 +956,11 @@ object ApiClient {
         val lower = url.lowercase(Locale.US)
         val encoded = URLEncoder.encode(url.trim(), "UTF-8")
         return when {
-            lower.contains("howblogs.xyz") -> {
-                getJson("/api/howblogs?url=$encoded").getOrNull()?.optString("url")?.takeIf { it.isNotBlank() } ?: url
+            lower.contains("howblogs.xyz") || lower.contains("sky-blogs.xyz") -> {
+                getJson("/api/howblogs?url=$encoded").getOrNull()?.optString("url")?.takeIf { it.isNotBlank() && it != "null" } ?: url
             }
-            lower.contains("filesdl.") -> {
-                getJson("/api/filesdl?url=$encoded").getOrNull()?.optString("url")?.takeIf { it.isNotBlank() } ?: url
+            lower.contains("filesdl.") || lower.contains("linkmake.") -> {
+                getJson("/api/filesdl?url=$encoded").getOrNull()?.optString("url")?.takeIf { it.isNotBlank() && it != "null" } ?: url
             }
             else -> url
         }
@@ -794,7 +981,8 @@ object ApiClient {
 
     suspend fun fetchMDriveSubEpisodes(url: String): Result<List<ExtractedLinkCandidate>> {
         val encoded = URLEncoder.encode(url.trim(), "UTF-8")
-        return getJson("/api/moviesdrive?url=$encoded").map { json ->
+        // Unified with Web LinkCheckerModal.tsx: MDrive sub-episodes live on /api/mdrive
+        return getJson("/api/mdrive?url=$encoded").map { json ->
             val arr = json.optJSONArray("hits")
                 ?: json.optJSONArray("candidates")
                 ?: json.optJSONArray("links")
@@ -803,21 +991,332 @@ object ApiClient {
         }
     }
 
+    private fun isHubCloudFamily(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        return lower.contains("hubcloud") ||
+            lower.contains("vcloud") ||
+            lower.contains("hubdrive") ||
+            lower.contains("drivehub") ||
+            lower.contains("hubcdn") ||
+            lower.contains("hblinks")
+    }
+
+    private fun isPixeldrainUrl(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        return lower.contains("pixeldrain.") || lower.contains("pixel.drain") || lower.contains("pixeldra.in")
+    }
+
+    private fun parseSizeBytes(sizeText: String?): Long {
+        if (sizeText.isNullOrBlank()) return 0L
+        val m = Regex("""(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|B)""", RegexOption.IGNORE_CASE).find(sizeText) ?: return 0L
+        val num = m.groupValues[1].toDoubleOrNull() ?: return 0L
+        return when (m.groupValues[2].uppercase(Locale.US)) {
+            "TB" -> (num * 1024.0 * 1024.0 * 1024.0 * 1024.0).toLong()
+            "GB" -> (num * 1024.0 * 1024.0 * 1024.0).toLong()
+            "MB" -> (num * 1024.0 * 1024.0).toLong()
+            "KB" -> (num * 1024.0).toLong()
+            else -> num.toLong()
+        }
+    }
+
+    private fun extractFilenameFromUrlPath(url: String): String? {
+        return runCatching {
+            val path = URI(url).path ?: return null
+            val seg = path.substringAfterLast('/').trim()
+            if (seg.isBlank() || seg.length < 4 || !seg.contains('.')) return null
+            val decoded = URLDecoder.decode(seg, "UTF-8")
+            if (Regex("""\.(mkv|mp4|avi|mov|zip|rar|7z|webm|m4v)$""", RegexOption.IGNORE_CASE).containsMatchIn(decoded)) {
+                decoded
+            } else null
+        }.getOrNull()
+    }
+
+    private fun enrichLinkCheckMetadata(raw: LinkCheckResult): LinkCheckResult {
+        val resolvedName = raw.fileName?.takeIf { it.isNotBlank() }
+            ?: extractFilenameFromUrlPath(raw.finalUrl ?: raw.url)
+        val combined = "${resolvedName.orEmpty()} ${raw.finalUrl ?: raw.url}"
+        val lower = combined.lowercase(Locale.US)
+
+        val qualityLabel = raw.qualityLabel?.takeIf { it.isNotBlank() } ?: when {
+            Regex("""\b(2160p|4k|uhd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "2160p"
+            Regex("""\b1080p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "1080p"
+            Regex("""\b720p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "720p"
+            Regex("""\b480p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "480p"
+            Regex("""\b360p\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "360p"
+            else -> null
+        }
+
+        val codecLabel = raw.codecLabel?.takeIf { it.isNotBlank() } ?: when {
+            Regex("""\b(hevc|x265|h\.?265|10\s*bit)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HEVC"
+            Regex("""\b(x264|h\.?264|avc)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "x264"
+            else -> null
+        }
+
+        val audioLabel = raw.audioLabel?.takeIf { it.isNotBlank() } ?: when {
+            lower.contains("multi") -> "Multi Audio"
+            lower.contains("dual") -> "Dual Audio"
+            Regex("""\bhindi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) &&
+                Regex("""\b(eng|english)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Hindi + English"
+            Regex("""\bhindi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Hindi"
+            Regex("""\burdu\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Urdu"
+            Regex("""\bpunjabi\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Punjabi"
+            Regex("""\btamil\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Tamil"
+            Regex("""\btelugu\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Telugu"
+            Regex("""\bkorean\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "Korean"
+            Regex("""\b(english|eng)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "English"
+            else -> null
+        }
+
+        val printQualityLabel = raw.printQualityLabel?.takeIf { it.isNotBlank() } ?: when {
+            Regex("""\b(bluray|blu-ray|bdrip|brrip|remux)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "BluRay"
+            Regex("""\b(web-?dl|amzn|nf|dsnp|jiocinema|hotstar|zee5)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "WEB-DL"
+            Regex("""\bwebrip\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "WEBRip"
+            Regex("""\bhdrip\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDRip"
+            Regex("""\b(hdtc|hq-?hdtc|v2-?hdtc|predvd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDTC"
+            Regex("""\b(hdcam|camrip|hdts|tsrip)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HDCAM"
+            else -> null
+        }
+
+        val subtitleLabel = raw.subtitleLabel?.takeIf { it.isNotBlank() } ?: when {
+            Regex("""\b(esub|esubs|msub|msubs|hcsub|subbed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "ESub"
+            else -> null
+        }
+
+        val parsedSeason = raw.season
+            ?: Regex("""(?:S|Season[\s._-]*)0?(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val isZip = raw.isFullSeasonZip || lower.contains(".zip") || Regex("""\b(zip|rar|pack)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+        val isRangeMkv = !isZip && (raw.isFullSeasonMkv || ChunkCodec.isEpisodeRangeText(combined) ||
+            Regex("""\b(complete\s*season|all\s*episodes|full\s*season)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined))
+        val parsedEpisode = if (isZip || isRangeMkv) null else {
+            raw.episode ?: Regex("""(?:S\d{1,2}[\s._-]*E|E|Ep|Episode[\s._-]*)0?(\d{1,3})\b""", RegexOption.IGNORE_CASE)
+                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+
+        val isSample = raw.isSample || Regex("""\bsample\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+        val isHevc = raw.isHevc || codecLabel.equals("HEVC", true) || lower.contains("hevc") || lower.contains("x265")
+        val isDual = raw.isDual || lower.contains("dual") || lower.contains("multi")
+        val hasPix = raw.hasPixeldrain ||
+            isPixeldrainUrl(raw.finalUrl ?: raw.url) ||
+            raw.candidates.any { it.text.contains("pixel", true) || it.href.contains("pixeldrain", true) }
+
+        val sizeBytes = if (raw.fileSize > 0L) raw.fileSize else parseSizeBytes(raw.fileSizeText)
+        val statusLabel = when {
+            !raw.ok -> raw.statusLabel
+            !isSample && sizeBytes in 1L until (20L * 1024L * 1024L) -> "SMALL_FILE"
+            resolvedName.isNullOrBlank() && raw.statusLabel == "WORKING" -> "MISSING_FILENAME"
+            else -> raw.statusLabel
+        }
+        val finalOk = raw.ok && statusLabel != "SMALL_FILE"
+
+        return raw.copy(
+            ok = finalOk,
+            statusLabel = statusLabel,
+            fileName = resolvedName,
+            fileSize = sizeBytes,
+            qualityLabel = qualityLabel,
+            codecLabel = codecLabel,
+            audioLabel = audioLabel,
+            printQualityLabel = printQualityLabel,
+            subtitleLabel = subtitleLabel,
+            season = parsedSeason,
+            episode = parsedEpisode,
+            isFullSeasonZip = isZip,
+            isFullSeasonMkv = isRangeMkv,
+            isSample = isSample,
+            isHevc = isHevc,
+            isDual = isDual,
+            hasPixeldrain = hasPix
+        )
+    }
+
+    /**
+     * Unified with Web src/utils/linkScanner.ts performFullLinkScan:
+     * - HubCloud/VCloud/HubDrive -> /api/hubcloud/direct-link with 2-attempt retry for Pixeldrain candidates
+     * - Token stripping retry (?token=)
+     * - Pixeldrain .dev fallback
+     * - Redirect follow & automatic double-check for failed/unknown links
+     * - Full filename/quality/codec/audio/print/season/episode enrichment
+     */
+    suspend fun performFullLinkScan(
+        url: String,
+        force: Boolean = false,
+        contextTitle: String? = null,
+        contextSize: String? = null,
+        hubcloudDomain: String = ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN
+    ): LinkCheckResult {
+        val trimmed = url.trim()
+        val normalizedUrl = ChunkCodec.normalizeHubcloudDomain(trimmed, hubcloudDomain)
+        var base: LinkCheckResult? = null
+        var finalUrlToUse = normalizedUrl
+
+        if (isHubCloudFamily(normalizedUrl)) {
+            for (attempt in 1..2) {
+                val curForce = if (attempt == 2) true else force
+                val dRes = extractHubCloudDirectLink(normalizedUrl, force = curForce, checkOnly = false).getOrNull()
+                if (dRes != null) {
+                    val isNotFound = dRes.optBoolean("isNotFound", false)
+                    if (isNotFound) {
+                        base = LinkCheckResult(
+                            url = normalizedUrl,
+                            finalUrl = normalizedUrl,
+                            ok = false,
+                            statusLabel = "BROKEN",
+                            message = "File Not Found",
+                            source = "HubCloud"
+                        )
+                        break
+                    }
+                    val rawCand = dRes.optJSONArray("candidates") ?: JSONArray()
+                    val filteredCandidates = (0 until rawCand.length()).mapNotNull { i ->
+                        val c = rawCand.optJSONObject(i) ?: return@mapNotNull null
+                        val txt = c.optString("text")
+                        val href = c.optString("href")
+                        val lt = txt.lowercase(Locale.US)
+                        val lh = href.lowercase(Locale.US)
+                        if (lt.contains("login") || lh.contains("login") ||
+                            lt.contains("moviesdrive") || lh.contains("moviesdrive") ||
+                            lt.contains("mdrive") || lh.contains("mdrive") ||
+                            lt.contains("telegram") || lh.contains("telegram")
+                        ) null else LinkCheckCandidate(text = txt, href = href)
+                    }
+                    val resolvedTitle = dRes.optString("original_title").takeIf { it.isNotBlank() && it != "null" }
+                        ?: dRes.optString("title").takeIf { it.isNotBlank() && it != "null" }
+                        ?: contextTitle?.takeIf { it.isNotBlank() }
+                    val szVal = dRes.optString("size").takeIf { it.isNotBlank() && it != "null" }
+                    val unitVal = dRes.optString("unit").takeIf { it.isNotBlank() && it != "null" }
+                    val resolvedSize = when {
+                        szVal != null && unitVal != null && !szVal.contains(unitVal, true) -> "$szVal $unitVal"
+                        szVal != null -> szVal
+                        !contextSize.isNullOrBlank() -> contextSize
+                        else -> null
+                    }
+                    val hasPix = filteredCandidates.any {
+                        it.text.contains("pixel", true) || it.href.contains("pixeldrain", true)
+                    }
+                    base = LinkCheckResult(
+                        url = normalizedUrl,
+                        finalUrl = normalizedUrl,
+                        ok = true,
+                        statusLabel = if (!resolvedTitle.isNullOrBlank()) "WORKING" else "MISSING_FILENAME",
+                        message = if (filteredCandidates.isNotEmpty()) "${filteredCandidates.size} mirror(s)" else "HubCloud verified",
+                        fileName = resolvedTitle,
+                        fileSizeText = resolvedSize,
+                        hasPixeldrain = hasPix,
+                        candidates = filteredCandidates,
+                        source = "HubCloud"
+                    )
+                    if (filteredCandidates.isNotEmpty() || attempt == 2) break
+                    delay(250L)
+                } else {
+                    if (attempt == 2) {
+                        base = checkLinkHealth(normalizedUrl, force = true).getOrNull() ?: LinkCheckResult(
+                            url = normalizedUrl,
+                            finalUrl = normalizedUrl,
+                            ok = false,
+                            statusLabel = "UNREACHABLE",
+                            message = "HubCloud check failed",
+                            fileName = contextTitle,
+                            fileSizeText = contextSize,
+                            source = "HubCloud"
+                        )
+                    } else {
+                        delay(250L)
+                    }
+                }
+            }
+        } else if (normalizedUrl.contains("?token=") || normalizedUrl.contains("&token=")) {
+            val stripped = normalizedUrl
+                .replace(Regex("""([?&])token=[^&]*&?"""), "$1")
+                .trimEnd('?', '&')
+            val noTok = if (stripped.isNotBlank() && stripped != normalizedUrl) {
+                checkLinkHealth(stripped, force = force).getOrNull()
+            } else null
+            if (noTok != null && noTok.ok) {
+                base = noTok
+                finalUrlToUse = stripped
+            } else {
+                base = checkLinkHealth(normalizedUrl, force = force).getOrNull()
+            }
+        } else {
+            base = checkLinkHealth(normalizedUrl, force = force).getOrNull()
+        }
+
+        var current = base ?: LinkCheckResult(
+            url = normalizedUrl,
+            finalUrl = finalUrlToUse,
+            ok = false,
+            statusLabel = "UNREACHABLE",
+            message = "Check failed",
+            fileName = contextTitle,
+            fileSizeText = contextSize
+        )
+
+        // Pixeldrain .dev fallback (matching Web linkScanner.ts:1102-1132)
+        if (!current.ok && isPixeldrainUrl(normalizedUrl)) {
+            val devUrl = normalizedUrl
+                .replace(Regex("""pixeldrain\.(com|net)""", RegexOption.IGNORE_CASE), "pixeldrain.dev")
+                .replace(Regex("""pixel\.drain""", RegexOption.IGNORE_CASE), "pixeldrain.dev")
+                .replace(Regex("""pixeldra\.in""", RegexOption.IGNORE_CASE), "pixeldrain.dev")
+            if (devUrl != normalizedUrl) {
+                val devRes = checkLinkHealth(devUrl, force = force).getOrNull()
+                if (devRes != null && devRes.ok) {
+                    current = devRes.copy(url = normalizedUrl, finalUrl = devUrl, hasPixeldrain = true)
+                    finalUrlToUse = devUrl
+                }
+            }
+        }
+
+        // Redirect follow check
+        if ((!current.ok || current.statusLabel == "REDIRECT") && !current.finalUrl.isNullOrBlank() && current.finalUrl != normalizedUrl) {
+            val retryRedirect = checkLinkHealth(current.finalUrl!!, force = force).getOrNull()
+            if (retryRedirect != null && retryRedirect.ok) {
+                current = retryRedirect.copy(url = normalizedUrl)
+                finalUrlToUse = retryRedirect.finalUrl ?: current.finalUrl!!
+            }
+        }
+
+        // Automatic double-check for UNKNOWN/failed non-HubCloud links
+        if (!isHubCloudFamily(normalizedUrl) && (!current.ok || current.statusLabel == "UNKNOWN")) {
+            delay(650L)
+            val recheck = checkLinkHealth(finalUrlToUse, force = force).getOrNull()
+            if (recheck != null && recheck.ok) {
+                current = recheck.copy(url = normalizedUrl)
+            }
+        }
+
+        // Apply scraped context fallback if server returned empty filename/size
+        if (current.fileName.isNullOrBlank() && !contextTitle.isNullOrBlank()) {
+            current = current.copy(fileName = contextTitle)
+        }
+        if (current.fileSizeText.isNullOrBlank() && !contextSize.isNullOrBlank()) {
+            current = current.copy(fileSizeText = contextSize)
+        }
+
+        return enrichLinkCheckMetadata(current)
+    }
+
     private fun parseHitsArray(hits: JSONArray?): List<ExtractedLinkCandidate> {
         if (hits == null) return emptyList()
         val out = mutableListOf<ExtractedLinkCandidate>()
         for (i in 0 until hits.length()) {
             val h = hits.optJSONObject(i) ?: continue
-            val u = h.optString("url").ifBlank { h.optString("href") }
+            val u = h.optString("url").ifBlank { h.optString("href") }.trim()
             if (u.isBlank()) continue
-            val rawSize = h.optString("size").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            val title = h.optString("file_name").ifBlank { h.optString("label") }.ifBlank { h.optString("text") }.ifBlank { "File ${i + 1}" }
+            // Unified with Web: always filter out gdflix & hubcloud recovery links
+            if (u.contains("gdflix", true) || title.contains("gdflix", true) || ChunkCodec.isHubcloudRecoveryLink(u)) {
+                continue
+            }
+            val rawSize = h.optString("size").takeIf { it.isNotBlank() && it != "null" }
+                ?: Regex("""\[?\s*(\d+(?:\.\d+)?\s*(?:GB|MB|KB))\s*\]?""", RegexOption.IGNORE_CASE)
+                    .find(title)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
+                ?: ""
             val unit = when {
                 rawSize.contains("GB", ignoreCase = true) -> "GB"
                 rawSize.contains("KB", ignoreCase = true) -> "KB"
                 else -> "MB"
             }
             val numSize = rawSize.replace(Regex("[^0-9.]"), "")
-            val title = h.optString("file_name").ifBlank { h.optString("label") }.ifBlank { h.optString("text") }.ifBlank { "File ${i + 1}" }
             val seasonMatch = Regex("""(?:S|Season\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
             val epMatch = Regex("""(?:E|Ep|Episode\s*)0?(\d+)""", RegexOption.IGNORE_CASE).find(title)
             val jsonSeason = if (h.has("season") && !h.isNull("season")) h.optInt("season") else null

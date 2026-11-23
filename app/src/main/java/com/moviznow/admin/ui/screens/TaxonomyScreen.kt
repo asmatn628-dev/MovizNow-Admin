@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +64,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import com.moviznow.admin.ui.components.DragHandleButton
 import com.moviznow.admin.ui.components.SelectableDialog
+import com.moviznow.admin.ui.components.draggableReorderItem
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -601,24 +604,38 @@ fun TaxonomyScreen(
                     itemsIndexed(filteredCols, key = { _, c -> c.id }) { idx, col ->
                         val isTrending = col.title.contains("trending", true)
                         val isNewlyAdded = col.title.contains("newly added", true)
+                        var isDragging by remember { mutableStateOf(false) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MovizColors.BgSurface,
+                            color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.12f) else MovizColors.BgSurface,
                             border = BorderStroke(
                                 1.dp,
                                 when {
+                                    isDragging -> MovizColors.Emerald
                                     isTrending -> MovizColors.Amber.copy(alpha = 0.55f)
                                     isNewlyAdded -> MovizColors.Sky.copy(alpha = 0.55f)
                                     else -> MovizColors.Border
                                 }
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggableReorderItem(isDragging, dragOffsetY)
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                DragHandleButton(
+                                    enabled = canReorder,
+                                    canMoveUp = canReorder && idx > 0,
+                                    canMoveDown = canReorder && idx < filteredCols.lastIndex,
+                                    stepDp = 72.dp,
+                                    onMoveUp = { onMoveCollection(col.id, true) },
+                                    onMoveDown = { onMoveCollection(col.id, false) },
+                                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("collection", col.id, col.order.takeIf { it > 0 } ?: (idx + 1)) } else Modifier) {
@@ -716,22 +733,31 @@ fun TaxonomyScreen(
 
     editingQual?.let { qItem ->
         var name by remember(qItem.id) { mutableStateOf(qItem.name) }
-        var colorHex by remember(qItem.id) { mutableStateOf(qItem.color ?: "#10B981") }
+        var colorHex by remember(qItem.id) { mutableStateOf(qItem.color?.ifBlank { "#10B981" } ?: "#10B981") }
         SelectableDialog(onDismissRequest = { editingQual = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Edit Quality", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Edit Print Quality", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        StatusBadge(text = name.ifBlank { "Preview" }, color = parseHexColorSafe(colorHex))
+                    }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Quality Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = colorHex, onValueChange = { colorHex = it }, label = { Text("Badge Color Hex") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PRESET_QUALITY_COLORS.forEach { hex ->
+                            val isSel = colorHex.equals(hex, ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
                                     .background(parseHexColorSafe(hex))
-                                    .clickable { colorHex = hex }
-                            )
+                                    .clickable { colorHex = hex },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSel) {
+                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color.White))
+                                }
+                            }
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -841,36 +867,56 @@ private fun TaxonomyRowCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragEnabled = canMoveUp || canMoveDown
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MovizColors.BgSurface,
-        border = BorderStroke(1.dp, MovizColors.Border),
-        modifier = Modifier.fillMaxWidth()
+        color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.12f) else MovizColors.BgSurface,
+        border = BorderStroke(1.dp, if (isDragging) MovizColors.Emerald else MovizColors.Border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .draggableReorderItem(isDragging, dragOffsetY)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
+                DragHandleButton(
+                    enabled = dragEnabled,
+                    canMoveUp = canMoveUp,
+                    canMoveDown = canMoveDown,
+                    stepDp = 56.dp,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
+                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                )
                 Box(modifier = if (canSetOrder) Modifier.clickable(onClick = onSetOrderClick) else Modifier) {
                     StatusBadge(text = "#$orderNumber", color = MovizColors.TextSecondary)
                 }
                 if (!badgeHex.isNullOrBlank()) {
+                    val badgeColor = parseHexColorSafe(badgeHex)
                     Box(
                         modifier = Modifier
                             .size(16.dp)
                             .clip(CircleShape)
-                            .background(parseHexColorSafe(badgeHex))
+                            .background(badgeColor)
                     )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(subtitle, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        StatusBadge(text = title, color = badgeColor)
+                        Text(subtitle, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -946,10 +992,42 @@ fun EnhancedCollectionItemsDialog(
                         Text("No items in this collection yet. Switch to Catalog tab to add.", color = MovizColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 24.dp))
                     } else {
                         LazyColumn(modifier = Modifier.heightIn(max = 330.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            itemsIndexed(orderedIds, key = { idx, cid -> "${cid}_$idx" }) { idx, cid ->
+                            itemsIndexed(orderedIds.distinct(), key = { _, cid -> cid }) { idx, cid ->
                                 val c = catalogMap[cid]
-                                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                var isDragging by remember { mutableStateOf(false) }
+                                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
+                                    border = if (isDragging) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .draggableReorderItem(isDragging, dragOffsetY)
+                                ) {
                                     Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        DragHandleButton(
+                                            enabled = orderedIds.size > 1,
+                                            canMoveUp = idx > 0,
+                                            canMoveDown = idx < orderedIds.lastIndex,
+                                            stepDp = 50.dp,
+                                            onMoveUp = {
+                                                val curIdx = orderedIds.indexOf(cid)
+                                                if (curIdx > 0) {
+                                                    val mut = orderedIds.toMutableList()
+                                                    val tmp = mut[curIdx - 1]; mut[curIdx - 1] = mut[curIdx]; mut[curIdx] = tmp
+                                                    orderedIds = mut
+                                                }
+                                            },
+                                            onMoveDown = {
+                                                val curIdx = orderedIds.indexOf(cid)
+                                                if (curIdx >= 0 && curIdx < orderedIds.lastIndex) {
+                                                    val mut = orderedIds.toMutableList()
+                                                    val tmp = mut[curIdx + 1]; mut[curIdx + 1] = mut[curIdx]; mut[curIdx] = tmp
+                                                    orderedIds = mut
+                                                }
+                                            },
+                                            onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                        )
                                         StatusBadge(text = "#${idx + 1}", color = MovizColors.Emerald)
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(c?.title ?: cid, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -980,7 +1058,7 @@ fun EnhancedCollectionItemsDialog(
                                             modifier = Modifier.size(28.dp)
                                         ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(15.dp)) }
                                         IconButton(
-                                            onClick = { orderedIds = orderedIds.filterIndexed { i, _ -> i != idx } },
+                                            onClick = { orderedIds = orderedIds.filterNot { it == cid } },
                                             modifier = Modifier.size(28.dp)
                                         ) { Icon(Icons.Default.Close, contentDescription = "Remove", tint = MovizColors.Red, modifier = Modifier.size(15.dp)) }
                                     }

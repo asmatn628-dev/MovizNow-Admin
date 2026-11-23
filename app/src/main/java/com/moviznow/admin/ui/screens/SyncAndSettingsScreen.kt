@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -63,6 +65,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,12 +87,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppSettings
+import com.moviznow.admin.ui.components.DragHandleButton
+import com.moviznow.admin.ui.components.draggableReorderItem
 import com.moviznow.admin.data.model.BankAccount
 import com.moviznow.admin.data.model.EmailSettings
 import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.ui.components.LoadingButton
 import com.moviznow.admin.ui.components.LoadingOutlinedButton
 import com.moviznow.admin.ui.components.SelectableDialog
@@ -111,7 +118,12 @@ fun SyncAndSettingsScreen(
     onRegisterDeviceFcm: () -> Unit = {},
     isCheckingUpdate: Boolean = false,
     productionBuildDateTime: String = "",
-    onCheckAppUpdate: () -> Unit = {}
+    onCheckAppUpdate: () -> Unit = {},
+    biometricLockEnabled: Boolean = false,
+    biometricLockTimeoutSec: Int = 0,
+    onToggleBiometricLock: (Boolean) -> Unit = {},
+    onChangeBiometricTimeout: (Int) -> Unit = {},
+    onLockAppNow: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -385,6 +397,120 @@ fun SyncAndSettingsScreen(
                         }
                     }
                 }
+                val biometricCapability = remember(context) { BiometricLockManager.checkCapability(context) }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.BgSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (biometricLockEnabled) MovizColors.Emerald.copy(alpha = 0.45f) else MovizColors.Border
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (biometricLockEnabled) {
+                                        MovizColors.Emerald.copy(alpha = 0.16f)
+                                    } else {
+                                        MovizColors.BgElevated
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Fingerprint,
+                                            contentDescription = null,
+                                            tint = if (biometricLockEnabled) MovizColors.Emerald else MovizColors.TextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "Device Biometrics Lock",
+                                        color = MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = biometricCapability.statusLabel,
+                                        color = if (biometricCapability.canAuthenticate) MovizColors.TextSecondary else MovizColors.Amber,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = biometricLockEnabled,
+                                onCheckedChange = { want -> onToggleBiometricLock(want) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MovizColors.BgPrimary,
+                                    checkedTrackColor = MovizColors.Emerald
+                                )
+                            )
+                        }
+                        if (biometricLockEnabled) {
+                            HorizontalDivider(color = MovizColors.Border)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Auto-lock after leaving app",
+                                    color = MovizColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                OutlinedButton(
+                                    onClick = onLockAppNow,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MovizColors.Amber,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Lock Now", fontSize = 11.sp, color = MovizColors.Amber)
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0, 30, 60, 300).forEach { seconds ->
+                                    val selected = biometricLockTimeoutSec == seconds
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onChangeBiometricTimeout(seconds) },
+                                        label = {
+                                            Text(
+                                                text = BiometricLockManager.timeoutLabel(seconds),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = headerText, onValueChange = { headerText = it }, label = { Text("Site / App Title") }, singleLine = true, modifier = Modifier.weight(1.5f))
                     OutlinedTextField(value = itemsPerPage, onValueChange = { itemsPerPage = it }, label = { Text("Per Page") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(0.8f))
@@ -630,57 +756,90 @@ fun SyncAndSettingsScreen(
                         }
                         if (showTabsSection) {
                             adminTabsOrder.forEachIndexed { idx, tabKey ->
-                                val isHidden = hiddenAdminTabs.contains(tabKey)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}. $tabKey",
-                                        color = if (isHidden) MovizColors.TextMuted else MovizColors.TextPrimary,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                if (idx > 0) {
+                                key("tab_$tabKey") {
+                                    val isHidden = hiddenAdminTabs.contains(tabKey)
+                                    var isDragging by remember { mutableStateOf(false) }
+                                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .draggableReorderItem(isDragging, dragOffsetY),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        DragHandleButton(
+                                            enabled = adminTabsOrder.size > 1,
+                                            canMoveUp = idx > 0,
+                                            canMoveDown = idx < adminTabsOrder.lastIndex,
+                                            stepDp = 38.dp,
+                                            onMoveUp = {
+                                                val curIdx = adminTabsOrder.indexOf(tabKey)
+                                                if (curIdx > 0) {
                                                     val mut = adminTabsOrder.toMutableList()
-                                                    val tmp = mut[idx - 1]
-                                                    mut[idx - 1] = mut[idx]
-                                                    mut[idx] = tmp
+                                                    val tmp = mut[curIdx - 1]
+                                                    mut[curIdx - 1] = mut[curIdx]
+                                                    mut[curIdx] = tmp
                                                     adminTabsOrder = mut
                                                 }
                                             },
-                                            enabled = idx > 0,
-                                            modifier = Modifier.size(30.dp)
-                                        ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
-                                        IconButton(
-                                            onClick = {
-                                                if (idx < adminTabsOrder.lastIndex) {
+                                            onMoveDown = {
+                                                val curIdx = adminTabsOrder.indexOf(tabKey)
+                                                if (curIdx >= 0 && curIdx < adminTabsOrder.lastIndex) {
                                                     val mut = adminTabsOrder.toMutableList()
-                                                    val tmp = mut[idx + 1]
-                                                    mut[idx + 1] = mut[idx]
-                                                    mut[idx] = tmp
+                                                    val tmp = mut[curIdx + 1]
+                                                    mut[curIdx + 1] = mut[curIdx]
+                                                    mut[curIdx] = tmp
                                                     adminTabsOrder = mut
                                                 }
                                             },
-                                            enabled = idx < adminTabsOrder.lastIndex,
-                                            modifier = Modifier.size(30.dp)
-                                        ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
-                                        IconButton(
-                                            onClick = {
-                                                hiddenAdminTabs = if (isHidden) hiddenAdminTabs - tabKey else hiddenAdminTabs + tabKey
-                                            },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = "Toggle Visibility",
-                                                tint = if (isHidden) MovizColors.Red else MovizColors.Emerald,
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                            onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                        )
+                                        Text(
+                                            text = "${idx + 1}. $tabKey",
+                                            color = if (isHidden) MovizColors.TextMuted else MovizColors.TextPrimary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = {
+                                                    if (idx > 0) {
+                                                        val mut = adminTabsOrder.toMutableList()
+                                                        val tmp = mut[idx - 1]
+                                                        mut[idx - 1] = mut[idx]
+                                                        mut[idx] = tmp
+                                                        adminTabsOrder = mut
+                                                    }
+                                                },
+                                                enabled = idx > 0,
+                                                modifier = Modifier.size(30.dp)
+                                            ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
+                                            IconButton(
+                                                onClick = {
+                                                    if (idx < adminTabsOrder.lastIndex) {
+                                                        val mut = adminTabsOrder.toMutableList()
+                                                        val tmp = mut[idx + 1]
+                                                        mut[idx + 1] = mut[idx]
+                                                        mut[idx] = tmp
+                                                        adminTabsOrder = mut
+                                                    }
+                                                },
+                                                enabled = idx < adminTabsOrder.lastIndex,
+                                                modifier = Modifier.size(30.dp)
+                                            ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
+                                            IconButton(
+                                                onClick = {
+                                                    hiddenAdminTabs = if (isHidden) hiddenAdminTabs - tabKey else hiddenAdminTabs + tabKey
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = "Toggle Visibility",
+                                                    tint = if (isHidden) MovizColors.Red else MovizColors.Emerald,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

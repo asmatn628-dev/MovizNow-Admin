@@ -90,6 +90,14 @@ object LocalAdminCache {
         get() = prefs?.getLong("last_full_refresh_at", 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong("last_full_refresh_at", value)?.apply() }
 
+    var isBiometricLockEnabled: Boolean
+        get() = prefs?.getBoolean("biometric_lock_enabled", false) ?: false
+        set(value) { prefs?.edit()?.putBoolean("biometric_lock_enabled", value)?.apply() }
+
+    var biometricLockTimeoutSec: Int
+        get() = prefs?.getInt("biometric_lock_timeout_sec", 0) ?: 0
+        set(value) { prefs?.edit()?.putInt("biometric_lock_timeout_sec", value)?.apply() }
+
     fun hasStoredAdminData(): Boolean {
         val usersFile = file(FILE_USERS_CACHE)
         val catalogFile = file(FILE_CATALOG_CHUNKS)

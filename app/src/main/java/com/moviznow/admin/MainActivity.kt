@@ -8,33 +8,48 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Movie
@@ -49,6 +64,8 @@ import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,27 +83,36 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.AdminUpdateInfo
+import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.data.security.GitHubAuthSecurity
 import com.moviznow.admin.data.updater.AdminUpdateManager
 import com.moviznow.admin.ui.components.AppUpdateDialog
@@ -109,9 +135,10 @@ import com.moviznow.admin.ui.theme.MovizNowAdminTheme
 import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.viewmodel.AdminNavDestination
 import com.moviznow.admin.ui.viewmodel.AdminViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var latestIntent by mutableStateOf<Intent?>(null)
     private val requestNotificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -161,6 +188,162 @@ fun MovizNowAdminRoot(
     var showPendingReviewModal by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+    // Device Biometrics Lock state
+    var biometricLockEnabled by remember { mutableStateOf(LocalAdminCache.isBiometricLockEnabled) }
+    var biometricLockTimeoutSec by remember { mutableIntStateOf(LocalAdminCache.biometricLockTimeoutSec) }
+    var isAppLocked by remember { mutableStateOf(LocalAdminCache.isBiometricLockEnabled) }
+    var isBiometricPromptActive by remember { mutableStateOf(false) }
+    var lockErrorMessage by remember { mutableStateOf<String?>(null) }
+    var lastBackgroundedAtMs by remember { mutableLongStateOf(0L) }
+
+    val latestLockEnabled by rememberUpdatedState(biometricLockEnabled)
+    val latestTimeoutSec by rememberUpdatedState(biometricLockTimeoutSec)
+    val latestPromptActive by rememberUpdatedState(isBiometricPromptActive)
+    val latestAppLocked by rememberUpdatedState(isAppLocked)
+
+    fun triggerBiometricUnlock() {
+        val host = activity ?: return
+        if (!isAppLocked || isBiometricPromptActive) return
+        val cap = BiometricLockManager.checkCapability(host)
+        if (!cap.canAuthenticate) {
+            // If user removed device PIN/biometrics in Android Settings, do not permanently lock them out
+            LocalAdminCache.isBiometricLockEnabled = false
+            biometricLockEnabled = false
+            isAppLocked = false
+            lockErrorMessage = null
+            Toast.makeText(host, "Device screen lock removed; Biometrics Lock disabled.", Toast.LENGTH_LONG).show()
+            return
+        }
+        isBiometricPromptActive = true
+        lockErrorMessage = null
+        BiometricLockManager.authenticate(
+            activity = host,
+            title = "Unlock ${state.appSettings.headerText.ifBlank { "MovizNow" }} Admin",
+            subtitle = "Use fingerprint, face, or device PIN",
+            onSuccess = {
+                isBiometricPromptActive = false
+                isAppLocked = false
+                lockErrorMessage = null
+                lastBackgroundedAtMs = 0L
+            },
+            onCancelled = {
+                isBiometricPromptActive = false
+                lockErrorMessage = "Authentication cancelled. Tap Unlock to try again."
+            },
+            onError = { err ->
+                isBiometricPromptActive = false
+                lockErrorMessage = err
+            }
+        )
+    }
+
+    fun handleToggleBiometricLock(wantEnabled: Boolean) {
+        val host = activity ?: return
+        if (wantEnabled) {
+            val cap = BiometricLockManager.checkCapability(host)
+            if (!cap.canAuthenticate) {
+                Toast.makeText(
+                    host,
+                    "Please enroll a fingerprint, face unlock, or device PIN in Android Settings first.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
+        if (isBiometricPromptActive) return
+        isBiometricPromptActive = true
+        BiometricLockManager.authenticate(
+            activity = host,
+            title = if (wantEnabled) "Enable Biometrics Lock" else "Disable Biometrics Lock",
+            subtitle = if (wantEnabled) {
+                "Verify your identity to protect MovizNow Admin"
+            } else {
+                "Verify your identity to turn off device lock"
+            },
+            onSuccess = {
+                isBiometricPromptActive = false
+                LocalAdminCache.isBiometricLockEnabled = wantEnabled
+                biometricLockEnabled = wantEnabled
+                if (!wantEnabled) {
+                    isAppLocked = false
+                    lockErrorMessage = null
+                }
+                Toast.makeText(
+                    host,
+                    if (wantEnabled) "Device Biometrics Lock enabled" else "Device Biometrics Lock disabled",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onCancelled = {
+                isBiometricPromptActive = false
+            },
+            onError = { err ->
+                isBiometricPromptActive = false
+                Toast.makeText(host, err, Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    DisposableEffect(activity) {
+        val lifecycle = activity?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (latestLockEnabled && !latestPromptActive && !latestAppLocked) {
+                        lastBackgroundedAtMs = System.currentTimeMillis()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (latestLockEnabled && !latestPromptActive && lastBackgroundedAtMs > 0L) {
+                        val elapsedMs = System.currentTimeMillis() - lastBackgroundedAtMs
+                        if (elapsedMs >= latestTimeoutSec * 1000L) {
+                            isAppLocked = true
+                            lockErrorMessage = null
+                        }
+                        lastBackgroundedAtMs = 0L
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            delay(180L)
+            triggerBiometricUnlock()
+        }
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            isAppLocked -> {
+                activity?.finish()
+            }
+            drawerState.isOpen -> {
+                scope.launch { drawerState.close() }
+            }
+            showPendingReviewModal -> {
+                showPendingReviewModal = false
+            }
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    activity?.finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(incomingIntent) {
         val notifId = incomingIntent?.getIntExtra("notification_id", -1) ?: -1
@@ -263,58 +446,53 @@ fun MovizNowAdminRoot(
         }
     }
 
-    SelectionContainer {
-    if (state.isCheckingAuth) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MovizColors.BgPrimary),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(color = MovizColors.Emerald)
-        }
-        return@SelectionContainer
-    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        val admin = state.currentAdmin
+        if (state.isCheckingAuth) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MovizColors.BgPrimary),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = MovizColors.Emerald)
+            }
+        } else if (admin == null) {
+            LoginScreen(
+                isLoggingIn = state.isLoggingIn,
+                authError = state.authError,
+                authInfoMessage = state.authInfoMessage,
+                whatsappStep = state.whatsappStep,
+                whatsappLookup = state.whatsappLookup,
+                supportNumber = state.appSettings.supportNumber,
+                onSignInEmail = vm::signIn,
+                onSignInGoogleIdToken = vm::signInWithGoogleIdToken,
+                onSignInGoogleOAuth = vm::signInWithGoogleOAuth,
+                onReportAuthError = vm::reportAuthError,
+                onLookupWhatsApp = vm::lookupWhatsAppNumber,
+                onSignInWhatsAppPassword = vm::signInWithWhatsAppPassword,
+                onSetWhatsAppInitialPassword = vm::setWhatsAppInitialPassword,
+                onSendWhatsAppOtp = vm::sendWhatsAppLoginOtp,
+                onVerifyOtpAndSetPassword = vm::verifyOtpAndSetPassword,
+                onSendPasswordReset = vm::sendPasswordResetForWhatsApp,
+                onResetWhatsAppFlow = vm::resetWhatsAppFlow
+            )
+        } else {
+            val allowed = remember(
+                admin.role,
+                admin.isUserManager,
+                admin.permissions,
+                state.appSettings.adminTabsOrder,
+                state.appSettings.hiddenAdminTabs
+            ) {
+                vm.allowedDestinations()
+            }
+            if (!allowed.contains(currentDest) && allowed.isNotEmpty()) {
+                currentDest = allowed.first()
+            }
 
-    val admin = state.currentAdmin
-    if (admin == null) {
-        LoginScreen(
-            isLoggingIn = state.isLoggingIn,
-            authError = state.authError,
-            authInfoMessage = state.authInfoMessage,
-            whatsappStep = state.whatsappStep,
-            whatsappLookup = state.whatsappLookup,
-            supportNumber = state.appSettings.supportNumber,
-            onSignInEmail = vm::signIn,
-            onSignInGoogleIdToken = vm::signInWithGoogleIdToken,
-            onSignInGoogleOAuth = vm::signInWithGoogleOAuth,
-            onReportAuthError = vm::reportAuthError,
-            onLookupWhatsApp = vm::lookupWhatsAppNumber,
-            onSignInWhatsAppPassword = vm::signInWithWhatsAppPassword,
-            onSetWhatsAppInitialPassword = vm::setWhatsAppInitialPassword,
-            onSendWhatsAppOtp = vm::sendWhatsAppLoginOtp,
-            onVerifyOtpAndSetPassword = vm::verifyOtpAndSetPassword,
-            onSendPasswordReset = vm::sendPasswordResetForWhatsApp,
-            onResetWhatsAppFlow = vm::resetWhatsAppFlow
-        )
-        return@SelectionContainer
-    }
-
-    val allowed = remember(
-        admin.role,
-        admin.isUserManager,
-        admin.permissions,
-        state.appSettings.adminTabsOrder,
-        state.appSettings.hiddenAdminTabs
-    ) {
-        vm.allowedDestinations()
-    }
-    if (!allowed.contains(currentDest) && allowed.isNotEmpty()) {
-        currentDest = allowed.first()
-    }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
+            ModalNavigationDrawer(
+                drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MovizColors.BgSurface,
@@ -433,6 +611,19 @@ fun MovizNowAdminRoot(
                         },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                     )
+                    if (biometricLockEnabled) {
+                        NavigationDrawerItem(
+                            label = { Text("Lock App Now", color = MovizColors.Amber) },
+                            icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MovizColors.Amber) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                isAppLocked = true
+                                lockErrorMessage = null
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                    }
                     NavigationDrawerItem(
                         label = { Text("Sign Out", color = MovizColors.Red) },
                         icon = { Icon(Icons.Default.Logout, contentDescription = null, tint = MovizColors.Red) },
@@ -599,7 +790,12 @@ fun MovizNowAdminRoot(
                         }
                     }
                 } else {
-                    when (currentDest) {
+                    Crossfade(
+                        targetState = currentDest,
+                        animationSpec = tween(durationMillis = 140),
+                        label = "admin_dest_crossfade"
+                    ) { activeDest ->
+                    when (activeDest) {
                         AdminNavDestination.DASHBOARD -> DashboardScreen(
                             state = state,
                             onNavigate = { currentDest = it },
@@ -876,41 +1072,171 @@ fun MovizNowAdminRoot(
                             onRegisterDeviceFcm = vm::registerDeviceFcmToken,
                             isCheckingUpdate = isCheckingUpdate,
                             productionBuildDateTime = productionBuildDateTime,
-                            onCheckAppUpdate = ::checkForUpdatesManual
+                            onCheckAppUpdate = ::checkForUpdatesManual,
+                            biometricLockEnabled = biometricLockEnabled,
+                            biometricLockTimeoutSec = biometricLockTimeoutSec,
+                            onToggleBiometricLock = ::handleToggleBiometricLock,
+                            onChangeBiometricTimeout = { sec ->
+                                LocalAdminCache.biometricLockTimeoutSec = sec
+                                biometricLockTimeoutSec = sec
+                            },
+                            onLockAppNow = {
+                                if (biometricLockEnabled) {
+                                    isAppLocked = true
+                                    lockErrorMessage = null
+                                }
+                            }
                         )
+                    }
                     }
                 }
             }
         }
-    }
-    }
+            }
 
-    if (showPendingReviewModal) {
-        PendingChangesReviewDialog(
-            items = state.pendingChangeItems,
-            isSyncingUsers = state.isSyncingUsers,
-            isSyncingContent = state.isSyncingContent,
-            onDismiss = { showPendingReviewModal = false },
-            onDiscardSingle = vm::discardSinglePendingChange,
-            onDiscardAllContent = vm::discardPendingContentChanges,
-            onDiscardAllUsers = vm::discardPendingUserChanges,
-            onSyncContent = vm::syncPendingContentChanges,
-            onSyncUsers = vm::syncPendingUserChanges,
-            onSyncAll = vm::syncAllPendingChanges
-        )
-    }
+            if (!isAppLocked && showPendingReviewModal) {
+                PendingChangesReviewDialog(
+                    items = state.pendingChangeItems,
+                    isSyncingUsers = state.isSyncingUsers,
+                    isSyncingContent = state.isSyncingContent,
+                    onDismiss = { showPendingReviewModal = false },
+                    onDiscardSingle = vm::discardSinglePendingChange,
+                    onDiscardAllContent = vm::discardPendingContentChanges,
+                    onDiscardAllUsers = vm::discardPendingUserChanges,
+                    onSyncContent = vm::syncPendingContentChanges,
+                    onSyncUsers = vm::syncPendingUserChanges,
+                    onSyncAll = vm::syncAllPendingChanges
+                )
+            }
 
-    pendingUpdateInfo?.let { updateInfo ->
-        AppUpdateDialog(
-            updateInfo = updateInfo,
-            onDownloadClick = { apkUrl ->
-                updateManager.openDownloadPage(apkUrl)
-                if (!updateInfo.mandatory) {
-                    pendingUpdateInfo = null
+            if (!isAppLocked) {
+                pendingUpdateInfo?.let { updateInfo ->
+                    AppUpdateDialog(
+                        updateInfo = updateInfo,
+                        onDownloadClick = { apkUrl ->
+                            updateManager.openDownloadPage(apkUrl)
+                            if (!updateInfo.mandatory) {
+                                pendingUpdateInfo = null
+                            }
+                        },
+                        onDismiss = { pendingUpdateInfo = null }
+                    )
                 }
-            },
-            onDismiss = { pendingUpdateInfo = null }
-        )
+            }
+        }
+
+        if (isAppLocked) {
+            BiometricLockOverlay(
+                appTitle = state.appSettings.headerText.ifBlank { "MovizNow" },
+                isPromptActive = isBiometricPromptActive,
+                errorMessage = lockErrorMessage,
+                onUnlockClick = { triggerBiometricUnlock() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiometricLockOverlay(
+    appTitle: String,
+    isPromptActive: Boolean,
+    errorMessage: String?,
+    onUnlockClick: () -> Unit
+) {
+    val noRipple = remember { MutableInteractionSource() }
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(999f)
+            .clickable(interactionSource = noRipple, indication = null) { },
+        color = MovizColors.BgPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MovizColors.Emerald.copy(alpha = 0.14f),
+                border = BorderStroke(1.5.dp, MovizColors.Emerald.copy(alpha = 0.45f)),
+                modifier = Modifier.size(84.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = "Biometric Lock",
+                        tint = MovizColors.Emerald,
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "$appTitle Admin Locked",
+                color = MovizColors.TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Authenticate with your fingerprint, face, or device PIN to access the admin dashboard.",
+                color = MovizColors.TextSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.Red.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = errorMessage,
+                        color = MovizColors.Red,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(28.dp))
+            Button(
+                onClick = onUnlockClick,
+                enabled = !isPromptActive,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MovizColors.Emerald,
+                    contentColor = MovizColors.BgPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isPromptActive) "Verifying..." else "Unlock with Biometrics",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
     }
 }
 

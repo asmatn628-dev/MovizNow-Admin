@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +70,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.ContentItem
@@ -269,16 +274,21 @@ fun ContentFormDialog(
         )
     }
 
-    SelectableDialog(onDismissRequest = { if (!state.isSavingContent) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SelectableDialog(
+        onDismissRequest = { if (!state.isSavingContent) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        selectable = false
+    ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
                 .padding(10.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
                 // Sticky Header (Unified with Web ContentFormModal)
                 Row(
                     modifier = Modifier
@@ -353,15 +363,16 @@ fun ContentFormDialog(
                 }
                 HorizontalDivider(color = MovizColors.Border)
 
-                // Scrollable 12-Step Form Body (Unified with Web ContentFormModal)
-                Column(
+                // Scrollable 12-Step Form Body (LazyColumn for instant dialog open & 60fps scroll)
+                LazyColumn(
                     modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (showAutoFill) {
+                        item(key = "sec_autofill") {
                         Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Auto-Fill from Raw Description / Post Text (Movie & Multi-Season)", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -410,9 +421,12 @@ fun ContentFormDialog(
                             }
                         }
                     }
-                }
+                    }
+                    }
 
                 // 1. Type & Status (Web Section 1 — separate compact pill groups, no horizontal scrollbar)
+                item(key = "sec_type_status") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -467,8 +481,12 @@ fun ContentFormDialog(
                         fontSize = 11.sp
                     )
                 }
+                }
+                }
 
                 // 2. Title + Release Year + Similar Suggestions + 2nd Title & Swap (Web Section 2)
+                item(key = "sec_title_year") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { SingleLineFieldLabel("Title *") }, singleLine = true, modifier = Modifier.weight(1.4f))
                     OutlinedTextField(value = year, onValueChange = { year = it.filter { ch -> ch.isDigit() }.take(4) }, label = { SingleLineFieldLabel("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.65f))
@@ -557,8 +575,11 @@ fun ContentFormDialog(
                         Text(" Swap", fontSize = 11.sp, color = MovizColors.Emerald)
                     }
                 }
+                }
+                }
 
                 // 3. Order + Quick Action Bar: Add Links (LinkChecker) & Master Fetch (Web Section 3)
+                item(key = "sec_order_actions") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = orderText,
@@ -588,15 +609,20 @@ fun ContentFormDialog(
                         Text(" Master Fetch", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
+                }
 
                 // 4. Release Date, Runtime, OTT Platform (Web Section 4)
+                item(key = "sec_release_meta") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { SingleLineFieldLabel("Release Date") }, singleLine = true, modifier = Modifier.weight(1.1f))
                     OutlinedTextField(value = runtime, onValueChange = { runtime = it }, label = { SingleLineFieldLabel("Runtime") }, singleLine = true, modifier = Modifier.weight(0.9f))
                     OutlinedTextField(value = ottPlatform, onValueChange = { ottPlatform = it }, label = { SingleLineFieldLabel("OTT Platform") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                }
 
                 // 5. Trailers (YouTube) (Web Section 5)
+                item(key = "sec_trailers") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val isSearchingYt = "yt_search" in state.busyActionKeys
                 val isFetchingPrimaryYtTitle = "yt_title_$trailerUrl" in state.busyActionKeys
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -727,8 +753,11 @@ fun ContentFormDialog(
                         }
                     }
                 }
+                }
+                }
 
                 // 6. IMDb Link & Rating (Web Section 6)
+                item(key = "sec_imdb") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = imdbLink, onValueChange = { imdbLink = it }, label = { SingleLineFieldLabel("IMDb URL or ttID") }, singleLine = true, modifier = Modifier.weight(1.3f))
                     OutlinedTextField(value = imdbRating, onValueChange = { imdbRating = it }, label = { SingleLineFieldLabel("IMDb ★") }, singleLine = true, modifier = Modifier.weight(0.6f))
@@ -752,12 +781,18 @@ fun ContentFormDialog(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) { Text("Fetch", fontSize = 11.sp) }
                 }
+                }
 
                 // 7. Poster & Backdrop with previews (Web Section 7)
+                item(key = "sec_images") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (posterUrl.isNotBlank()) {
+                        val pReq = remember(posterUrl, context) {
+                            ImageRequest.Builder(context).data(posterUrl).size(120, 170).crossfade(false).build()
+                        }
                         AsyncImage(
-                            model = posterUrl,
+                            model = pReq,
                             contentDescription = "Poster",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.width(44.dp).height(62.dp).clip(RoundedCornerShape(6.dp))
@@ -767,8 +802,11 @@ fun ContentFormDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (backdropUrl.isNotBlank()) {
+                        val bReq = remember(backdropUrl, context) {
+                            ImageRequest.Builder(context).data(backdropUrl).size(180, 110).crossfade(false).build()
+                        }
                         AsyncImage(
-                            model = backdropUrl,
+                            model = bReq,
                             contentDescription = "Backdrop",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.width(72.dp).height(44.dp).clip(RoundedCornerShape(6.dp))
@@ -776,8 +814,12 @@ fun ContentFormDialog(
                     }
                     OutlinedTextField(value = backdropUrl, onValueChange = { backdropUrl = it }, label = { SingleLineFieldLabel("Backdrop URL") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                }
+                }
 
                 // 8. Collapsible Description, Cast & Country (Web Section 8 — 3-column toggles, no scroll)
+                item(key = "sec_desc_cast_country") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         Triple("Description", showDescSection, description.isNotBlank()) to { showDescSection = !showDescSection },
@@ -827,8 +869,11 @@ fun ContentFormDialog(
                 if (showCountrySection) {
                     OutlinedTextField(value = country, onValueChange = { country = it }, label = { SingleLineFieldLabel("Country (e.g. USA, India, South Korea)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
+                }
+                }
 
                 // 9. Genres (Web Section 9 — separate section, multi-row pill chips, no scrollbar)
+                item(key = "sec_genres") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -876,8 +921,10 @@ fun ContentFormDialog(
                         Text("No genres configured.", color = MovizColors.TextMuted, fontSize = 11.sp)
                     }
                 }
+                }
 
                 // 10. Languages (Web Section 10 — separate section, multi-row pill chips, no scrollbar)
+                item(key = "sec_languages") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -925,8 +972,10 @@ fun ContentFormDialog(
                         Text("No languages configured.", color = MovizColors.TextMuted, fontSize = 11.sp)
                     }
                 }
+                }
 
                 // 11. Print Quality (Web Section 11 — separate section, multi-row pill chips with stored color, no scrollbar)
+                item(key = "sec_quality") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -975,8 +1024,11 @@ fun ContentFormDialog(
                         Text("No print qualities configured.", color = MovizColors.TextMuted, fontSize = 11.sp)
                     }
                 }
+                }
 
                 // 11.5 Subtitles Yes/No Pill Chips (Unified with Web) + Upcoming + Sample URL
+                item(key = "sec_toggles") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Subtitles", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1030,7 +1082,11 @@ fun ContentFormDialog(
                         }
                     }
                 }
+                }
+                }
 
+                item(key = "sec_extractor") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HorizontalDivider(color = MovizColors.Border)
 
                 Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
@@ -1067,9 +1123,13 @@ fun ContentFormDialog(
                         }
                     }
                 }
+                }
+                }
 
                 // Links / Seasons Editor
                 if (type == "movie") {
+                    item(key = "sec_movie_links") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Movie Links (${movieLinks.count { it.url.isNotBlank() }})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         TextButton(
@@ -1170,16 +1230,52 @@ fun ContentFormDialog(
                             }
                         }) { Text("Add") }
                     }
+                    }
+                    }
                 } else {
-                    Text("Seasons (${seasons.size}) — tap to edit Episodes / ZIP / MKV / Upcoming", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    seasons.forEachIndexed { sIdx, s ->
+                    item(key = "sec_seasons_header") {
+                        Text("Seasons (${seasons.size}) — tap to edit Episodes / ZIP / MKV / Upcoming", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    itemsIndexed(seasons, key = { _, s -> s.id.ifBlank { "s_${s.seasonNumber}" } }) { sIdx, s ->
+                        var isDragging by remember { mutableStateOf(false) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MovizColors.BgElevated,
-                            border = BorderStroke(1.dp, MovizColors.Border),
-                            modifier = Modifier.fillMaxWidth().clickable { editingSeasonIdx = sIdx }
+                            color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, if (isDragging) MovizColors.Emerald else MovizColors.Border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggableReorderItem(isDragging, dragOffsetY)
+                                .clickable { editingSeasonIdx = sIdx }
                         ) {
-                            Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DragHandleButton(
+                                    enabled = seasons.size > 1,
+                                    canMoveUp = sIdx > 0,
+                                    canMoveDown = sIdx < seasons.lastIndex,
+                                    stepDp = 64.dp,
+                                    onMoveUp = {
+                                        val curIdx = seasons.indexOfFirst { it.id == s.id && it.seasonNumber == s.seasonNumber }
+                                        if (curIdx > 0) {
+                                            val mut = seasons.toMutableList()
+                                            val tmp = mut[curIdx - 1]; mut[curIdx - 1] = mut[curIdx]; mut[curIdx] = tmp
+                                            seasons = mut
+                                        }
+                                    },
+                                    onMoveDown = {
+                                        val curIdx = seasons.indexOfFirst { it.id == s.id && it.seasonNumber == s.seasonNumber }
+                                        if (curIdx >= 0 && curIdx < seasons.lastIndex) {
+                                            val mut = seasons.toMutableList()
+                                            val tmp = mut[curIdx + 1]; mut[curIdx + 1] = mut[curIdx]; mut[curIdx] = tmp
+                                            seasons = mut
+                                        }
+                                    },
+                                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         StatusBadge(text = "S${s.seasonNumber}", color = MovizColors.Sky)
@@ -1217,6 +1313,7 @@ fun ContentFormDialog(
                             }
                         }
                     }
+                    item(key = "sec_add_season") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = newSeasonNum, onValueChange = { newSeasonNum = it }, label = { SingleLineFieldLabel("Season #") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(110.dp))
                         OutlinedButton(onClick = {
@@ -1227,6 +1324,7 @@ fun ContentFormDialog(
                                 editingSeasonIdx = seasons.indexOfFirst { it.seasonNumber == num }.takeIf { it >= 0 }
                             }
                         }) { Text("+ Add Season") }
+                    }
                     }
                 }
                 }
@@ -1475,92 +1573,53 @@ private fun EditableLinkListSection(
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         links.forEachIndexed { idx, l ->
-            Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Border), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = l.name,
-                            onValueChange = { nv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(name = nv) else x }) },
-                            label = { SingleLineFieldLabel("Label") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1.2f)
-                        )
-                        OutlinedTextField(
-                            value = l.size,
-                            onValueChange = { sv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(size = sv) else x }) },
-                            label = { SingleLineFieldLabel("Size") },
-                            singleLine = true,
-                            modifier = Modifier.weight(0.7f)
-                        )
-                        FormPillChip(
-                            label = l.unit.ifBlank { "MB" },
-                            selected = l.unit.equals("GB", true),
-                            onClick = {
-                                val nextU = if (l.unit.equals("GB", true)) "MB" else "GB"
-                                onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(unit = nextU) else x })
-                            }
-                        )
-                    }
-                    var lastAutoUrl by remember(l.id) { mutableStateOf(l.url) }
-                    OutlinedTextField(
-                        value = l.url,
-                        onValueChange = { uv ->
-                            onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(url = ChunkCodec.normalizeHubcloudDomain(uv, hubcloudDomain)) else x })
-                        },
-                        label = { SingleLineFieldLabel("URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().onFocusChanged { fs ->
-                            if (!fs.isFocused && l.url.startsWith("http", true) && l.url != lastAutoUrl && l.size.isBlank()) {
-                                lastAutoUrl = l.url
-                                onDetectLinkMeta(l.url) { res ->
-                                    val q = ChunkCodec.getItemQualityCategory(res)
-                                    val sz = res.fileSizeText.orEmpty()
-                                    val num = sz.replace(Regex("[^0-9.]"), "")
-                                    val un = if (sz.contains("GB", true)) "GB" else "MB"
-                                    onLinksChange(links.mapIndexed { i, item ->
-                                        if (i == idx) item.copy(
-                                            name = item.name.ifBlank { q },
-                                            size = num.ifBlank { item.size },
-                                            unit = if (num.isNotBlank()) un else item.unit
-                                        ) else item
-                                    })
+            key(l.id.ifBlank { "link_${l.url}_$idx" }) {
+                var isDragging by remember { mutableStateOf(false) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, if (isDragging) MovizColors.Emerald else MovizColors.Border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .draggableReorderItem(isDragging, dragOffsetY)
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = l.name,
+                                onValueChange = { nv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(name = nv) else x }) },
+                                label = { SingleLineFieldLabel("Label") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.2f)
+                            )
+                            OutlinedTextField(
+                                value = l.size,
+                                onValueChange = { sv -> onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(size = sv) else x }) },
+                                label = { SingleLineFieldLabel("Size") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.7f)
+                            )
+                            FormPillChip(
+                                label = l.unit.ifBlank { "MB" },
+                                selected = l.unit.equals("GB", true),
+                                onClick = {
+                                    val nextU = if (l.unit.equals("GB", true)) "MB" else "GB"
+                                    onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(unit = nextU) else x })
                                 }
-                            }
+                            )
                         }
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    if (idx > 0) {
-                                        val mut = links.toMutableList()
-                                        val tmp = mut[idx - 1]; mut[idx - 1] = mut[idx]; mut[idx] = tmp
-                                        onLinksChange(mut)
-                                    }
-                                },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(28.dp)
-                            ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(15.dp)) }
-                            IconButton(
-                                onClick = {
-                                    if (idx < links.lastIndex) {
-                                        val mut = links.toMutableList()
-                                        val tmp = mut[idx + 1]; mut[idx + 1] = mut[idx]; mut[idx] = tmp
-                                        onLinksChange(mut)
-                                    }
-                                },
-                                enabled = idx < links.lastIndex,
-                                modifier = Modifier.size(28.dp)
-                            ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(15.dp)) }
-                        }
-                        Row {
-                            IconButton(onClick = {
-                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cb.setPrimaryClip(ClipData.newPlainText("Link", l.url))
-                                Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp)) }
-                            LoadingIconButton(
-                                onClick = {
+                        var lastAutoUrl by remember(l.id) { mutableStateOf(l.url) }
+                        OutlinedTextField(
+                            value = l.url,
+                            onValueChange = { uv ->
+                                onLinksChange(links.mapIndexed { i, x -> if (i == idx) x.copy(url = ChunkCodec.normalizeHubcloudDomain(uv, hubcloudDomain)) else x })
+                            },
+                            label = { SingleLineFieldLabel("URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().onFocusChanged { fs ->
+                                if (!fs.isFocused && l.url.startsWith("http", true) && l.url != lastAutoUrl && l.size.isBlank()) {
+                                    lastAutoUrl = l.url
                                     onDetectLinkMeta(l.url) { res ->
                                         val q = ChunkCodec.getItemQualityCategory(res)
                                         val sz = res.fileSizeText.orEmpty()
@@ -1574,27 +1633,98 @@ private fun EditableLinkListSection(
                                             ) else item
                                         })
                                     }
-                                },
-                                isLoading = "detect_${l.url}" in busyActionKeys,
-                                enabled = l.url.isNotBlank(),
-                                modifier = Modifier.size(28.dp),
-                                spinnerSize = 13.dp,
-                                spinnerColor = MovizColors.Amber
-                            ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
-                            LoadingIconButton(
-                                onClick = {
-                                    onShortenUrl(l.url) { shortUrl ->
-                                        onLinksChange(links.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item })
-                                    }
-                                },
-                                isLoading = "shorten_${l.url}" in busyActionKeys,
-                                enabled = l.url.isNotBlank(),
-                                modifier = Modifier.size(28.dp),
-                                spinnerSize = 13.dp,
-                                spinnerColor = MovizColors.Sky
-                            ) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
-                            IconButton(onClick = { onLinksChange(links.filterIndexed { i, _ -> i != idx }) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                DragHandleButton(
+                                    enabled = links.size > 1,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < links.lastIndex,
+                                    stepDp = 120.dp,
+                                    onMoveUp = {
+                                        if (idx > 0) {
+                                            val mut = links.toMutableList()
+                                            val tmp = mut[idx - 1]; mut[idx - 1] = mut[idx]; mut[idx] = tmp
+                                            onLinksChange(mut)
+                                        }
+                                    },
+                                    onMoveDown = {
+                                        if (idx < links.lastIndex) {
+                                            val mut = links.toMutableList()
+                                            val tmp = mut[idx + 1]; mut[idx + 1] = mut[idx]; mut[idx] = tmp
+                                            onLinksChange(mut)
+                                        }
+                                    },
+                                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val mut = links.toMutableList()
+                                            val tmp = mut[idx - 1]; mut[idx - 1] = mut[idx]; mut[idx] = tmp
+                                            onLinksChange(mut)
+                                        }
+                                    },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(28.dp)
+                                ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(15.dp)) }
+                                IconButton(
+                                    onClick = {
+                                        if (idx < links.lastIndex) {
+                                            val mut = links.toMutableList()
+                                            val tmp = mut[idx + 1]; mut[idx + 1] = mut[idx]; mut[idx] = tmp
+                                            onLinksChange(mut)
+                                        }
+                                    },
+                                    enabled = idx < links.lastIndex,
+                                    modifier = Modifier.size(28.dp)
+                                ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(15.dp)) }
+                            }
+                            Row {
+                                IconButton(onClick = {
+                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cb.setPrimaryClip(ClipData.newPlainText("Link", l.url))
+                                    Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
+                                }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp)) }
+                                LoadingIconButton(
+                                    onClick = {
+                                        onDetectLinkMeta(l.url) { res ->
+                                            val q = ChunkCodec.getItemQualityCategory(res)
+                                            val sz = res.fileSizeText.orEmpty()
+                                            val num = sz.replace(Regex("[^0-9.]"), "")
+                                            val un = if (sz.contains("GB", true)) "GB" else "MB"
+                                            onLinksChange(links.mapIndexed { i, item ->
+                                                if (i == idx) item.copy(
+                                                    name = item.name.ifBlank { q },
+                                                    size = num.ifBlank { item.size },
+                                                    unit = if (num.isNotBlank()) un else item.unit
+                                                ) else item
+                                            })
+                                        }
+                                    },
+                                    isLoading = "detect_${l.url}" in busyActionKeys,
+                                    enabled = l.url.isNotBlank(),
+                                    modifier = Modifier.size(28.dp),
+                                    spinnerSize = 13.dp,
+                                    spinnerColor = MovizColors.Amber
+                                ) { Icon(Icons.Default.AutoAwesome, contentDescription = "Detect Meta", tint = MovizColors.Amber, modifier = Modifier.size(15.dp)) }
+                                LoadingIconButton(
+                                    onClick = {
+                                        onShortenUrl(l.url) { shortUrl ->
+                                            onLinksChange(links.mapIndexed { i, item -> if (i == idx) item.copy(url = shortUrl, tinyUrl = shortUrl) else item })
+                                        }
+                                    },
+                                    isLoading = "shorten_${l.url}" in busyActionKeys,
+                                    enabled = l.url.isNotBlank(),
+                                    modifier = Modifier.size(28.dp),
+                                    spinnerSize = 13.dp,
+                                    spinnerColor = MovizColors.Sky
+                                ) { Icon(Icons.Default.Compress, contentDescription = "Shorten", tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
+                                IconButton(onClick = { onLinksChange(links.filterIndexed { i, _ -> i != idx }) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
+                                }
                             }
                         }
                     }
@@ -2401,39 +2531,76 @@ private fun FullSeasonEditorDialog(
                     }
                 }
                 episodes.forEachIndexed { i, ep ->
-                    Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth().clickable { editingEpIdx = i }) {
-                        Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("E${ep.episodeNumber} • ${ep.title.ifBlank { "Episode ${ep.episodeNumber}" }}", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    if (ep.isUpcoming) StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
+                    key(ep.id.ifBlank { "ep_${ep.episodeNumber}_$i" }) {
+                        var isDragging by remember { mutableStateOf(false) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.14f) else MovizColors.BgElevated,
+                            border = if (isDragging) BorderStroke(1.dp, MovizColors.Emerald) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggableReorderItem(isDragging, dragOffsetY)
+                                .clickable { editingEpIdx = i }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                DragHandleButton(
+                                    enabled = episodes.size > 1,
+                                    canMoveUp = i > 0,
+                                    canMoveDown = i < episodes.lastIndex,
+                                    stepDp = 54.dp,
+                                    onMoveUp = {
+                                        if (i > 0) {
+                                            val mut = episodes.toMutableList()
+                                            val tmp = mut[i - 1]; mut[i - 1] = mut[i]; mut[i] = tmp
+                                            episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                        }
+                                    },
+                                    onMoveDown = {
+                                        if (i < episodes.lastIndex) {
+                                            val mut = episodes.toMutableList()
+                                            val tmp = mut[i + 1]; mut[i + 1] = mut[i]; mut[i] = tmp
+                                            episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                        }
+                                    },
+                                    onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("E${ep.episodeNumber} • ${ep.title.ifBlank { "Episode ${ep.episodeNumber}" }}", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        if (ep.isUpcoming) StatusBadge(text = "UPCOMING", color = MovizColors.Amber)
+                                    }
+                                    Text("${ep.links.size} link(s)${if (ep.airDate.isNotBlank()) " • Air: ${ep.airDate}" else ""}", color = MovizColors.TextSecondary, fontSize = 10.sp)
                                 }
-                                Text("${ep.links.size} link(s)${if (ep.airDate.isNotBlank()) " • Air: ${ep.airDate}" else ""}", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                IconButton(
+                                    onClick = {
+                                        if (i > 0) {
+                                            val mut = episodes.toMutableList()
+                                            val tmp = mut[i - 1]; mut[i - 1] = mut[i]; mut[i] = tmp
+                                            episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                        }
+                                    },
+                                    enabled = i > 0,
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(14.dp)) }
+                                IconButton(
+                                    onClick = {
+                                        if (i < episodes.lastIndex) {
+                                            val mut = episodes.toMutableList()
+                                            val tmp = mut[i + 1]; mut[i + 1] = mut[i]; mut[i] = tmp
+                                            episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
+                                        }
+                                    },
+                                    enabled = i < episodes.lastIndex,
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(14.dp)) }
+                                IconButton(onClick = { editingEpIdx = i }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
+                                IconButton(onClick = { episodes = episodes.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp)) }
                             }
-                            IconButton(
-                                onClick = {
-                                    if (i > 0) {
-                                        val mut = episodes.toMutableList()
-                                        val tmp = mut[i - 1]; mut[i - 1] = mut[i]; mut[i] = tmp
-                                        episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
-                                    }
-                                },
-                                enabled = i > 0,
-                                modifier = Modifier.size(26.dp)
-                            ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(14.dp)) }
-                            IconButton(
-                                onClick = {
-                                    if (i < episodes.lastIndex) {
-                                        val mut = episodes.toMutableList()
-                                        val tmp = mut[i + 1]; mut[i + 1] = mut[i]; mut[i] = tmp
-                                        episodes = mut.mapIndexed { idx2, eItem -> eItem.copy(episodeNumber = idx2 + 1) }
-                                    }
-                                },
-                                enabled = i < episodes.lastIndex,
-                                modifier = Modifier.size(26.dp)
-                            ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(14.dp)) }
-                            IconButton(onClick = { editingEpIdx = i }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Edit, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp)) }
-                            IconButton(onClick = { episodes = episodes.filterIndexed { idx, _ -> idx != i } }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp)) }
                         }
                     }
                 }

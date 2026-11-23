@@ -85,6 +85,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,6 +105,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.moviznow.admin.ui.components.DragHandleButton
+import com.moviznow.admin.ui.components.draggableReorderItem
+import coil.request.ImageRequest
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.BatchMediaPreferences
@@ -437,6 +442,9 @@ fun ContentScreen(
         ) {
             when (selectedTab) {
                 0 -> {
+                    val visibleCatalog = remember(filteredCatalog, visibleLimit) {
+                        filteredCatalog.take(visibleLimit)
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 84.dp),
@@ -1048,7 +1056,7 @@ fun ContentScreen(
                             }
                         }
 
-                        items(filteredCatalog.take(visibleLimit), key = { it.id }) { item ->
+                        items(visibleCatalog, key = { it.id }, contentType = { "content_card" }) { item ->
                             val isSelected = selectedIds.contains(item.id)
                             val missingLabels = remember(item) {
                                 ChunkCodec.getMissingLabels(item, genresMap, langsMap, qualsMap)
@@ -1124,8 +1132,15 @@ fun ContentScreen(
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(MovizColors.BgElevated)
                                             ) {
+                                                val posterReq = remember(item.posterUrl, context) {
+                                                    ImageRequest.Builder(context)
+                                                        .data(item.posterUrl)
+                                                        .size(180, 256)
+                                                        .crossfade(false)
+                                                        .build()
+                                                }
                                                 AsyncImage(
-                                                    model = item.posterUrl,
+                                                    model = posterReq,
                                                     contentDescription = item.title,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -1234,18 +1249,9 @@ fun ContentScreen(
                                                 textColor = Color.White,
                                                 borderColor = typeBg
                                             )
-
-                                            // Under Type: Year
-                                            Text(
-                                                text = if (item.year > 0) "${item.year}" else "—",
-                                                color = MovizColors.TextSecondary,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1
-                                            )
                                         }
 
-                                        // RIGHT COLUMN: Title -> 2nd Title -> Languages (1 row) -> Genres (1 row) -> Status, Total Links, OTT, Missing pills
+                                        // RIGHT COLUMN: Title -> 2nd Title -> Year • Languages (1 row) -> Genres (1 row) -> Status, Total Links, OTT, Missing pills
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1269,9 +1275,13 @@ fun ContentScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (languageNamesText.isNotBlank()) {
+                                            val yearAndLanguagesText = listOfNotNull(
+                                                item.year.takeIf { it > 0 }?.toString(),
+                                                languageNamesText.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            if (yearAndLanguagesText.isNotBlank()) {
                                                 Text(
-                                                    text = languageNamesText,
+                                                    text = yearAndLanguagesText,
                                                     color = MovizColors.Cyan,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Medium,
@@ -2307,19 +2317,32 @@ private fun CollectionsSubTab(
             }
         }
         items(displayedCollections, key = { it.id }) { col ->
+            val colIdx = displayedCollections.indexOfFirst { it.id == col.id }
+            var isDragging by remember { mutableStateOf(false) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MovizColors.BgSurface,
-                border = BorderStroke(1.dp, MovizColors.Border),
+                color = if (isDragging) MovizColors.Emerald.copy(alpha = 0.12f) else MovizColors.BgSurface,
+                border = BorderStroke(1.dp, if (isDragging) MovizColors.Emerald else MovizColors.Border),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
+                    .draggableReorderItem(isDragging, dragOffsetY)
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    DragHandleButton(
+                        enabled = canReorder,
+                        canMoveUp = canReorder && colIdx > 0,
+                        canMoveDown = canReorder && colIdx in 0 until displayedCollections.lastIndex,
+                        stepDp = 72.dp,
+                        onMoveUp = { onMoveCollection(col.id, true) },
+                        onMoveDown = { onMoveCollection(col.id, false) },
+                        onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                    )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(col.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
                         if (!col.description.isNullOrBlank()) {
@@ -2447,6 +2470,13 @@ private fun TaxonomySubTab(
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf("order") } // order | name_asc | name_desc | newest
     var orderJumpTarget by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
+    var editingQual by remember { mutableStateOf<Quality?>(null) }
+    val presetQualityColors = remember {
+        listOf(
+            "#10B981", "#3B82F6", "#06B6D4", "#8B5CF6", "#EC4899",
+            "#F59E0B", "#F97316", "#EF4444", "#84CC16", "#64748B"
+        )
+    }
 
     val canReorder = searchQuery.isBlank() && sortMode == "order"
     val qLower = searchQuery.trim().lowercase()
@@ -2521,23 +2551,42 @@ private fun TaxonomySubTab(
                 OutlinedTextField(value = genreInput, onValueChange = { genreInput = it }, label = { Text("Add Genre") }, singleLine = true, modifier = Modifier.weight(1f))
                 Button(onClick = { if (genreInput.isNotBlank()) { onSaveGenre(null, genreInput.trim()); genreInput = "" } }) { Text("Add") }
             }
-            sortedGenres.forEach { g ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("genre", g.id, g.order) } else Modifier) {
-                            StatusBadge(text = "#${g.order}", color = MovizColors.TextSecondary)
+            sortedGenres.forEachIndexed { idx, g ->
+                key("genre_${g.id}") {
+                    var isDragging by remember { mutableStateOf(false) }
+                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggableReorderItem(isDragging, dragOffsetY),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            DragHandleButton(
+                                enabled = canReorder,
+                                canMoveUp = canReorder && idx > 0,
+                                canMoveDown = canReorder && idx < sortedGenres.lastIndex,
+                                stepDp = 42.dp,
+                                onMoveUp = { onMoveGenre(g.id, true) },
+                                onMoveDown = { onMoveGenre(g.id, false) },
+                                onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                            )
+                            Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("genre", g.id, g.order) } else Modifier) {
+                                StatusBadge(text = "#${g.order}", color = MovizColors.TextSecondary)
+                            }
+                            Text(g.name, color = MovizColors.TextSecondary)
                         }
-                        Text(g.name, color = MovizColors.TextSecondary)
-                    }
-                    Row {
-                        IconButton(onClick = { onMoveGenre(g.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(onClick = { onMoveGenre(g.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(onClick = { onDeleteGenre(g.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                        Row {
+                            IconButton(onClick = { onMoveGenre(g.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onMoveGenre(g.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onDeleteGenre(g.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
@@ -2549,30 +2598,49 @@ private fun TaxonomySubTab(
                 OutlinedTextField(value = langInput, onValueChange = { langInput = it }, label = { Text("Add Language") }, singleLine = true, modifier = Modifier.weight(1f))
                 Button(onClick = { if (langInput.isNotBlank()) { onSaveLanguage(null, langInput.trim()); langInput = "" } }) { Text("Add") }
             }
-            sortedLanguages.forEach { l ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("language", l.id, l.order) } else Modifier) {
-                            StatusBadge(text = "#${l.order}", color = MovizColors.TextSecondary)
+            sortedLanguages.forEachIndexed { idx, l ->
+                key("lang_${l.id}") {
+                    var isDragging by remember { mutableStateOf(false) }
+                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggableReorderItem(isDragging, dragOffsetY),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            DragHandleButton(
+                                enabled = canReorder,
+                                canMoveUp = canReorder && idx > 0,
+                                canMoveDown = canReorder && idx < sortedLanguages.lastIndex,
+                                stepDp = 42.dp,
+                                onMoveUp = { onMoveLanguage(l.id, true) },
+                                onMoveDown = { onMoveLanguage(l.id, false) },
+                                onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                            )
+                            Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("language", l.id, l.order) } else Modifier) {
+                                StatusBadge(text = "#${l.order}", color = MovizColors.TextSecondary)
+                            }
+                            Text(l.name, color = MovizColors.TextSecondary)
                         }
-                        Text(l.name, color = MovizColors.TextSecondary)
-                    }
-                    Row {
-                        IconButton(onClick = { onMoveLanguage(l.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(onClick = { onMoveLanguage(l.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(onClick = { onDeleteLanguage(l.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                        Row {
+                            IconButton(onClick = { onMoveLanguage(l.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onMoveLanguage(l.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onDeleteLanguage(l.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
             }
 
             HorizontalDivider(color = MovizColors.Border)
-            Text("Qualities (${sortedQualities.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
+            Text("Print Qualities (${sortedQualities.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(value = qualInput, onValueChange = { qualInput = it }, label = { Text("Quality (4K HDR)") }, singleLine = true, modifier = Modifier.weight(1.3f))
                 OutlinedTextField(value = qualColor, onValueChange = { qualColor = it }, label = { Text("Color Hex") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -2583,24 +2651,133 @@ private fun TaxonomySubTab(
                     }
                 }) { Text("Add") }
             }
-            sortedQualities.forEach { q ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("quality", q.id, q.order) } else Modifier) {
-                            StatusBadge(text = "#${q.order}", color = MovizColors.TextSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                presetQualityColors.forEach { hex ->
+                    val isSel = qualColor.equals(hex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(parseHexColorOrDefault(hex, MovizColors.Emerald))
+                            .clickable { qualColor = hex },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSel) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
                         }
-                        Text("${q.name}${q.color?.let { " ($it)" } ?: ""}", color = MovizColors.TextSecondary)
                     }
-                    Row {
-                        IconButton(onClick = { onMoveQuality(q.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                }
+                StatusBadge(
+                    text = qualInput.ifBlank { "Preview" },
+                    color = parseHexColorOrDefault(qualColor, MovizColors.Emerald)
+                )
+            }
+            sortedQualities.forEachIndexed { idx, q ->
+                key("qual_${q.id}") {
+                    var isDragging by remember { mutableStateOf(false) }
+                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                    val qColor = parseHexColorOrDefault(q.color, MovizColors.Emerald)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggableReorderItem(isDragging, dragOffsetY),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            DragHandleButton(
+                                enabled = canReorder,
+                                canMoveUp = canReorder && idx > 0,
+                                canMoveDown = canReorder && idx < sortedQualities.lastIndex,
+                                stepDp = 42.dp,
+                                onMoveUp = { onMoveQuality(q.id, true) },
+                                onMoveDown = { onMoveQuality(q.id, false) },
+                                onDragStateChange = { d, y -> isDragging = d; dragOffsetY = y }
+                            )
+                            Box(modifier = if (canReorder) Modifier.clickable { orderJumpTarget = Triple("quality", q.id, q.order) } else Modifier) {
+                                StatusBadge(text = "#${q.order}", color = MovizColors.TextSecondary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(qColor)
+                                    .clickable { editingQual = q }
+                            )
+                            StatusBadge(text = q.name, color = qColor)
+                            if (!q.color.isNullOrBlank()) {
+                                Text(q.color, color = MovizColors.TextMuted, fontSize = 10.sp)
+                            }
                         }
-                        IconButton(onClick = { onMoveQuality(q.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                        Row {
+                            IconButton(onClick = { onMoveQuality(q.id, true) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onMoveQuality(q.id, false) }, enabled = canReorder, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = if (canReorder) MovizColors.TextSecondary else MovizColors.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { editingQual = q }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Quality Color", tint = MovizColors.Sky, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { onDeleteQuality(q.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                            }
                         }
-                        IconButton(onClick = { onDeleteQuality(q.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    editingQual?.let { qItem ->
+        var editName by remember(qItem.id) { mutableStateOf(qItem.name) }
+        var editHex by remember(qItem.id) { mutableStateOf(qItem.color?.ifBlank { "#10B981" } ?: "#10B981") }
+        SelectableDialog(onDismissRequest = { editingQual = null }) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Edit Print Quality & Color", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        StatusBadge(text = editName.ifBlank { "Preview" }, color = parseHexColorOrDefault(editHex, MovizColors.Emerald))
+                    }
+                    OutlinedTextField(value = editName, onValueChange = { editName = it }, label = { Text("Quality Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = editHex, onValueChange = { editHex = it }, label = { Text("Badge Color Hex") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presetQualityColors.forEach { hex ->
+                            val isSel = editHex.equals(hex, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColorOrDefault(hex, MovizColors.Emerald))
+                                    .clickable { editHex = hex },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSel) {
+                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color.White))
+                                }
+                            }
                         }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { editingQual = null }) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                if (editName.isNotBlank()) {
+                                    onSaveQuality(qItem.id, editName.trim(), editHex.trim().ifBlank { "#10B981" })
+                                    editingQual = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
