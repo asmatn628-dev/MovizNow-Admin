@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -99,9 +101,15 @@ import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.viewmodel.AdminUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private val CLIP_URL_REGEX = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+private val SERIES_HINT_REGEX = Regex("""s\d{1,2}e\d{1,2}|season\s*\d+|episode""", RegexOption.IGNORE_CASE)
+private val SIZE_CLEAN_REGEX = Regex("[^0-9.]")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -116,6 +124,7 @@ fun LinkCheckerModalDialog(
     onRunWaterfall: (String) -> Unit,
     onStop: () -> Unit,
     onLoadCatalogPosts: (provider: String, query: String, page: Int) -> Unit,
+    onCancelCatalogLoad: () -> Unit = {},
     onAddLinksToContent: (List<LinkDef>) -> Unit,
     onOpenBatchReview: () -> Unit,
     onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
@@ -185,17 +194,23 @@ fun LinkCheckerModalDialog(
     }
 
     // Auto-select working results when a scan/waterfall finishes (matching Web LinkCheckerModal)
-    var wasRunning by remember { mutableStateOf(false) }
-    LaunchedEffect(state.isRunningLinkChecker, state.linkCheckerResults.size, state.catalogPosts.size) {
+    var wasRunning by remember { mutableStateOf(state.isRunningLinkChecker) }
+    LaunchedEffect(state.isRunningLinkChecker, state.linkCheckerResults.size) {
         if (wasRunning && !state.isRunningLinkChecker) {
             if (state.linkCheckerResults.isNotEmpty() && selectedUrls.isEmpty()) {
                 selectedUrls = state.linkCheckerResults.filter { it.ok && !it.isSample }.map { it.url }.toSet()
-            } else if (state.linkCheckerResults.isEmpty() && state.catalogPosts.isNotEmpty() && activeSection == 0) {
-                // Pasted a provider search/catalog URL -> auto-open Provider Explorer
-                activeSection = 1
             }
         }
         wasRunning = state.isRunningLinkChecker
+    }
+
+    // Only switch to Provider Explorer when a new inspect action explicitly populates search results
+    var lastAutoExplorerSeq by remember { mutableIntStateOf(state.catalogAutoOpenExplorerSeq) }
+    LaunchedEffect(state.catalogAutoOpenExplorerSeq) {
+        if (state.catalogAutoOpenExplorerSeq > lastAutoExplorerSeq) {
+            lastAutoExplorerSeq = state.catalogAutoOpenExplorerSeq
+            activeSection = 1
+        }
     }
 
     LaunchedEffect(autoClipboard) {
@@ -204,9 +219,9 @@ fun LinkCheckerModalDialog(
             val clipText = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
             if (clipText.isNotBlank() && clipText != lastObservedClip && clipText.contains("http", true)) {
                 lastObservedClip = clipText
-                val incomingUrls = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+                val incomingUrls = CLIP_URL_REGEX
                     .findAll(clipText).map { it.value.trim() }.toList()
-                val existing = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+                val existing = CLIP_URL_REGEX
                     .findAll(inputText).map { it.value.trim() }.toSet()
                 val fresh = incomingUrls.filterNot { existing.contains(it) }
                 if (fresh.isNotEmpty()) {
@@ -220,7 +235,7 @@ fun LinkCheckerModalDialog(
     }
 
     LaunchedEffect(activeSection) {
-        if (activeSection == 1 && state.catalogPosts.isEmpty() && !state.isLoadingCatalog) {
+        if (activeSection == 1 && state.catalogPosts.isEmpty() && !state.isLoadingCatalog && state.catalogError == null) {
             onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
         }
     }
@@ -249,30 +264,42 @@ fun LinkCheckerModalDialog(
         }
     }
 
-    // Reactive gallery availability check against live contentList, qualities & languages (fixes "MISSING even when available in library")
-    val contentTitleIndex = remember(state.contentList) {
-        LinkCheckerUtils.buildContentTitleIndex(state.contentList)
-    }
-    val postsWithAvailability = remember(state.catalogPosts, state.contentList, state.qualities, state.languages, contentTitleIndex) {
-        state.catalogPosts.map { post ->
-            val avail = LinkCheckerUtils.checkGalleryAvailability(
-                postTitle = post.title,
-                contentList = state.contentList,
-                qualities = state.qualities,
-                languages = state.languages,
-                titleIndex = contentTitleIndex
-            )
-            post.copy(
-                isAvailableInLibrary = avail.isAvailable,
-                matchedContentId = avail.matchedContent?.id,
-                matchedContentTitle = avail.matchedContent?.title,
-                availabilityReason = avail.reason,
-                availabilityBadge = avail.badgeLabel,
-                matchedContentYear = avail.matchedContent?.year,
-                parsedTitle = avail.parsed.title.takeIf { it.isNotBlank() } ?: post.parsedTitle,
-                parsedSeason = avail.parsed.season ?: post.parsedSeason,
-                parsedEpisode = avail.parsed.episode ?: post.parsedEpisode
-            )
+    // Off-main-thread gallery availability check (prevents opening freeze on large content libraries)
+    val postsWithAvailability by produceState(
+        initialValue = state.catalogPosts,
+        state.catalogPosts,
+        state.contentList,
+        state.qualities,
+        state.languages,
+        activeSection
+    ) {
+        val rawPosts = state.catalogPosts
+        if (rawPosts.isEmpty() || activeSection != 1) {
+            value = rawPosts
+        } else {
+            value = withContext(Dispatchers.Default) {
+                val titleIndex = LinkCheckerUtils.buildContentTitleIndex(state.contentList)
+                rawPosts.map { post ->
+                    val avail = LinkCheckerUtils.checkGalleryAvailability(
+                        postTitle = post.title,
+                        contentList = state.contentList,
+                        qualities = state.qualities,
+                        languages = state.languages,
+                        titleIndex = titleIndex
+                    )
+                    post.copy(
+                        isAvailableInLibrary = avail.isAvailable,
+                        matchedContentId = avail.matchedContent?.id,
+                        matchedContentTitle = avail.matchedContent?.title,
+                        availabilityReason = avail.reason,
+                        availabilityBadge = avail.badgeLabel,
+                        matchedContentYear = avail.matchedContent?.year,
+                        parsedTitle = avail.parsed.title.takeIf { it.isNotBlank() } ?: post.parsedTitle,
+                        parsedSeason = avail.parsed.season ?: post.parsedSeason,
+                        parsedEpisode = avail.parsed.episode ?: post.parsedEpisode
+                    )
+                }
+            }
         }
     }
 
@@ -374,10 +401,7 @@ fun LinkCheckerModalDialog(
             )
             FilterChip(
                 selected = activeSection == 1,
-                onClick = {
-                    activeSection = 1
-                    if (state.catalogPosts.isEmpty()) onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage)
-                },
+                onClick = { activeSection = 1 },
                 label = { Text("Provider Explorer", fontSize = 12.sp) },
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MovizColors.Sky.copy(alpha = 0.2f), selectedLabelColor = MovizColors.Sky)
             )
@@ -445,17 +469,29 @@ fun LinkCheckerModalDialog(
                     }
                 }
                 HorizontalDivider(color = MovizColors.Border)
+                // Always-visible pinned section tabs so users can never get stuck in Provider Explorer while scrolled
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    sectionTabsRow()
+                }
+                HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.6f))
 
                 if (activeSection == 0) {
-                    Column(
+                    LazyColumn(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(14.dp),
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        sectionTabsRow()
+                        item(key = "checker_input_controls") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -547,7 +583,7 @@ fun LinkCheckerModalDialog(
                         }
 
                         val detectedUrlCount = remember(inputText) {
-                            Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).findAll(inputText).map { it.value }.distinct().count()
+                            CLIP_URL_REGEX.findAll(inputText).map { it.value }.distinct().count()
                         }
                         val detectedLineCount = remember(inputText) {
                             inputText.lines().count { it.isNotBlank() }
@@ -556,7 +592,7 @@ fun LinkCheckerModalDialog(
                             when {
                                 targetContent != null -> targetContent.type.replaceFirstChar { it.uppercaseChar() }
                                 inputMode == "waterfall" -> "Title Batch"
-                                Regex("""s\d{1,2}e\d{1,2}|season\s*\d+|episode""", RegexOption.IGNORE_CASE).containsMatchIn(inputText) -> "Series"
+                                SERIES_HINT_REGEX.containsMatchIn(inputText) -> "Series"
                                 detectedUrlCount > 0 -> "Movie / Direct"
                                 else -> "Auto"
                             }
@@ -638,8 +674,11 @@ fun LinkCheckerModalDialog(
                                 Text("Logs (${state.linkCheckerLogs.size})", fontSize = 11.sp)
                             }
                         }
+                            }
+                        }
 
                         if (state.isRunningLinkChecker) {
+                            item(key = "checker_running_banner") {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MovizColors.Emerald.copy(alpha = 0.08f),
@@ -660,9 +699,11 @@ fun LinkCheckerModalDialog(
                                     )
                                 }
                             }
+                            }
                         }
 
                         if (showLogs && state.linkCheckerLogs.isNotEmpty()) {
+                            item(key = "checker_logs_panel") {
                             Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgPrimary, modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     state.linkCheckerLogs.takeLast(15).forEach { line ->
@@ -670,9 +711,12 @@ fun LinkCheckerModalDialog(
                                     }
                                 }
                             }
+                            }
                         }
 
                         if (state.linkCheckerResults.isNotEmpty()) {
+                            item(key = "checker_results_toolbar") {
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val allRes = state.linkCheckerResults
                             val brokenUrls = allRes.filter { !it.ok }.map { it.url }
                             val missingPdUrls = allRes.filter { ChunkCodec.isMissingPixeldrain(it) }.map { it.url }
@@ -877,6 +921,8 @@ fun LinkCheckerModalDialog(
                                     Text(" Add Selected (${selectedUrls.size}) to Content", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
+                            }
+                            }
 
                             when (resultGroupBy) {
                                 "series" -> {
@@ -891,31 +937,39 @@ fun LinkCheckerModalDialog(
                                     val otherList = filteredResults.filter { !isPackCheck(it) && it.episode == null && it.season == null }
 
                                     if (packsList.isNotEmpty()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MovizColors.Purple.copy(alpha = 0.14f),
-                                            border = BorderStroke(1.dp, MovizColors.Purple.copy(alpha = 0.4f)),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                        item(key = "hdr_packs") {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MovizColors.Purple.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, MovizColors.Purple.copy(alpha = 0.4f)),
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Text("Complete Season Packs (${packsList.size})", color = MovizColors.Purple, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                TextButton(
-                                                    onClick = {
-                                                        selectedUrls = selectedUrls + packsList.filter { it.ok }.map { it.url }
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                    modifier = Modifier.height(24.dp)
-                                                ) { Text("+ Select Working Packs", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text("Complete Season Packs (${packsList.size})", color = MovizColors.Purple, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    TextButton(
+                                                        onClick = {
+                                                            selectedUrls = selectedUrls + packsList.filter { it.ok }.map { it.url }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                        modifier = Modifier.height(24.dp)
+                                                    ) { Text("+ Select Working Packs", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                                }
                                             }
                                         }
                                         val packsBySeason = packsList.groupBy { it.season ?: seasonNumberFilter ?: 1 }.toSortedMap()
                                         packsBySeason.forEach { (sNum, sPacks) ->
-                                            StatusBadge(text = "Season $sNum Packs (${sPacks.size})", color = MovizColors.Amber)
-                                            sPacks.forEach { res ->
+                                            item(key = "hdr_packs_s$sNum") {
+                                                StatusBadge(text = "Season $sNum Packs (${sPacks.size})", color = MovizColors.Amber)
+                                            }
+                                            itemsIndexed(
+                                                items = sPacks,
+                                                key = { idx, res -> "pack_s${sNum}_${idx}_${res.url}" },
+                                                contentType = { _, _ -> "link_result" }
+                                            ) { _, res ->
                                                 LinkCheckResultRow(
                                                     res = res,
                                                     isChecked = selectedUrls.contains(res.url),
@@ -936,44 +990,52 @@ fun LinkCheckerModalDialog(
                                     if (episodesList.isNotEmpty()) {
                                         val epsBySeason = episodesList.groupBy { it.season ?: seasonNumberFilter ?: 1 }.toSortedMap()
                                         epsBySeason.forEach { (sNum, sEps) ->
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MovizColors.Sky.copy(alpha = 0.14f),
-                                                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f)),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
+                                            item(key = "hdr_eps_s$sNum") {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MovizColors.Sky.copy(alpha = 0.14f),
+                                                    border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.fillMaxWidth()
                                                 ) {
-                                                    Text("Season $sNum Episodes (${sEps.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    TextButton(
-                                                        onClick = {
-                                                            selectedUrls = selectedUrls + sEps.filter { it.ok }.map { it.url }
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                        modifier = Modifier.height(24.dp)
-                                                    ) { Text("+ Select S$sNum Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text("Season $sNum Episodes (${sEps.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                        TextButton(
+                                                            onClick = {
+                                                                selectedUrls = selectedUrls + sEps.filter { it.ok }.map { it.url }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                            modifier = Modifier.height(24.dp)
+                                                        ) { Text("+ Select S$sNum Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                                    }
                                                 }
                                             }
                                             val epsByQuality = sEps.groupBy { ChunkCodec.getItemQualityCategory(it) }
                                             epsByQuality.forEach { (qCat, qEps) ->
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    StatusBadge(text = "S$sNum • $qCat (${qEps.size})", color = MovizColors.Emerald)
-                                                    TextButton(
-                                                        onClick = {
-                                                            selectedUrls = selectedUrls + qEps.filter { it.ok }.map { it.url }
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                        modifier = Modifier.height(24.dp)
-                                                    ) { Text("Select $qCat", fontSize = 10.sp, color = MovizColors.Amber) }
+                                                item(key = "hdr_eps_s${sNum}_q$qCat") {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        StatusBadge(text = "S$sNum • $qCat (${qEps.size})", color = MovizColors.Emerald)
+                                                        TextButton(
+                                                            onClick = {
+                                                                selectedUrls = selectedUrls + qEps.filter { it.ok }.map { it.url }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                            modifier = Modifier.height(24.dp)
+                                                        ) { Text("Select $qCat", fontSize = 10.sp, color = MovizColors.Amber) }
+                                                    }
                                                 }
-                                                qEps.sortedBy { it.episode ?: Int.MAX_VALUE }.forEach { res ->
+                                                itemsIndexed(
+                                                    items = qEps.sortedBy { it.episode ?: Int.MAX_VALUE },
+                                                    key = { idx, res -> "ep_s${sNum}_${qCat}_${idx}_${res.url}" },
+                                                    contentType = { _, _ -> "link_result" }
+                                                ) { _, res ->
                                                     LinkCheckResultRow(
                                                         res = res,
                                                         isChecked = selectedUrls.contains(res.url),
@@ -993,8 +1055,14 @@ fun LinkCheckerModalDialog(
                                     }
 
                                     if (otherList.isNotEmpty()) {
-                                        StatusBadge(text = "General / Unparsed (${otherList.size})", color = MovizColors.TextSecondary)
-                                        otherList.forEach { res ->
+                                        item(key = "hdr_other") {
+                                            StatusBadge(text = "General / Unparsed (${otherList.size})", color = MovizColors.TextSecondary)
+                                        }
+                                        itemsIndexed(
+                                            items = otherList,
+                                            key = { idx, res -> "other_${idx}_${res.url}" },
+                                            contentType = { _, _ -> "link_result" }
+                                        ) { _, res ->
                                             LinkCheckResultRow(
                                                 res = res,
                                                 isChecked = selectedUrls.contains(res.url),
@@ -1014,19 +1082,25 @@ fun LinkCheckerModalDialog(
                                 "quality" -> {
                                     val byQuality = filteredResults.groupBy { ChunkCodec.getItemQualityCategory(it) }
                                     byQuality.forEach { (qLabel, groupList) ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            StatusBadge(text = "$qLabel (${groupList.size})", color = MovizColors.Sky)
-                                            TextButton(
-                                                onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(24.dp)
-                                            ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                        item(key = "hdr_qual_$qLabel") {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                StatusBadge(text = "$qLabel (${groupList.size})", color = MovizColors.Sky)
+                                                TextButton(
+                                                    onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(24.dp)
+                                                ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                            }
                                         }
-                                        groupList.forEach { res ->
+                                        itemsIndexed(
+                                            items = groupList,
+                                            key = { idx, res -> "qual_${qLabel}_${idx}_${res.url}" },
+                                            contentType = { _, _ -> "link_result" }
+                                        ) { _, res ->
                                             LinkCheckResultRow(
                                                 res = res,
                                                 isChecked = selectedUrls.contains(res.url),
@@ -1053,19 +1127,25 @@ fun LinkCheckerModalDialog(
                                         }
                                     }
                                     byEp.forEach { (epLabel, groupList) ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            StatusBadge(text = "$epLabel (${groupList.size})", color = MovizColors.Amber)
-                                            TextButton(
-                                                onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(24.dp)
-                                            ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                        item(key = "hdr_ep_$epLabel") {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                StatusBadge(text = "$epLabel (${groupList.size})", color = MovizColors.Amber)
+                                                TextButton(
+                                                    onClick = { selectedUrls = selectedUrls + groupList.filter { it.ok }.map { it.url } },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(24.dp)
+                                                ) { Text("Select Working", fontSize = 10.sp, color = MovizColors.Emerald) }
+                                            }
                                         }
-                                        groupList.forEach { res ->
+                                        itemsIndexed(
+                                            items = groupList,
+                                            key = { idx, res -> "ep_${epLabel}_${idx}_${res.url}" },
+                                            contentType = { _, _ -> "link_result" }
+                                        ) { _, res ->
                                             LinkCheckResultRow(
                                                 res = res,
                                                 isChecked = selectedUrls.contains(res.url),
@@ -1083,7 +1163,11 @@ fun LinkCheckerModalDialog(
                                     }
                                 }
                                 else -> {
-                                    filteredResults.forEach { res ->
+                                    itemsIndexed(
+                                        items = filteredResults,
+                                        key = { idx, res -> "flat_${idx}_${res.url}" },
+                                        contentType = { _, _ -> "link_result" }
+                                    ) { _, res ->
                                         LinkCheckResultRow(
                                             res = res,
                                             isChecked = selectedUrls.contains(res.url),
@@ -1103,7 +1187,7 @@ fun LinkCheckerModalDialog(
                         }
                     }
                 } else {
-                    // Provider Explorer — unified LazyColumn so mode tabs, providers, search, filters & pagination scroll away cleanly
+                    // Provider Explorer — unified LazyColumn with pinned tabs above
                     val displayPosts = remember(filteredPosts, explorerProvider, skymoviesVisibleLimit) {
                         if (explorerProvider.equals("SkyMoviesHD", true)) {
                             filteredPosts.take(skymoviesVisibleLimit)
@@ -1124,7 +1208,6 @@ fun LinkCheckerModalDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                sectionTabsRow()
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf("FilmyGo", "MoviesDrive", "HDHub4U", "SkyMoviesHD", "FilmyFly").forEach { prov ->
                                         FilterChip(
@@ -1638,8 +1721,129 @@ fun LinkCheckerModalDialog(
 
                         if (state.isLoadingCatalog) {
                             item(key = "explorer_loading") {
-                                Row(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.Center) {
-                                    CircularProgressIndicator(color = MovizColors.Emerald)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.Sky.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = MovizColors.Sky,
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                            Text(
+                                                text = "Loading $explorerProvider (Page $explorerPage)...",
+                                                color = MovizColors.TextPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(
+                                                onClick = onCancelCatalogLoad,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Icon(Icons.Default.Stop, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(14.dp))
+                                                Text(" Cancel", fontSize = 11.sp, color = MovizColors.Red, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            color = MovizColors.Sky,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (!state.catalogError.isNullOrBlank()) {
+                            item(key = "explorer_error") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.Red.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = state.catalogError,
+                                            color = MovizColors.Red,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Text(" Retry", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showDomainDialog = true },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Settings, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
+                                                Text(" Site Domains", fontSize = 11.sp, color = MovizColors.Amber)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (filteredPosts.isEmpty()) {
+                            item(key = "explorer_empty") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgElevated,
+                                    border = BorderStroke(1.dp, MovizColors.Border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = if (postsWithAvailability.isEmpty()) {
+                                                "No catalog posts found for $explorerProvider."
+                                            } else {
+                                                "No posts match the \"$explorerLibFilter\" filter (${postsWithAvailability.size} loaded)."
+                                            },
+                                            color = MovizColors.TextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (postsWithAvailability.isNotEmpty() && explorerLibFilter != "all") {
+                                                OutlinedButton(
+                                                    onClick = { explorerLibFilter = "all" },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(32.dp)
+                                                ) { Text("Show All (${postsWithAvailability.size})", fontSize = 11.sp) }
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onLoadCatalogPosts(explorerProvider, explorerQuery, explorerPage) },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Text(" Reload", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } else if (!explorerCompactView) {
@@ -1969,7 +2173,7 @@ private fun LinkCheckResultRow(
 private fun buildLinkDefFromCheck(r: LinkCheckResult, hubDomain: String, idx: Int, seasonOverride: Int? = null): LinkDef {
     val qCat = ChunkCodec.getItemQualityCategory(r)
     val szText = r.fileSizeText.orEmpty()
-    val num = szText.replace(Regex("[^0-9.]"), "")
+    val num = szText.replace(SIZE_CLEAN_REGEX, "")
     val unit = if (szText.contains("GB", true)) "GB" else "MB"
     val cleanUrl = ChunkCodec.getHubcloudLibraryUrl(r.url, r.finalUrl, hubDomain).ifBlank {
         ChunkCodec.normalizeHubcloudDomain(r.url, hubDomain)

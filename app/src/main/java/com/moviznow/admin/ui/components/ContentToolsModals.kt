@@ -75,6 +75,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -147,19 +148,21 @@ fun BatchFetchDialog(
     var draftPrefs by remember(prefs) { mutableStateOf(prefs) }
     val hasPrefChanges = draftPrefs != prefs
 
-    val targets = remember(contentList, scopeFilter, preselectedIds) {
-        when (scopeFilter) {
-            "selected" -> contentList.filter { preselectedIds.contains(it.id) }
-            "missing_media" -> contentList.filter {
-                it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank()
+    val targets by produceState(initialValue = emptyList<ContentItem>(), contentList, scopeFilter, preselectedIds) {
+        value = withContext(Dispatchers.Default) {
+            when (scopeFilter) {
+                "selected" -> contentList.filter { preselectedIds.contains(it.id) }
+                "missing_media" -> contentList.filter {
+                    it.posterUrl.isBlank() || it.description.isBlank() || it.backdropUrl.isNullOrBlank() || it.trailerUrl.isBlank()
+                }
+                "missing_links" -> contentList.filter {
+                    if (it.type == "movie") it.movieLinks.none { l -> l.url.isNotBlank() }
+                    else it.seasons.isEmpty() || it.seasons.all { s -> s.zipLinks.isEmpty() && s.mkvLinks.isEmpty() && s.episodes.isEmpty() }
+                }
+                "movies" -> contentList.filter { it.type == "movie" }
+                "series" -> contentList.filter { it.type == "series" }
+                else -> contentList
             }
-            "missing_links" -> contentList.filter {
-                if (it.type == "movie") it.movieLinks.none { l -> l.url.isNotBlank() }
-                else it.seasons.isEmpty() || it.seasons.all { s -> s.zipLinks.isEmpty() && s.mkvLinks.isEmpty() && s.episodes.isEmpty() }
-            }
-            "movies" -> contentList.filter { it.type == "movie" }
-            "series" -> contentList.filter { it.type == "series" }
-            else -> contentList
         }
     }
 
@@ -250,47 +253,47 @@ fun BatchFetchDialog(
                         }
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .height(220.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    val toggles = listOf(
-                        Triple("Overwrite Title", draftPrefs.fetchTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTitle = v) },
-                        Triple("Second Title", draftPrefs.fetchSecondTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSecondTitle = v) },
-                        Triple("Poster URL", draftPrefs.fetchPoster) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchPoster = v) },
-                        Triple("Backdrop URL", draftPrefs.fetchBackdrop) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchBackdrop = v) },
-                        Triple("Description", draftPrefs.fetchDescription) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchDescription = v) },
-                        Triple("YouTube Trailer", draftPrefs.fetchTrailer) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTrailer = v) },
-                        Triple("Genres", draftPrefs.fetchGenres) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchGenres = v) },
-                        Triple("Languages", draftPrefs.fetchLanguages) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchLanguages = v) },
-                        Triple("Quality", draftPrefs.fetchQuality) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchQuality = v) },
-                        Triple("Cast List", draftPrefs.fetchCast) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCast = v) },
-                        Triple("IMDb Link", draftPrefs.fetchImdbLink) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbLink = v) },
-                        Triple("IMDb Rating", draftPrefs.fetchImdbRating) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbRating = v) },
-                        Triple("Year", draftPrefs.fetchYear) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchYear = v) },
-                        Triple("Release Date", draftPrefs.fetchReleaseDate) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchReleaseDate = v) },
-                        Triple("Runtime", draftPrefs.fetchRuntime) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchRuntime = v) },
-                        Triple("Country", draftPrefs.fetchCountry) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCountry = v) },
-                        Triple("OTT Platform", draftPrefs.fetchOttPlatform) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchOttPlatform = v) },
-                        Triple("Subtitles", draftPrefs.fetchSubtitles) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSubtitles = v) },
-                        Triple("Fetch Seasons (Series)", draftPrefs.fetchSeasons) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSeasons = v) },
-                        Triple("Add Upcoming Episodes", draftPrefs.addUpcomingEpisodes) { v: Boolean -> draftPrefs = draftPrefs.copy(addUpcomingEpisodes = v) },
-                        Triple("Air Dates", draftPrefs.airDates) { v: Boolean -> draftPrefs = draftPrefs.copy(airDates = v) }
-                    )
-                    toggles.forEach { (label, checked, onChange) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onChange(!checked) },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = onChange, colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald))
-                            Text(label, color = MovizColors.TextPrimary, fontSize = 13.sp)
+                    val toggles = remember(draftPrefs) {
+                        listOf(
+                            Triple("Overwrite Title", draftPrefs.fetchTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTitle = v) },
+                            Triple("Second Title", draftPrefs.fetchSecondTitle) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSecondTitle = v) },
+                            Triple("Poster URL", draftPrefs.fetchPoster) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchPoster = v) },
+                            Triple("Backdrop URL", draftPrefs.fetchBackdrop) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchBackdrop = v) },
+                            Triple("Description", draftPrefs.fetchDescription) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchDescription = v) },
+                            Triple("YouTube Trailer", draftPrefs.fetchTrailer) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchTrailer = v) },
+                            Triple("Genres", draftPrefs.fetchGenres) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchGenres = v) },
+                            Triple("Languages", draftPrefs.fetchLanguages) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchLanguages = v) },
+                            Triple("Quality", draftPrefs.fetchQuality) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchQuality = v) },
+                            Triple("Cast List", draftPrefs.fetchCast) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCast = v) },
+                            Triple("IMDb Link", draftPrefs.fetchImdbLink) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbLink = v) },
+                            Triple("IMDb Rating", draftPrefs.fetchImdbRating) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchImdbRating = v) },
+                            Triple("Year", draftPrefs.fetchYear) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchYear = v) },
+                            Triple("Release Date", draftPrefs.fetchReleaseDate) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchReleaseDate = v) },
+                            Triple("Runtime", draftPrefs.fetchRuntime) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchRuntime = v) },
+                            Triple("Country", draftPrefs.fetchCountry) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchCountry = v) },
+                            Triple("OTT Platform", draftPrefs.fetchOttPlatform) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchOttPlatform = v) },
+                            Triple("Subtitles", draftPrefs.fetchSubtitles) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSubtitles = v) },
+                            Triple("Fetch Seasons (Series)", draftPrefs.fetchSeasons) { v: Boolean -> draftPrefs = draftPrefs.copy(fetchSeasons = v) },
+                            Triple("Add Upcoming Episodes", draftPrefs.addUpcomingEpisodes) { v: Boolean -> draftPrefs = draftPrefs.copy(addUpcomingEpisodes = v) },
+                            Triple("Air Dates", draftPrefs.airDates) { v: Boolean -> draftPrefs = draftPrefs.copy(airDates = v) }
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier.height(220.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(toggles, key = { it.first }) { (label, checked, onChange) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onChange(!checked) },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = onChange, colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald))
+                                Text(label, color = MovizColors.TextPrimary, fontSize = 13.sp)
+                            }
                         }
                     }
-                }
                 } else {
                     Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -305,13 +308,11 @@ fun BatchFetchDialog(
                 if (statusMap.isNotEmpty()) {
                     HorizontalDivider(color = MovizColors.Border)
                     Text("Live Progress Queue (${statusMap.size})", color = MovizColors.Sky, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 130.dp)
-                            .verticalScroll(rememberScrollState()),
+                    LazyColumn(
+                        modifier = Modifier.height(130.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        targets.take(40).forEach { item ->
+                        items(targets.take(40), key = { it.id }) { item ->
                             val st = statusMap[item.id] ?: "Pending"
                             val color = when (st) {
                                 "Updated" -> MovizColors.Emerald
@@ -368,8 +369,13 @@ fun AdjustContentsDialog(
     onDismiss: () -> Unit,
     onSaveOrders: (List<ContentItem>) -> Unit
 ) {
-    var ordered by remember(contentList) {
-        mutableStateOf(contentList.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt }))
+    var ordered by remember(contentList) { mutableStateOf<List<ContentItem>>(emptyList()) }
+    var isInitialSorting by remember(contentList) { mutableStateOf(true) }
+    LaunchedEffect(contentList) {
+        ordered = withContext(Dispatchers.Default) {
+            contentList.sortedWith(compareByDescending<ContentItem> { it.order }.thenByDescending { it.createdAt })
+        }
+        isInitialSorting = false
     }
     var search by remember { mutableStateOf("") }
     var visibleLimit by remember { mutableIntStateOf(50) }
@@ -377,10 +383,12 @@ fun AdjustContentsDialog(
     var moveIndexInput by remember { mutableStateOf("1") }
 
     val isSearchActive = search.isNotBlank()
-    val visible = remember(ordered, search) {
-        val q = search.trim().lowercase()
-        ordered.mapIndexed { idx, item -> idx to item }
-            .filter { q.isEmpty() || it.second.title.lowercase().contains(q) }
+    val visible by produceState(initialValue = emptyList<Pair<Int, ContentItem>>(), ordered, search) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            ordered.mapIndexed { idx, item -> idx to item }
+                .filter { q.isEmpty() || it.second.title.lowercase().contains(q) }
+        }
     }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -486,6 +494,16 @@ fun AdjustContentsDialog(
                     }
                 }
 
+                if (isInitialSorting) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MovizColors.Emerald)
+                    }
+                } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -614,6 +632,7 @@ fun AdjustContentsDialog(
                             }
                         }
                     }
+                }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -959,12 +978,31 @@ fun ContentShareDialog(
     var missingPromptReason by remember(content.id) { mutableStateOf<String?>(null) }
     var enrichedToSave by remember(content.id) { mutableStateOf<ContentItem?>(null) }
 
-    val qualName = qualities.find { it.id == activeContent.qualityId }?.name
-    val langNames = activeContent.languageIds.mapNotNull { id -> languages.find { it.id == id }?.name }
-    val genreNames = activeContent.genreIds.mapNotNull { id -> genres.find { it.id == id }?.name }
+    val qualName = remember(activeContent.qualityId, qualities) {
+        qualities.find { it.id == activeContent.qualityId }?.name
+    }
+    val langNames = remember(activeContent.languageIds, languages) {
+        activeContent.languageIds.mapNotNull { id -> languages.find { it.id == id }?.name }
+    }
+    val genreNames = remember(activeContent.genreIds, genres) {
+        activeContent.genreIds.mapNotNull { id -> genres.find { it.id == id }?.name }
+    }
 
-    val previewMessage = remember(activeContent, resolvedLinks, resolvedUrlMap, customResolvedText, selectedSeasons, whatsappMode, headerText, supportNumber) {
-        customResolvedText ?: run {
+    val previewMessage by produceState(
+        initialValue = customResolvedText.orEmpty(),
+        activeContent,
+        resolvedLinks,
+        resolvedUrlMap,
+        customResolvedText,
+        selectedSeasons,
+        whatsappMode,
+        headerText,
+        supportNumber,
+        qualName,
+        langNames,
+        genreNames
+    ) {
+        value = customResolvedText ?: withContext(Dispatchers.Default) {
             val fallbackLinks = if (resolvedLinks.isNotEmpty()) resolvedLinks else {
                 activeContent.movieLinks.filter { it.url.isNotBlank() }.map {
                     val label = listOfNotNull(it.name.ifBlank { null }, if (it.size.isNotBlank()) "${it.size} ${it.unit}" else null)
@@ -1250,18 +1288,22 @@ fun MergeDuplicatesDialog(
     var overrideTitle by remember { mutableStateOf("") }
     var overrideYear by remember { mutableStateOf("") }
 
-    val duplicateGroups = remember(contentList) {
-        contentList.groupBy { ChunkCodec.getDuplicateKey(it) }
-            .values.filter { it.size > 1 }
-            .flatten()
-            .map { it.id }
-            .toSet()
+    val duplicateGroups by produceState(initialValue = emptySet<String>(), contentList) {
+        value = withContext(Dispatchers.Default) {
+            contentList.groupBy { ChunkCodec.getDuplicateKey(it) }
+                .values.filter { it.size > 1 }
+                .flatten()
+                .map { it.id }
+                .toSet()
+        }
     }
 
-    val visible = remember(contentList, search, duplicateGroups) {
-        val q = search.trim().lowercase()
-        contentList.filter { q.isEmpty() || it.title.lowercase().contains(q) }
-            .sortedByDescending { duplicateGroups.contains(it.id) }
+    val visible by produceState(initialValue = emptyList<ContentItem>(), contentList, search, duplicateGroups) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            contentList.filter { q.isEmpty() || it.title.lowercase().contains(q) }
+                .sortedByDescending { duplicateGroups.contains(it.id) }
+        }
     }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1479,6 +1521,14 @@ fun GitHubExportDialog(
     onTriggerWorkflow: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isExporting by remember { mutableStateOf(false) }
+    val catalogCounts = remember(contentList) {
+        var movies = 0
+        var series = 0
+        contentList.forEach { if (it.type == "movie") movies++ else if (it.type == "series") series++ }
+        movies to series
+    }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -1495,87 +1545,99 @@ fun GitHubExportDialog(
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
-                Text("Catalog Size: ${contentList.size} items (${contentList.count { it.type == "movie" }} movies, ${contentList.count { it.type == "series" }} series)", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                Text("Catalog Size: ${contentList.size} items (${catalogCounts.first} movies, ${catalogCounts.second} series)", color = MovizColors.TextSecondary, fontSize = 12.sp)
                 Text("Taxonomy: ${genres.size} genres • ${languages.size} langs • ${qualities.size} qualities • ${collections.size} collections", color = MovizColors.TextMuted, fontSize = 11.sp)
                 Text("Configured GitHub Repo: ${appSettings.githubRepo.ifBlank { "Not configured in Settings" }}", color = MovizColors.Sky, fontSize = 12.sp)
 
                 Button(
                     onClick = {
-                        val rootJson = JSONObject().apply {
-                            put("exportedAt", System.currentTimeMillis())
-                            put("totalItems", contentList.size)
-                            put("genres", JSONArray().apply {
-                                genres.forEach { g -> put(JSONObject().apply { put("id", g.id); put("name", g.name) }) }
-                            })
-                            put("languages", JSONArray().apply {
-                                languages.forEach { l -> put(JSONObject().apply { put("id", l.id); put("name", l.name) }) }
-                            })
-                            put("qualities", JSONArray().apply {
-                                qualities.forEach { q -> put(JSONObject().apply { put("id", q.id); put("name", q.name); put("color", q.color ?: "") }) }
-                            })
-                            put("collections", JSONArray().apply {
-                                collections.forEach { col ->
-                                    put(JSONObject().apply {
-                                        put("id", col.id)
-                                        put("title", col.title)
-                                        put("order", col.order)
-                                        put("contentIds", JSONArray(col.contentIds))
+                        if (isExporting) return@Button
+                        isExporting = true
+                        scope.launch {
+                            val (fileUri, jsonStr) = withContext(Dispatchers.IO) {
+                                val rootJson = JSONObject().apply {
+                                    put("exportedAt", System.currentTimeMillis())
+                                    put("totalItems", contentList.size)
+                                    put("genres", JSONArray().apply {
+                                        genres.forEach { g -> put(JSONObject().apply { put("id", g.id); put("name", g.name) }) }
+                                    })
+                                    put("languages", JSONArray().apply {
+                                        languages.forEach { l -> put(JSONObject().apply { put("id", l.id); put("name", l.name) }) }
+                                    })
+                                    put("qualities", JSONArray().apply {
+                                        qualities.forEach { q -> put(JSONObject().apply { put("id", q.id); put("name", q.name); put("color", q.color ?: "") }) }
+                                    })
+                                    put("collections", JSONArray().apply {
+                                        collections.forEach { col ->
+                                            put(JSONObject().apply {
+                                                put("id", col.id)
+                                                put("title", col.title)
+                                                put("order", col.order)
+                                                put("contentIds", JSONArray(col.contentIds))
+                                            })
+                                        }
+                                    })
+                                    put("contents", JSONArray().apply {
+                                        contentList.forEach { c ->
+                                            put(JSONObject().apply {
+                                                put("id", c.id)
+                                                put("type", c.type)
+                                                put("title", c.title)
+                                                put("secondTitle", c.secondTitle ?: "")
+                                                put("year", c.year)
+                                                put("status", c.status)
+                                                put("isUpcoming", c.isUpcoming)
+                                                put("imdbLink", c.imdbLink ?: "")
+                                                put("imdbRating", c.imdbRating ?: "")
+                                                put("posterUrl", c.posterUrl)
+                                                put("trailerUrl", c.trailerUrl)
+                                                put("qualityId", c.qualityId ?: "")
+                                                put("genreIds", JSONArray(c.genreIds))
+                                                put("languageIds", JSONArray(c.languageIds))
+                                                put("order", c.order)
+                                                put("movieLinksCount", c.movieLinks.size)
+                                                put("seasonsCount", c.seasons.size)
+                                            })
+                                        }
                                     })
                                 }
-                            })
-                            put("contents", JSONArray().apply {
-                                contentList.forEach { c ->
-                                    put(JSONObject().apply {
-                                        put("id", c.id)
-                                        put("type", c.type)
-                                        put("title", c.title)
-                                        put("secondTitle", c.secondTitle ?: "")
-                                        put("year", c.year)
-                                        put("status", c.status)
-                                        put("isUpcoming", c.isUpcoming)
-                                        put("imdbLink", c.imdbLink ?: "")
-                                        put("imdbRating", c.imdbRating ?: "")
-                                        put("posterUrl", c.posterUrl)
-                                        put("trailerUrl", c.trailerUrl)
-                                        put("qualityId", c.qualityId ?: "")
-                                        put("genreIds", JSONArray(c.genreIds))
-                                        put("languageIds", JSONArray(c.languageIds))
-                                        put("order", c.order)
-                                        put("movieLinksCount", c.movieLinks.size)
-                                        put("seasonsCount", c.seasons.size)
-                                    })
+                                val encoded = rootJson.toString(2)
+                                val uri = runCatching {
+                                    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                    val file = File(dir, "moviznow_catalog_${System.currentTimeMillis()}.json")
+                                    file.writeText(encoded)
+                                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                }.getOrNull()
+                                uri to encoded
+                            }
+                            isExporting = false
+                            val sendIntent = if (fileUri != null) {
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
+                                    putExtra(Intent.EXTRA_STREAM, fileUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                            })
-                        }
-                        val jsonStr = rootJson.toString(2)
-                        val fileUri = runCatching {
-                            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                            val file = File(dir, "moviznow_catalog_${System.currentTimeMillis()}.json")
-                            file.writeText(jsonStr)
-                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        }.getOrNull()
-
-                        val sendIntent = if (fileUri != null) {
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
-                                putExtra(Intent.EXTRA_STREAM, fileUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            } else {
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
+                                    putExtra(Intent.EXTRA_TEXT, jsonStr)
+                                }
                             }
-                        } else {
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_SUBJECT, "MovizNow Catalog Export (${contentList.size} items)")
-                                putExtra(Intent.EXTRA_TEXT, jsonStr)
-                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Export Catalog JSON"))
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Export Catalog JSON"))
                     },
+                    enabled = !isExporting,
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Share / Save Full Catalog JSON", fontWeight = FontWeight.Bold)
+                    if (isExporting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF082F49))
+                    } else {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Text(if (isExporting) " Preparing JSON Export..." else " Share / Save Full Catalog JSON", fontWeight = FontWeight.Bold)
                 }
 
                 Button(

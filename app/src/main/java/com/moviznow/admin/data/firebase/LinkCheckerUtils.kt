@@ -159,26 +159,107 @@ object LinkCheckerUtils {
     private val S_ONLY_REGEX = Regex("""(?:^|[^a-zA-Z0-9])(?:s(\d+)|season[\s._-]*(\d+)|ss[\s._-]*(\d+))(?![a-z0-9])""", RegexOption.IGNORE_CASE)
     private val E_ONLY_REGEX = Regex("""(?:^|[^a-zA-Z0-9])(?:e(\d+)|episode[\s._-]*(\d+)|ep[\s._-]*(\d+))(?![a-z0-9])""", RegexOption.IGNORE_CASE)
 
+    // Precompiled hot-path regexes for extractTitleAndYear, matching, and normalization
+    private val URL_STRIP_1 = Regex("""https?:?\s*//[^\s]+""", RegexOption.IGNORE_CASE)
+    private val URL_STRIP_2 = Regex("""\b(?:https?|ftp|hubcloud|vcloud|hubdrive)\.[a-z]{2,6}/[^\s]+""", RegexOption.IGNORE_CASE)
+    private val URL_STRIP_3 = Regex("""\b(?:drive|file)/[a-z0-9_-]+""", RegexOption.IGNORE_CASE)
+    private val SAMPLE_PREFIX_REGEX = Regex("""^(?:sample|sample[-_.\s]+)""", RegexOption.IGNORE_CASE)
+    private val ACTION_PREFIX_REGEX = Regex("""^(download|watch|stream|movie|series)\b\s*""", RegexOption.IGNORE_CASE)
+    private val CFD_TAG_REGEX = Regex("""\b(s\.cfd|cfd|s-cfd)\b""", RegexOption.IGNORE_CASE)
+    private val NON_NUMERIC_DOT_REGEX = Regex("""(?<!\d)\.(?!\d)""")
+    private val MULTI_DOT_REGEX = Regex("""\.{2,}""")
+    private val MULTI_UNDERSCORE_REGEX = Regex("""_+""")
+    private val YEAR_EXTRACT_REGEX = Regex("""\b(19\d\d|20[0-2]\d)\b""")
+    private val SE_MARKER_EXTRACT_REGEX = Regex("""\b(s\d+e\d+|s\d+|season\s*\d+|episode\s*\d+|ep\s*\d+)\b""", RegexOption.IGNORE_CASE)
+    private val TRAILING_PUNCT_REGEX = Regex("""[()\[\]{}\-_.\s]+$""")
+    private val TITLE_NOISE_REGEX = Regex(
+        """\b(480p|720p|1080p|2160p|4k|2k|ds4k|ds-4k|hdrip|web-dl|webrip|web-?dlrip|bluray|brrip|dvdrip|hdtv|camrip|dual audio|multi audio|hindi|english|tamil|telugu|punjabi|malayalam|kannada|bengali|marathi|urdu|subtitles|esub|esubs|x264|x265|hevc|aac|ac3|eac3|dts|dd\+?|5\.1|7\.1|2\.0|5\s+1|7\s+1|2\s+0|hdhub4u(?:\.[a-z]+)?|moviesdrive(?:\.[a-z]+)?|skymovieshd(?:\.[a-z]+)?|filmygo(?:\.[a-z]+)?|filmyfly(?:\.[a-z]+)?|hubcloud(?:\.[a-z]+)?|hubdrive(?:\.[a-z]+)?|ms|mkv|mp4|zip|rar|download|full movie|movie|season \d+|s\d+e\d+|cfd|s\.cfd|s-cfd|org|cleaned?|hq|uncut|remastered|extended|directors?\s*cut|proper|dubbed|web\s*series)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BRACKET_PUNCT_REGEX = Regex("""[()\[\]{}:_|-]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val SEASON_NUM_STRIP_REGEX = Regex("""\b(seasons?|s)\s*[-_]?\s*\d{1,2}\b""", RegexOption.IGNORE_CASE)
+    private val SITE_TAG_STRIP_REGEX = Regex("""\b(hdhub4u|moviesdrive|skymovies|filmygo|filmyfly|hubcloud|vcloud|hubdrive)\b""", RegexOption.IGNORE_CASE)
+    private val MS_TAG_STRIP_REGEX = Regex("""\bms\b""", RegexOption.IGNORE_CASE)
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+    private val NON_ALNUM_SPACE_REGEX = Regex("[^a-z0-9\\s]")
+
+    private val NUMERAL_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""\bpart\s*one\b""") to "part 1",
+        Regex("""\bpart\s*two\b""") to "part 2",
+        Regex("""\bpart\s*three\b""") to "part 3",
+        Regex("""\bpart\s*four\b""") to "part 4",
+        Regex("""\bpart\s*five\b""") to "part 5",
+        Regex("""\bchapter\s*one\b""") to "chapter 1",
+        Regex("""\bchapter\s*two\b""") to "chapter 2",
+        Regex("""\bchapter\s*three\b""") to "chapter 3",
+        Regex("""\bchapter\s*four\b""") to "chapter 4",
+        Regex("""\bchapter\s*five\b""") to "chapter 5",
+        Regex("""\b(viii|8th)\b""") to "8",
+        Regex("""\b(vii|7th)\b""") to "7",
+        Regex("""\b(vi|6th)\b""") to "6",
+        Regex("""\b(iv|4th)\b""") to "4",
+        Regex("""\b(v|5th)\b""") to "5",
+        Regex("""\b(iii|3rd)\b""") to "3",
+        Regex("""\b(ii|2nd)\b""") to "2",
+        Regex("""\b(ix|9th)\b""") to "9",
+        Regex("""\b(x|10th)\b""") to "10"
+    )
+    private val SEQUEL_PART_REGEX = Regex("""\b(?:part|chapter|volume|vol)\s*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val STANDALONE_NUM_REGEX = Regex("""\b(\d+)\b""")
+    private val ARTICLES_REGEX = Regex("""\b(a|an|the)\b""", RegexOption.IGNORE_CASE)
+    private val TOKEN_NOISE_REGEX = Regex(
+        """\b(a|an|the|of|in|for|and|to|movie|film|series|hindi|english|tamil|telugu|kannada|malayalam|punjabi|bengali|marathi|urdu|dual|multi|audio|dubbed|org|cleaned?|hq|uncut|remastered|extended|directors?\s*cut|proper|complete|all\s*episodes|season\s*\d+|s\d+|ep\s*\d+|e\d+|full\s*movie|hdrip|webrip|web-?dl|bluray|brrip|dvdrip|hevc|x264|x265|10bit|aac|esubs?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DIGITAL_QUALITY_REGEX = Regex("""\b(web-?dl|web-?rip|hdr-?ip|hd-?rip|bluray|blu-?ray|brrip|br-?rip)\b""", RegexOption.IGNORE_CASE)
+    private val HINDI_HINT_REGEX = Regex("""\b(hindi|hin|dual audio|multi audio|hindi org|hindi clean)\b""", RegexOption.IGNORE_CASE)
+    private val LINE_AUDIO_REGEX = Regex("""\b(line audio|hq cam|cam audio)\b""", RegexOption.IGNORE_CASE)
+    private val DS4K_REGEX = Regex("""ds\s*[-_]?\s*4k|downscaled\s*[-_]?\s*4k|4k\s*[-_]?\s*source|4k\s*[-_]?\s*remastered|ds4k|4kds""", RegexOption.IGNORE_CASE)
+    private val TRUE_4K_REGEX = Regex("""\b(4k|uhd|ultra\s*hd)\b""", RegexOption.IGNORE_CASE)
+    private val P480_REGEX = Regex("""\b480p?\b""", RegexOption.IGNORE_CASE)
+    private val SD_REGEX = Regex("""\bsd\b""", RegexOption.IGNORE_CASE)
+    private val SIZE_GB_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(GB|GIB|MB|MIB|KB|KIB|TB|TIB|G|M|K|T)\b""", RegexOption.IGNORE_CASE)
+    private val SIZE_BYTES_REGEX = Regex("""([\d.]+)\s*(TB|GB|MB|KB|G|M|K|Bytes|B)?""", RegexOption.IGNORE_CASE)
+    private val X264_WORD_REGEX = Regex("""\bx264\b""", RegexOption.IGNORE_CASE)
+    private val HYBRID_WORD_REGEX = Regex("""\bhybrid\b""", RegexOption.IGNORE_CASE)
+    private val H264_HYBRID_REGEX = Regex("""\b(hybrid|h264|h\.264|h265|h\.265)\b""", RegexOption.IGNORE_CASE)
+    private val HINDI_LINE_REGEX = Regex("""\bhindi\b.*?\bline\b""", RegexOption.IGNORE_CASE)
+    private val SAMPLE_WORD_REGEX = Regex("""\bsample\b""", RegexOption.IGNORE_CASE)
+    private val PACK_WORD_REGEX = Regex("""\b(zip|pack|batch)\b""", RegexOption.IGNORE_CASE)
+    private val EP_WORD_NUM_REGEX = Regex("""\b(?:episode|ep)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val E_SHORT_NUM_REGEX = Regex("""\be\s*0*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val SEASON_NUM_HIT_REGEX = Regex("""\b(?:season|s)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val EP_ANY_HIT_REGEX = Regex("""\b(?:episode|ep|e)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val SERIES_URL_REGEX = Regex("""\b(season|seasons|s\d+|series|episodes|tv-shows|tv-series)\b""", RegexOption.IGNORE_CASE)
+    private val MOVIE_URL_REGEX = Regex("""\b(movie|film)\b""", RegexOption.IGNORE_CASE)
+    private val SERIES_SHORT_REGEX = Regex("""\b(season|s\d+|ep\d+)\b""", RegexOption.IGNORE_CASE)
+    private val PACK_FULL_REGEX = Regex("""\b(pack|zip|batch|complete|all\s*episodes|full\s*season)\b""", RegexOption.IGNORE_CASE)
+    private val SEASON_PLAIN_NUM_REGEX = Regex("""\bseason\s*\d+\b""", RegexOption.IGNORE_CASE)
+    private val EP_FLEX_REGEX = Regex("""\b(?:episode|ep|e)\s*[-_.]?\s*0*(\d{1,3})\b""", RegexOption.IGNORE_CASE)
+    private val EP_ORDINAL_REGEX = Regex("""\b0*(\d{1,3})\s*(?:st|nd|rd|th)?\s*episode\b""", RegexOption.IGNORE_CASE)
+    private val SEASON_FLEX_REGEX = Regex("""\b(?:season|s)\s*[-_.]?\s*0*(\d{1,2})\b""", RegexOption.IGNORE_CASE)
+
     fun extractTitleAndYear(rawTitle: String?): ParsedTitleInfo {
         if (rawTitle.isNullOrBlank()) return ParsedTitleInfo(title = "", formatted = "")
         var text = rawTitle.trim()
 
         // Strip URLs
         text = text
-            .replace(Regex("""https?:?\s*//[^\s]+""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""\b(?:https?|ftp|hubcloud|vcloud|hubdrive)\.[a-z]{2,6}/[^\s]+""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""\b(?:drive|file)/[a-z0-9_-]+""", RegexOption.IGNORE_CASE), " ")
+            .replace(URL_STRIP_1, " ")
+            .replace(URL_STRIP_2, " ")
+            .replace(URL_STRIP_3, " ")
 
         // Strip sample prefix and action words
-        text = text.replace(Regex("""^(?:sample|sample[-_.\s]+)""", RegexOption.IGNORE_CASE), "").trim()
-        text = text.replace(Regex("""^(download|watch|stream|movie|series)\b\s*""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""\b(s\.cfd|cfd|s-cfd)\b""", RegexOption.IGNORE_CASE), " ")
+        text = text.replace(SAMPLE_PREFIX_REGEX, "").trim()
+        text = text.replace(ACTION_PREFIX_REGEX, "")
+        text = text.replace(CFD_TAG_REGEX, " ")
 
         // Convert non-numeric dots to spaces (preserves 5.1, 7.1)
-        text = text.replace(Regex("""(?<!\d)\.(?!\d)"""), " ")
-        text = text.replace(Regex("""\.{2,}"""), " ").replace(Regex("""_+"""), " ")
+        text = text.replace(NON_NUMERIC_DOT_REGEX, " ")
+        text = text.replace(MULTI_DOT_REGEX, " ").replace(MULTI_UNDERSCORE_REGEX, " ")
 
-        val yearMatch = Regex("""\b(19\d\d|20[0-2]\d)\b""").find(text)
+        val yearMatch = YEAR_EXTRACT_REGEX.find(text)
         val year = yearMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         val hasEpRange = isEpisodeRange(rawTitle)
@@ -208,7 +289,7 @@ object LinkCheckerUtils {
 
         var cleanTitle = text
         val yearIndex = yearMatch?.range?.first
-        val markerMatch = Regex("""\b(s\d+e\d+|s\d+|season\s*\d+|episode\s*\d+|ep\s*\d+)\b""", RegexOption.IGNORE_CASE).find(text)
+        val markerMatch = SE_MARKER_EXTRACT_REGEX.find(text)
         val markerIndex = markerMatch?.range?.first
         val splitIndex = when {
             yearIndex != null && markerIndex != null -> min(yearIndex, markerIndex)
@@ -218,32 +299,27 @@ object LinkCheckerUtils {
         }
 
         if (splitIndex != null && splitIndex > 0) {
-            val beforeSplit = text.substring(0, splitIndex).trim().replace(Regex("""[()\[\]{}\-_.\s]+$"""), "").trim()
+            val beforeSplit = text.substring(0, splitIndex).trim().replace(TRAILING_PUNCT_REGEX, "").trim()
             if (beforeSplit.length > 1) {
                 cleanTitle = beforeSplit
             }
         }
 
-        val noiseRegex = Regex(
-            """\b(480p|720p|1080p|2160p|4k|2k|ds4k|ds-4k|hdrip|web-dl|webrip|web-?dlrip|bluray|brrip|dvdrip|hdtv|camrip|dual audio|multi audio|hindi|english|tamil|telugu|punjabi|malayalam|kannada|bengali|marathi|urdu|subtitles|esub|esubs|x264|x265|hevc|aac|ac3|eac3|dts|dd\+?|5\.1|7\.1|2\.0|5\s+1|7\s+1|2\s+0|hdhub4u(?:\.[a-z]+)?|moviesdrive(?:\.[a-z]+)?|skymovieshd(?:\.[a-z]+)?|filmygo(?:\.[a-z]+)?|filmyfly(?:\.[a-z]+)?|hubcloud(?:\.[a-z]+)?|hubdrive(?:\.[a-z]+)?|ms|mkv|mp4|zip|rar|download|full movie|movie|season \d+|s\d+e\d+|cfd|s\.cfd|s-cfd|org|cleaned?|hq|uncut|remastered|extended|directors?\s*cut|proper|dubbed|web\s*series)\b""",
-            RegexOption.IGNORE_CASE
-        )
-
         cleanTitle = cleanTitle
-            .replace(noiseRegex, "")
-            .replace(Regex("""[()\[\]{}:_|-]+"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(TITLE_NOISE_REGEX, "")
+            .replace(BRACKET_PUNCT_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
 
         cleanTitle = cleanTitle
-            .replace(Regex("""\b(seasons?|s)\s*[-_]?\s*\d{1,2}\b""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+"""), " ")
+            .replace(SEASON_NUM_STRIP_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
 
         cleanTitle = cleanTitle
-            .replace(Regex("""\b(hdhub4u|moviesdrive|skymovies|filmygo|filmyfly|hubcloud|vcloud|hubdrive)\b""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\bms\b""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+"""), " ")
+            .replace(SITE_TAG_STRIP_REGEX, "")
+            .replace(MS_TAG_STRIP_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
 
         if (cleanTitle.isNotBlank()) {
@@ -268,37 +344,22 @@ object LinkCheckerUtils {
     fun normalizeTitle(str: String): String {
         return str.lowercase(Locale.US)
             .replace("&", "and")
-            .replace(Regex("[^a-z0-9]"), "")
+            .replace(NON_ALNUM_REGEX, "")
     }
 
     fun normalizeNumerals(str: String): String {
-        return str.lowercase(Locale.US)
-            .replace(Regex("""\bpart\s*one\b"""), "part 1")
-            .replace(Regex("""\bpart\s*two\b"""), "part 2")
-            .replace(Regex("""\bpart\s*three\b"""), "part 3")
-            .replace(Regex("""\bpart\s*four\b"""), "part 4")
-            .replace(Regex("""\bpart\s*five\b"""), "part 5")
-            .replace(Regex("""\bchapter\s*one\b"""), "chapter 1")
-            .replace(Regex("""\bchapter\s*two\b"""), "chapter 2")
-            .replace(Regex("""\bchapter\s*three\b"""), "chapter 3")
-            .replace(Regex("""\bchapter\s*four\b"""), "chapter 4")
-            .replace(Regex("""\bchapter\s*five\b"""), "chapter 5")
-            .replace(Regex("""\b(viii|8th)\b"""), "8")
-            .replace(Regex("""\b(vii|7th)\b"""), "7")
-            .replace(Regex("""\b(vi|6th)\b"""), "6")
-            .replace(Regex("""\b(iv|4th)\b"""), "4")
-            .replace(Regex("""\b(v|5th)\b"""), "5")
-            .replace(Regex("""\b(iii|3rd)\b"""), "3")
-            .replace(Regex("""\b(ii|2nd)\b"""), "2")
-            .replace(Regex("""\b(ix|9th)\b"""), "9")
-            .replace(Regex("""\b(x|10th)\b"""), "10")
+        var out = str.lowercase(Locale.US)
+        for ((rx, repl) in NUMERAL_RULES) {
+            out = out.replace(rx, repl)
+        }
+        return out
     }
 
     fun extractSequelTag(str: String): String? {
         val norm = normalizeNumerals(str)
-        val partMatch = Regex("""\b(?:part|chapter|volume|vol)\s*(\d+)\b""", RegexOption.IGNORE_CASE).find(norm)
+        val partMatch = SEQUEL_PART_REGEX.find(norm)
         if (partMatch != null) return "part${partMatch.groupValues[1]}"
-        val numMatch = Regex("""\b(\d+)\b""").find(norm)
+        val numMatch = STANDALONE_NUM_REGEX.find(norm)
         if (numMatch != null) {
             val g = numMatch.groupValues[1]
             val numVal = g.toIntOrNull()
@@ -311,23 +372,17 @@ object LinkCheckerUtils {
         return normalizeNumerals(str)
             .lowercase(Locale.US)
             .replace("&", " and ")
-            .replace(Regex("""\b(a|an|the)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("[^a-z0-9]"), "")
+            .replace(ARTICLES_REGEX, " ")
+            .replace(NON_ALNUM_REGEX, "")
     }
 
     fun tokenizeCleanForMatch(str: String): List<String> {
         return normalizeNumerals(str)
             .lowercase(Locale.US)
             .replace("&", " and ")
-            .replace(
-                Regex(
-                    """\b(a|an|the|of|in|for|and|to|movie|film|series|hindi|english|tamil|telugu|kannada|malayalam|punjabi|bengali|marathi|urdu|dual|multi|audio|dubbed|org|cleaned?|hq|uncut|remastered|extended|directors?\s*cut|proper|complete|all\s*episodes|season\s*\d+|s\d+|ep\s*\d+|e\d+|full\s*movie|hdrip|webrip|web-?dl|bluray|brrip|dvdrip|hevc|x264|x265|10bit|aac|esubs?)\b""",
-                    RegexOption.IGNORE_CASE
-                ),
-                " "
-            )
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .split(Regex("\\s+"))
+            .replace(TOKEN_NOISE_REGEX, " ")
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
+            .split(MULTI_SPACE_REGEX)
             .filter { it.isNotEmpty() }
     }
 
@@ -597,12 +652,11 @@ object LinkCheckerUtils {
             }
         }
 
-        val digitalQualityRegex = Regex("""\b(web-?dl|web-?rip|hdr-?ip|hd-?rip|bluray|blu-?ray|brrip|br-?rip)\b""", RegexOption.IGNORE_CASE)
-        val postHasDigitalQuality = digitalQualityRegex.containsMatchIn(postTitle)
+        val postHasDigitalQuality = DIGITAL_QUALITY_REGEX.containsMatchIn(postTitle)
         val libQualityName = qualities.firstOrNull { it.id == matched.qualityId }?.name.orEmpty()
         val libMovieLinksStr = matched.movieLinks.joinToString(" ") { "${it.name} ${it.url}" }
         val combinedLibInfo = "$libQualityName ${matched.title} ${matched.description} $libMovieLinksStr".lowercase(Locale.US)
-        val libraryHasDigitalQuality = digitalQualityRegex.containsMatchIn(combinedLibInfo)
+        val libraryHasDigitalQuality = DIGITAL_QUALITY_REGEX.containsMatchIn(combinedLibInfo)
 
         if (postHasDigitalQuality && !libraryHasDigitalQuality) {
             return GalleryAvailabilityResult(
@@ -612,7 +666,7 @@ object LinkCheckerUtils {
             )
         }
 
-        val postHasHindi = Regex("""\b(hindi|hin|dual audio|multi audio|hindi org|hindi clean)\b""", RegexOption.IGNORE_CASE).containsMatchIn(postTitle)
+        val postHasHindi = HINDI_HINT_REGEX.containsMatchIn(postTitle)
         if (postHasHindi) {
             val libLangNames = matched.languageIds.mapNotNull { id -> languages.firstOrNull { it.id == id }?.name }
             val libHasHindi = libLangNames.any { it.contains("hindi", ignoreCase = true) } ||
@@ -623,9 +677,8 @@ object LinkCheckerUtils {
             }
         }
 
-        val lineAudioRegex = Regex("""\b(line audio|hq cam|cam audio)\b""", RegexOption.IGNORE_CASE)
-        val postIsLineAudio = lineAudioRegex.containsMatchIn(postTitle)
-        val libraryHasLineAudio = lineAudioRegex.containsMatchIn(combinedLibInfo)
+        val postIsLineAudio = LINE_AUDIO_REGEX.containsMatchIn(postTitle)
+        val libraryHasLineAudio = LINE_AUDIO_REGEX.containsMatchIn(combinedLibInfo)
         if (!postIsLineAudio && libraryHasLineAudio) {
             return GalleryAvailabilityResult(
                 false, "Missing",
@@ -660,15 +713,14 @@ object LinkCheckerUtils {
     }
 
     fun isDs4kOrSource4k(text: String): Boolean {
-        return Regex("""ds\s*[-_]?\s*4k|downscaled\s*[-_]?\s*4k|4k\s*[-_]?\s*source|4k\s*[-_]?\s*remastered|ds4k|4kds""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(text)
+        return DS4K_REGEX.containsMatchIn(text)
     }
 
     fun isTrue4k(text: String): Boolean {
         val lower = text.lowercase(Locale.US)
         if (lower.contains("2160p") || lower.contains("2160")) return true
         if (isDs4kOrSource4k(lower)) return false
-        return Regex("""\b(4k|uhd|ultra\s*hd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower)
+        return TRUE_4K_REGEX.containsMatchIn(lower)
     }
 
     fun parseQualityCategoryFromText(text: String?): String {
@@ -676,9 +728,7 @@ object LinkCheckerUtils {
         val lower = text.lowercase(Locale.US)
         if (lower.contains("1080p")) return "1080p"
         if (lower.contains("720p")) return "720p"
-        if (lower.contains("480p") || Regex("""\b480p?\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) ||
-            Regex("""\bsd\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower)
-        ) return "480p"
+        if (lower.contains("480p") || P480_REGEX.containsMatchIn(lower) || SD_REGEX.containsMatchIn(lower)) return "480p"
         if (lower.contains("2160p") || lower.contains("2160")) return "2160p"
         if (isTrue4k(lower)) return "2160p"
         return "Other"
@@ -705,8 +755,7 @@ object LinkCheckerUtils {
 
     fun parseSizeInGbFromText(sizeStr: String?): Double {
         if (sizeStr.isNullOrBlank()) return 0.0
-        val match = Regex("""(\d+(?:\.\d+)?)\s*(GB|GIB|MB|MIB|KB|KIB|TB|TIB|G|M|K|T)\b""", RegexOption.IGNORE_CASE).find(sizeStr)
-            ?: return 0.0
+        val match = SIZE_GB_REGEX.find(sizeStr) ?: return 0.0
         val valNum = match.groupValues[1].toDoubleOrNull() ?: return 0.0
         val unit = match.groupValues[2].uppercase(Locale.US)
         return when {
@@ -751,7 +800,7 @@ object LinkCheckerUtils {
             }
         }.trim()
         if (text.isBlank()) return 0L
-        val m = Regex("""([\d.]+)\s*(TB|GB|MB|KB|G|M|K|Bytes|B)?""", RegexOption.IGNORE_CASE).find(text) ?: return 0L
+        val m = SIZE_BYTES_REGEX.find(text) ?: return 0L
         val num = m.groupValues[1].toDoubleOrNull() ?: return 0L
         if (num <= 0.0) return 0L
         val u = m.groupValues[2].uppercase(Locale.US).ifBlank { "MB" }
@@ -773,23 +822,22 @@ object LinkCheckerUtils {
 
     fun isHitX264(h: ExtractedLinkCandidate): Boolean {
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.rawQuality.orEmpty()} ${h.url}".lowercase(Locale.US)
-        return Regex("""\bx264\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
-            !Regex("""\bhybrid\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return X264_WORD_REGEX.containsMatchIn(text) && !HYBRID_WORD_REGEX.containsMatchIn(text)
     }
 
     fun isHitH264OrHybrid(h: ExtractedLinkCandidate): Boolean {
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.rawQuality.orEmpty()} ${h.url}".lowercase(Locale.US)
-        return Regex("""\b(hybrid|h264|h\.264|h265|h\.265)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return H264_HYBRID_REGEX.containsMatchIn(text)
     }
 
     fun isHindiLineHit(h: ExtractedLinkCandidate): Boolean {
         val name = "${h.fileName.orEmpty()} ${h.title}".lowercase(Locale.US)
-        return Regex("""\bhindi\b.*?\bline\b""", RegexOption.IGNORE_CASE).containsMatchIn(name)
+        return HINDI_LINE_REGEX.containsMatchIn(name)
     }
 
     fun isSampleHit(h: ExtractedLinkCandidate): Boolean {
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.url}"
-        return h.isSample || Regex("""\bsample\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return h.isSample || SAMPLE_WORD_REGEX.containsMatchIn(text)
     }
 
     fun isHitZipOrPack(h: ExtractedLinkCandidate): Boolean {
@@ -799,7 +847,7 @@ object LinkCheckerUtils {
         if (optionName.contains("single episode") || optionName.contains("single ep")) return false
         return optionName.contains("zip") || optionName.contains("pack") || optionName.contains("batch") ||
             optionName.contains("complete") || optionName.contains("full season") || optionName.contains("all episodes") ||
-            Regex("""\b(zip|pack|batch)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            PACK_WORD_REGEX.containsMatchIn(text)
     }
 
     fun isHitSingleEpisode(h: ExtractedLinkCandidate): Boolean {
@@ -807,22 +855,22 @@ object LinkCheckerUtils {
         if (h.isSingleEpisode) return true
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.rawQuality.orEmpty()}".lowercase(Locale.US)
         return text.contains("single episode") || text.contains("single ep") ||
-            Regex("""\b(?:episode|ep)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-            Regex("""\be\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+            EP_WORD_NUM_REGEX.containsMatchIn(text) ||
+            E_SHORT_NUM_REGEX.containsMatchIn(text) ||
             h.episode != null
     }
 
     fun getHitSeasonNumber(h: ExtractedLinkCandidate): Int {
         if (h.season != null) return h.season
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.rawQuality.orEmpty()} ${h.headingText.orEmpty()}".lowercase(Locale.US)
-        val m = Regex("""\b(?:season|s)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).find(text)
+        val m = SEASON_NUM_HIT_REGEX.find(text)
         return m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
     }
 
     fun getHitEpisodeNumber(h: ExtractedLinkCandidate): Int? {
         if (h.episode != null) return h.episode
         val text = "${h.fileName.orEmpty()} ${h.title}".lowercase(Locale.US)
-        return Regex("""\b(?:episode|ep|e)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return EP_ANY_HIT_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     fun isSeriesPostOrHits(
@@ -833,17 +881,15 @@ object LinkCheckerUtils {
     ): Boolean {
         if (isSeriesHint) return true
         if (isMovieHint) return false
-        if (Regex("""\b(season|seasons|s\d+|series|episodes|tv-shows|tv-series)\b""", RegexOption.IGNORE_CASE).containsMatchIn(pageUrl)) return true
-        if (Regex("""\b(movie|film)\b""", RegexOption.IGNORE_CASE).containsMatchIn(pageUrl) &&
-            !Regex("""\b(season|s\d+|ep\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(pageUrl)
-        ) return false
+        if (SERIES_URL_REGEX.containsMatchIn(pageUrl)) return true
+        if (MOVIE_URL_REGEX.containsMatchIn(pageUrl) && !SERIES_SHORT_REGEX.containsMatchIn(pageUrl)) return false
         if (hits.isEmpty()) return false
         return hits.any { h ->
             val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.rawQuality.orEmpty()} ${h.url}".lowercase(Locale.US)
             text.contains("season") || text.contains("episode") || text.contains("single ep") ||
                 text.contains("single episode") || text.contains("full season") || text.contains("all episodes") ||
-                Regex("""\b(?:s|season)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-                Regex("""\b(?:ep|episode|e)\s*0*(\d+)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+                SEASON_NUM_HIT_REGEX.containsMatchIn(text) ||
+                EP_ANY_HIT_REGEX.containsMatchIn(text) ||
                 h.isPack || h.isSingleEpisode
         }
     }
@@ -851,18 +897,18 @@ object LinkCheckerUtils {
     fun getItemEpisodeInfo(h: ExtractedLinkCandidate): ItemEpisodeInfo {
         val text = "${h.fileName.orEmpty()} ${h.title} ${h.quality.orEmpty()} ${h.seasonEpLabel.orEmpty()} ${h.url}".lowercase(Locale.US)
         val isPack = h.isPack ||
-            Regex("""\b(pack|zip|batch|complete|all\s*episodes|full\s*season)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-            (Regex("""\bseason\s*\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
-                !Regex("""\b(?:episode|ep|e)\s*[-_.]?\s*\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
-                !Regex("""\b\d+\s*(?:st|nd|rd|th)?\s*episode\b""", RegexOption.IGNORE_CASE).containsMatchIn(text))
+            PACK_FULL_REGEX.containsMatchIn(text) ||
+            (SEASON_PLAIN_NUM_REGEX.containsMatchIn(text) &&
+                !EP_FLEX_REGEX.containsMatchIn(text) &&
+                !EP_ORDINAL_REGEX.containsMatchIn(text))
 
         val epNumber = if (isPack) null else {
             h.episode
-                ?: Regex("""\b(?:episode|ep|e)\s*[-_.]?\s*0*(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: Regex("""\b0*(\d{1,3})\s*(?:st|nd|rd|th)?\s*episode\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: EP_FLEX_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: EP_ORDINAL_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
         }
         val seasonNumber = h.season
-            ?: Regex("""\b(?:season|s)\s*[-_.]?\s*0*(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: SEASON_FLEX_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val isEpisode = !isPack && epNumber != null
         val label = when {
             isEpisode && seasonNumber != null -> "S${seasonNumber.toString().padStart(2, '0')}E${epNumber.toString().padStart(2, '0')}"
@@ -877,18 +923,18 @@ object LinkCheckerUtils {
     fun getItemEpisodeInfo(r: LinkCheckResult): ItemEpisodeInfo {
         val text = "${r.fileName.orEmpty()} ${r.qualityLabel.orEmpty()} ${r.url} ${r.finalUrl.orEmpty()} ${r.locationTag.orEmpty()} ${r.locationName.orEmpty()}".lowercase(Locale.US)
         val isPack = r.isFullSeasonZip || r.isFullSeasonMkv ||
-            Regex("""\b(pack|zip|batch|complete|all\s*episodes|full\s*season)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-            (Regex("""\bseason\s*\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
-                !Regex("""\b(?:episode|ep|e)\s*[-_.]?\s*\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
-                !Regex("""\b\d+\s*(?:st|nd|rd|th)?\s*episode\b""", RegexOption.IGNORE_CASE).containsMatchIn(text))
+            PACK_FULL_REGEX.containsMatchIn(text) ||
+            (SEASON_PLAIN_NUM_REGEX.containsMatchIn(text) &&
+                !EP_FLEX_REGEX.containsMatchIn(text) &&
+                !EP_ORDINAL_REGEX.containsMatchIn(text))
 
         val epNumber = if (isPack) null else {
             r.episode
-                ?: Regex("""\b(?:episode|ep|e)\s*[-_.]?\s*0*(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: Regex("""\b0*(\d{1,3})\s*(?:st|nd|rd|th)?\s*episode\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: EP_FLEX_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: EP_ORDINAL_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
         }
         val seasonNumber = r.season
-            ?: Regex("""\b(?:season|s)\s*[-_.]?\s*0*(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: SEASON_FLEX_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val isEpisode = !isPack && epNumber != null
         val label = when {
             isEpisode && seasonNumber != null -> "S${seasonNumber.toString().padStart(2, '0')}E${epNumber.toString().padStart(2, '0')}"

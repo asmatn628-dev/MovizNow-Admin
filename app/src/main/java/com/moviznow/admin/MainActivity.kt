@@ -914,6 +914,7 @@ fun MovizNowAdminRoot(
                             onRunWaterfall = vm::runWaterfallBatchImport,
                             onStopLinkChecker = vm::stopLinkChecker,
                             onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onCancelCatalogLoad = vm::cancelCatalogLoad,
                             onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
                             onOpenBatchReview = vm::openBatchReviewModal,
                             onDismissBatchReview = vm::dismissBatchReviewModal,
@@ -1009,6 +1010,7 @@ fun MovizNowAdminRoot(
                             onRunWaterfall = vm::runWaterfallBatchImport,
                             onStopLinkChecker = vm::stopLinkChecker,
                             onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onCancelCatalogLoad = vm::cancelCatalogLoad,
                             onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
                             onOpenBatchReview = {
                                 vm.openBatchReviewModal()
@@ -1032,6 +1034,7 @@ fun MovizNowAdminRoot(
                             onRunWaterfall = vm::runWaterfallBatchImport,
                             onStopLinkChecker = vm::stopLinkChecker,
                             onLoadCatalogPosts = vm::loadCatalogPosts,
+                            onCancelCatalogLoad = vm::cancelCatalogLoad,
                             onFetchMDriveSubEpisodes = vm::fetchMDriveSubEpisodes,
                             onOpenBatchReview = {
                                 vm.openBatchReviewModal()

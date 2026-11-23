@@ -57,8 +57,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -948,12 +951,22 @@ fun EnhancedCollectionItemsDialog(
     var search by remember { mutableStateOf("") }
     var pickerTab by remember { mutableIntStateOf(0) } // 0 = In Collection (Reorder), 1 = Add from Catalog
 
-    val catalogMap = remember(catalog) { catalog.associateBy { it.id } }
+    val catalogMap by produceState(initialValue = emptyMap<String, ContentItem>(), catalog) {
+        value = withContext(Dispatchers.Default) {
+            catalog.associateBy { it.id }
+        }
+    }
     val selectedSet = remember(orderedIds) { orderedIds.toSet() }
-    val filteredCatalog = remember(catalog, search) {
-        val q = search.trim().lowercase()
-        if (q.isEmpty()) catalog else catalog.filter {
-            it.title.lowercase().contains(q) || it.year.toString().contains(q)
+    val filteredCatalog by produceState(initialValue = emptyList<ContentItem>(), catalog, search, pickerTab) {
+        value = if (pickerTab != 1) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                val q = search.trim().lowercase()
+                if (q.isEmpty()) catalog else catalog.filter {
+                    it.title.lowercase().contains(q) || it.year.toString().contains(q)
+                }
+            }
         }
     }
 

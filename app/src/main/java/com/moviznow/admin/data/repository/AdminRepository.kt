@@ -1389,7 +1389,12 @@ class AdminRepository {
 
         if (newStatus == "approved") {
             val orderType = targetOrder?.get("type")?.toString() ?: "membership"
-            ApiClient.notifyOrderApproved(userId, orderId, orderType, computedExpiry ?: data["expiryDate"]?.toString())
+            val emailExpiry = if (orderType.equals("membership", ignoreCase = true)) {
+                computedExpiry ?: data["expiryDate"]?.toString()
+            } else {
+                null
+            }
+            ApiClient.notifyOrderApproved(userId, orderId, orderType, emailExpiry)
         }
     }
 
@@ -2445,20 +2450,32 @@ class AdminRepository {
             for ((nid, raw) in items) {
                 val m = raw as? Map<String, Any?> ?: continue
                 val resolvedId = m["id"]?.toString()?.ifBlank { nid } ?: nid
+                val parsedTargetIds = ((m["targetUserIds"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()).ifEmpty {
+                    m["targetUserId"]?.toString()?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList()
+                }
+                val resolvedTitle = m["title"]?.toString().orEmpty()
+                val resolvedBody = (m["body"] ?: m["message"])?.toString().orEmpty()
+                val resolvedButtonUrl = (m["buttonUrl"] ?: m["link"])?.toString()
+                val isFcmDisabled = (m["isFcmDisabled"] as? Boolean) ?: false
+                val parsedSendFcm = (m["sendFcm"] as? Boolean) ?: !isFcmDisabled
+                val parsedSendEmail = (m["sendEmail"] as? Boolean) ?: false
                 val parsed = AppNotification(
                     id = resolvedId,
-                    title = m["title"]?.toString().orEmpty(),
-                    body = m["body"]?.toString().orEmpty(),
+                    title = resolvedTitle,
+                    body = resolvedBody,
                     contentId = m["contentId"]?.toString(),
                     posterUrl = m["posterUrl"]?.toString(),
                     type = m["type"]?.toString() ?: "custom",
                     targetAudience = m["targetAudience"]?.toString() ?: "all",
-                    targetUserIds = (m["targetUserIds"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
+                    targetUserIds = parsedTargetIds,
                     targetUserNames = (m["targetUserNames"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
                     buttonLabel = m["buttonLabel"]?.toString(),
-                    buttonUrl = m["buttonUrl"]?.toString(),
+                    buttonUrl = resolvedButtonUrl,
                     createdAt = m["createdAt"]?.toString().orEmpty(),
-                    createdBy = m["createdBy"]?.toString().orEmpty()
+                    createdBy = m["createdBy"]?.toString().orEmpty(),
+                    sendFcm = parsedSendFcm,
+                    sendEmail = parsedSendEmail,
+                    isFcmDisabled = isFcmDisabled
                 )
                 if (!dedup.containsKey(resolvedId)) {
                     dedup[resolvedId] = parsed
@@ -2479,7 +2496,13 @@ class AdminRepository {
         val chunkLimit = 500
         val id = notification.id.ifBlank { "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}" }
         val createdAt = notification.createdAt.ifBlank { ChunkCodec.getNowUtcIso() }
-        val finalNotif = notification.copy(id = id, createdAt = createdAt)
+        val finalNotif = notification.copy(
+            id = id,
+            createdAt = createdAt,
+            sendFcm = sendFcm,
+            sendEmail = sendEmail,
+            isFcmDisabled = !sendFcm
+        )
 
         val serialized = buildMap<String, Any> {
             put("id", finalNotif.id)
@@ -2487,19 +2510,22 @@ class AdminRepository {
             put("body", finalNotif.body)
             put("type", finalNotif.type)
             put("targetAudience", finalNotif.targetAudience)
-            if (finalNotif.targetUserIds.isNotEmpty()) {
+            if (finalNotif.targetAudience == "specific" && finalNotif.targetUserIds.isNotEmpty()) {
                 put("targetUserIds", finalNotif.targetUserIds)
                 if (finalNotif.targetUserIds.size == 1) {
                     put("targetUserId", finalNotif.targetUserIds.first())
                 }
             }
-            if (finalNotif.targetUserNames.isNotEmpty()) put("targetUserNames", finalNotif.targetUserNames)
+            if (finalNotif.targetAudience == "specific" && finalNotif.targetUserNames.isNotEmpty()) {
+                put("targetUserNames", finalNotif.targetUserNames)
+            }
             finalNotif.contentId?.takeIf { it.isNotBlank() }?.let { put("contentId", it) }
             finalNotif.posterUrl?.takeIf { it.isNotBlank() }?.let { put("posterUrl", it) }
             finalNotif.buttonLabel?.takeIf { it.isNotBlank() }?.let { put("buttonLabel", it) }
             finalNotif.buttonUrl?.takeIf { it.isNotBlank() }?.let { put("buttonUrl", it) }
             put("sendFcm", sendFcm)
             put("sendEmail", sendEmail)
+            put("isFcmDisabled", !sendFcm)
             put("createdAt", finalNotif.createdAt)
             put("createdBy", finalNotif.createdBy)
         }

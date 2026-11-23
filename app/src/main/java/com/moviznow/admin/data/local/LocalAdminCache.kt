@@ -527,6 +527,9 @@ object LocalAdminCache {
                     targetUserNames = jsonArrToList(o.optJSONArray("targetUserNames")),
                     buttonLabel = o.optString("buttonLabel").takeIf { it.isNotBlank() && it != "null" },
                     buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
+                    sendFcm = o.optBoolean("sendFcm", !o.optBoolean("isFcmDisabled", false)),
+                    sendEmail = o.optBoolean("sendEmail", false),
+                    isFcmDisabled = o.optBoolean("isFcmDisabled", false),
                     createdAt = o.optString("createdAt"),
                     createdBy = o.optString("createdBy")
                 )
@@ -549,6 +552,9 @@ object LocalAdminCache {
                 put("targetUserNames", JSONArray(n.targetUserNames))
                 if (!n.buttonLabel.isNullOrBlank()) put("buttonLabel", n.buttonLabel)
                 if (!n.buttonUrl.isNullOrBlank()) put("buttonUrl", n.buttonUrl)
+                put("sendFcm", n.sendFcm)
+                put("sendEmail", n.sendEmail)
+                put("isFcmDisabled", n.isFcmDisabled)
                 put("createdAt", n.createdAt)
                 put("createdBy", n.createdBy)
             })

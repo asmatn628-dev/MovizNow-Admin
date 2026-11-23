@@ -18,6 +18,7 @@ import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Episode
+import com.moviznow.admin.data.model.ExpiryCheckResult
 import com.moviznow.admin.data.model.ExtractedLinkCandidate
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.Genre
@@ -144,12 +145,14 @@ data class AdminUiState(
     val linkCheckerLogs: List<String> = emptyList(),
     val catalogPosts: List<CatalogPostItem> = emptyList(),
     val isLoadingCatalog: Boolean = false,
+    val catalogError: String? = null,
     val catalogTotalFound: Int = 0,
     val catalogTotalPages: Int = 1,
     val catalogHasMore: Boolean = false,
     val catalogCurrentPage: Int = 1,
     val catalogActiveProvider: String = "FilmyGo",
     val catalogActiveQuery: String = "",
+    val catalogAutoOpenExplorerSeq: Int = 0,
     val batchReviewItems: List<BatchReviewItem> = emptyList(),
     val showBatchReviewModal: Boolean = false,
 
@@ -196,6 +199,7 @@ data class AdminUiState(
     val isSendingContentEmail: Boolean = false,
     val isRunningExpiryCheck: Boolean = false,
     val lastExpiryCheckSummary: String? = null,
+    val lastExpiryCheckResult: ExpiryCheckResult? = null,
     val isSendingUserEmail: Boolean = false,
     val isSendingUserPush: Boolean = false,
     val isResettingPassword: Boolean = false,
@@ -203,6 +207,7 @@ data class AdminUiState(
     val isCreatingUser: Boolean = false,
     val isCheckingFcm: Boolean = false,
     val isTestingSmtp: Boolean = false,
+    val lastSmtpTestResult: Pair<Boolean, String>? = null,
     val isRegisteringFcm: Boolean = false,
     val processingOrderIds: Set<String> = emptySet(),
     val busyActionKeys: Set<String> = emptySet()
@@ -323,6 +328,7 @@ class AdminViewModel(
     val uiState: StateFlow<AdminUiState> = _uiState.asStateFlow()
     private var scanJob: Job? = null
     private var linkCheckerJob: Job? = null
+    private var catalogLoadJob: Job? = null
 
     private data class OrderDeepLinkRequest(
         val orderId: String,
@@ -1219,9 +1225,11 @@ class AdminViewModel(
                         if (u != null) {
                             launch {
                                 runCatching {
+                                    val resolvedEmail = (fields["email"]?.toString() ?: u.email)
+                                        .takeIf { ChunkCodec.isValidGmailAddress(it) }
                                     ApiClient.notifyMembershipUpdate(
                                         userId = uid,
-                                        userEmail = fields["email"]?.toString() ?: u.email,
+                                        userEmail = resolvedEmail,
                                         userDisplayName = fields["displayName"]?.toString() ?: u.displayName,
                                         newExpiryDate = newExp,
                                         previousExpiryDate = null,
@@ -1934,22 +1942,24 @@ class AdminViewModel(
         user: UserProfile,
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
-        if (user.email.isBlank() || user.email.endsWith("@moviznow.com")) {
-            val msg = "No valid Gmail/email on this account"
+        if (!ChunkCodec.isValidGmailAddress(user.email)) {
+            val msg = "No valid Gmail address on this account"
             showToast(msg)
             onComplete?.invoke(false, msg)
             return
         }
         if (_uiState.value.isSendingUserEmail) return
+        val effectiveStatus = ChunkCodec.computeEffectiveMembershipStatus(user)
+        val effectiveExpiry = user.expiryDate?.takeIf { it.isNotBlank() } ?: "Lifetime"
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingUserEmail = true) }
             ApiClient.sendUserStatusEmail(
                 userId = user.uid,
-                email = user.email,
+                email = user.email.trim(),
                 displayName = user.effectiveName,
-                status = user.status,
+                status = effectiveStatus,
                 role = user.role,
-                expiryDate = user.expiryDate
+                expiryDate = effectiveExpiry
             ).onSuccess { json ->
                 _uiState.update { it.copy(isSendingUserEmail = false) }
                 val msg = json.optString("message").ifBlank { "Status email sent to ${user.email}" }
@@ -1971,16 +1981,17 @@ class AdminViewModel(
     ) {
         if (_uiState.value.isSendingUserPush) return
         val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Admin"
+        val effectiveStatus = ChunkCodec.computeEffectiveMembershipStatus(user)
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingUserPush = true) }
             ApiClient.notifyMembershipUpdate(
                 userId = user.uid,
-                userEmail = user.email.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com") },
+                userEmail = user.email.takeIf { ChunkCodec.isValidGmailAddress(it) },
                 userDisplayName = user.effectiveName,
                 newExpiryDate = user.expiryDate,
                 previousExpiryDate = previousExpiryDate,
                 role = user.role,
-                status = user.status,
+                status = effectiveStatus,
                 adminName = adminName
             ).onSuccess { json ->
                 _uiState.update { it.copy(isSendingUserPush = false) }
@@ -2002,8 +2013,8 @@ class AdminViewModel(
         messageBody: String,
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
-        if (user.email.isBlank() || user.email.endsWith("@moviznow.com")) {
-            val msg = "No valid email address on this user account"
+        if (!ChunkCodec.isValidGmailAddress(user.email)) {
+            val msg = "No valid Gmail address on this user account"
             showToast(msg)
             onComplete?.invoke(false, msg)
             return
@@ -2026,7 +2037,8 @@ class AdminViewModel(
                 recipientEmails = listOf(user.email.trim()),
                 targetUserIds = listOf(user.uid),
                 isManual = true,
-                smtpSettings = emailSettings
+                smtpSettings = emailSettings,
+                explicitEmptyTargets = true
             ).onSuccess { json ->
                 _uiState.update { it.copy(isSendingUserEmail = false) }
                 val msg = json.optString("message").ifBlank { "Custom email sent to ${user.email}" }
@@ -2059,7 +2071,7 @@ class AdminViewModel(
         if (_uiState.value.isSendingUserPush) return
         val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
         val emailSettings = _uiState.value.appSettings.emailSettings
-        val canEmail = alsoSendEmail && user.email.isNotBlank() && !user.email.endsWith("@moviznow.com")
+        val canEmail = alsoSendEmail && ChunkCodec.isValidGmailAddress(user.email)
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingUserPush = true) }
             try {
@@ -2072,7 +2084,10 @@ class AdminViewModel(
                     targetUserNames = listOf(user.effectiveName),
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
-                    createdBy = adminEmail
+                    createdBy = adminEmail,
+                    sendFcm = true,
+                    sendEmail = canEmail,
+                    isFcmDisabled = false
                 )
                 val saved = runCatching {
                     repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = canEmail)
@@ -2103,6 +2118,7 @@ class AdminViewModel(
                     parts.add("Push err: ${err.message}")
                 }
 
+                var emailOk = true
                 if (canEmail) {
                     ApiClient.sendMovieEmailNotification(
                         movieTitle = title.trim(),
@@ -2112,14 +2128,16 @@ class AdminViewModel(
                         recipientEmails = listOf(user.email.trim()),
                         targetUserIds = listOf(user.uid),
                         isManual = true,
-                        smtpSettings = emailSettings
+                        smtpSettings = emailSettings,
+                        explicitEmptyTargets = true
                     ).onSuccess {
                         parts.add("Email sent")
                     }.onFailure { err ->
+                        emailOk = false
                         parts.add("Email err: ${err.message}")
                     }
                 }
-                val ok = fcmRes.isSuccess
+                val ok = fcmRes.isSuccess && emailOk
                 val summary = parts.joinToString(" • ").ifBlank { "Notification sent to ${user.effectiveName}" }
                 _uiState.update { it.copy(isSendingUserPush = false) }
                 showToast(summary)
@@ -4028,19 +4046,49 @@ class AdminViewModel(
         val st = _uiState.value
         val typeLabel = if (content.type == "series") "Series" else "Movie"
         val langNames = content.languageIds.mapNotNull { lid -> st.languages.find { it.id == lid }?.name }
-        val languageText = if (langNames.isNotEmpty()) "${langNames.joinToString("/")} " else ""
-        val secondTitleText = content.secondTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val pickedLang = when {
+            langNames.size > 1 -> langNames[1]
+            langNames.size == 1 -> langNames[0]
+            else -> ""
+        }
+        val languageText = if (pickedLang.isNotBlank()) "$pickedLang " else ""
+        val sec = content.secondTitle?.trim().orEmpty()
+        val secondTitleText = if (sec.isNotBlank() &&
+            !sec.equals(content.title.trim(), ignoreCase = true) &&
+            ChunkCodec.isRomanized(sec)
+        ) " – $sec" else ""
         val yearText = if (content.year > 0) " (${content.year})" else ""
         val title = "🎬 New $languageText$typeLabel Added: ${content.title}$secondTitleText$yearText"
 
         val genreNames = content.genreIds.mapNotNull { gid -> st.genres.find { it.id == gid }?.name }
-        val qualityName = st.qualities.find { it.id == content.qualityId }?.name ?: "HD"
-        val body = if (genreNames.isNotEmpty()) {
-            "${genreNames.joinToString(", ")} $typeLabel in $qualityName"
-        } else {
-            "Watch or download $typeLabel in $qualityName on MovizNow!"
+        val qualityName = st.qualities.find { it.id == content.qualityId }?.name.orEmpty()
+        val body = when {
+            genreNames.isNotEmpty() -> {
+                val qualSuffix = if (qualityName.isNotBlank()) " in $qualityName" else ""
+                "${genreNames.joinToString(", ")} $typeLabel$qualSuffix"
+            }
+            content.description.isNotBlank() -> content.description.take(100)
+            else -> {
+                val qualSuffix = if (qualityName.isNotBlank()) " In $qualityName" else ""
+                "Watch or download $typeLabel$qualSuffix on MovizNow!"
+            }
         }
         return title to body
+    }
+
+    private suspend fun resolveContentEmailDescription(content: ContentItem, seedDescription: String? = null): String {
+        val initial = seedDescription?.trim()?.takeIf { it.isNotBlank() }
+            ?: content.description.trim().takeIf { it.isNotBlank() }
+        if (initial != null) return initial
+        val imdbMatch = content.imdbLink?.let { Regex("tt\\d+").find(it)?.value }
+        if (!imdbMatch.isNullOrBlank()) {
+            val fromImdb = ApiClient.masterFetchByImdb(imdbMatch, content.type)
+                .getOrNull()?.overview?.trim()?.takeIf { it.isNotBlank() }
+            if (fromImdb != null) return fromImdb
+        }
+        val fromTmdb = ApiClient.searchTmdb(content.title, if (content.type == "series") "tv" else "movie", content.year)
+            .getOrNull()?.firstOrNull()?.overview?.trim()?.takeIf { it.isNotBlank() }
+        return fromTmdb.orEmpty()
     }
 
     fun sendContentPushAlert(
@@ -4057,6 +4105,7 @@ class AdminViewModel(
         val finalBody = customBody?.trim()?.takeIf { it.isNotBlank() } ?: defaultBody
         val buttonUrl = "/${if (content.type == "series") "series" else "movie"}/${content.id}"
         val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
+        val willSendEmail = alsoSendEmail && targetAudience != "guests"
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingContentPush = true) }
@@ -4066,14 +4115,17 @@ class AdminViewModel(
                     body = finalBody,
                     contentId = content.id,
                     posterUrl = content.posterUrl.ifBlank { null },
-                    type = "new_content",
+                    type = content.type,
                     targetAudience = targetAudience,
                     buttonLabel = "Watch Now",
                     buttonUrl = buttonUrl,
-                    createdBy = adminEmail
+                    createdBy = adminEmail,
+                    sendFcm = true,
+                    sendEmail = willSendEmail,
+                    isFcmDisabled = false
                 )
                 val saved = runCatching {
-                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = alsoSendEmail)
+                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = willSendEmail)
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { st ->
@@ -4094,10 +4146,11 @@ class AdminViewModel(
                     buttonLabel = "Watch Now",
                     buttonUrl = buttonUrl,
                     sendFcm = true,
-                    sendEmail = alsoSendEmail
+                    sendEmail = willSendEmail
                 )
 
                 val summaryParts = mutableListOf<String>()
+                var allOk = fcmRes.isSuccess
                 fcmRes.onSuccess { json ->
                     val okCount = json.optInt("successCount", 0)
                     summaryParts.add(if (okCount > 0) "Push sent ($okCount)" else "Push broadcast sent")
@@ -4106,35 +4159,40 @@ class AdminViewModel(
                 }
 
                 if (alsoSendEmail) {
-                    val recipients = _uiState.value.users.filter {
-                        it.email.isNotBlank() &&
-                            !it.email.endsWith("@moviznow.com") &&
-                            it.emailNotificationsEnabled &&
-                            !it.emailNotificationsDisabled &&
-                            !it.isEmailUnsubscribed &&
-                            it.status != "deleted"
-                    }.sortedBy { it.lastActive ?: "" }.take(50)
-
-                    if (recipients.isNotEmpty()) {
-                        val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
-                        ApiClient.sendMovieEmailNotification(
-                            movieTitle = content.title,
-                            secondTitle = content.secondTitle,
-                            moviePoster = content.posterUrl,
-                            movieDescription = content.description.ifBlank { finalBody },
-                            contentId = content.id,
-                            contentType = content.type,
-                            year = content.year,
-                            quality = qualName,
-                            recipientEmails = recipients.map { it.email },
-                            targetUserIds = recipients.map { it.uid },
-                            isManual = true,
-                            smtpSettings = _uiState.value.appSettings.emailSettings
-                        ).onSuccess { json ->
-                            val cnt = json.optInt("count", recipients.size)
-                            summaryParts.add("Email sent to $cnt")
-                        }.onFailure { err ->
-                            summaryParts.add("Email error: ${err.message}")
+                    if (targetAudience == "guests") {
+                        summaryParts.add("Email skipped (Guests have no email)")
+                    } else {
+                        val recipients = ChunkCodec.selectLeastActiveEmailUsers(
+                            users = _uiState.value.users,
+                            limit = 50,
+                            requireNewContentPref = true
+                        )
+                        if (recipients.isNotEmpty()) {
+                            val emailDesc = resolveContentEmailDescription(content).ifBlank { finalBody }
+                            val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
+                            ApiClient.sendMovieEmailNotification(
+                                movieTitle = content.title,
+                                secondTitle = content.secondTitle,
+                                moviePoster = content.posterUrl,
+                                movieDescription = emailDesc,
+                                contentId = content.id,
+                                contentType = content.type,
+                                year = content.year,
+                                quality = qualName,
+                                recipientEmails = recipients.map { it.email.trim() },
+                                targetUserIds = recipients.map { it.uid },
+                                isManual = true,
+                                smtpSettings = _uiState.value.appSettings.emailSettings,
+                                explicitEmptyTargets = true
+                            ).onSuccess { json ->
+                                val cnt = json.optInt("count", recipients.size)
+                                summaryParts.add("Email sent to $cnt")
+                            }.onFailure { err ->
+                                allOk = false
+                                summaryParts.add("Email error: ${err.message}")
+                            }
+                        } else {
+                            summaryParts.add("No eligible emails")
                         }
                     }
                 }
@@ -4142,7 +4200,7 @@ class AdminViewModel(
                 val msg = summaryParts.joinToString(" • ").ifBlank { "Push notification sent for ${content.title}" }
                 _uiState.update { it.copy(isSendingContentPush = false) }
                 showToast(msg)
-                onComplete?.invoke(fcmRes.isSuccess, msg)
+                onComplete?.invoke(allOk, msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSendingContentPush = false) }
                 val msg = "Push failed: ${e.message}"
@@ -4167,21 +4225,12 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingContentEmail = true) }
             try {
-                var description = customDescription?.takeIf { it.isNotBlank() } ?: content.description
-                if (description.isBlank()) {
-                    val match = ApiClient.searchTmdb(content.title, if (content.type == "series") "tv" else "movie")
-                        .getOrNull()?.firstOrNull()
-                    if (match != null && match.overview.isNotBlank()) description = match.overview
-                }
-                val eligible = _uiState.value.users.filter {
-                    it.email.isNotBlank() &&
-                        !it.email.endsWith("@moviznow.com") &&
-                        it.emailNotificationsEnabled &&
-                        !it.emailNotificationsDisabled &&
-                        !it.isEmailUnsubscribed &&
-                        it.status != "deleted"
-                }
-                val recipients = if (allSubscribers) eligible else eligible.sortedBy { it.lastActive ?: "" }.take(50)
+                val description = resolveContentEmailDescription(content, customDescription)
+                val recipients = ChunkCodec.selectLeastActiveEmailUsers(
+                    users = _uiState.value.users,
+                    limit = if (allSubscribers) 0 else 50,
+                    requireNewContentPref = true
+                )
                 if (recipients.isEmpty()) {
                     _uiState.update { it.copy(isSendingContentEmail = false) }
                     val msg = "No eligible email subscribers found"
@@ -4190,32 +4239,49 @@ class AdminViewModel(
                     return@launch
                 }
                 val qualName = _uiState.value.qualities.find { it.id == content.qualityId }?.name
-                ApiClient.sendMovieEmailNotification(
-                    movieTitle = content.title,
-                    secondTitle = content.secondTitle,
-                    moviePoster = content.posterUrl,
-                    movieDescription = description,
-                    contentId = content.id,
-                    contentType = content.type,
-                    year = content.year,
-                    quality = qualName,
-                    recipientEmails = recipients.map { it.email },
-                    targetUserIds = recipients.map { it.uid },
-                    customMessage = customMessage?.trim()?.takeIf { it.isNotBlank() },
-                    isManual = true,
-                    smtpSettings = _uiState.value.appSettings.emailSettings
-                ).onSuccess { json ->
-                    _uiState.update { it.copy(isSendingContentEmail = false) }
-                    val sentCount = json.optInt("count", recipients.size)
-                    val msg = json.optString("message").ifBlank { "Email alert sent to $sentCount subscriber(s)" }
-                    showToast(msg)
-                    onComplete?.invoke(true, msg)
-                }.onFailure { err ->
-                    _uiState.update { it.copy(isSendingContentEmail = false) }
-                    val msg = err.message ?: "Email alert failed"
-                    showToast("Email alert failed: $msg")
-                    onComplete?.invoke(false, msg)
+                val batches = recipients.chunked(50)
+                var totalSent = 0
+                var failedBatches = 0
+                var lastError: String? = null
+
+                for (batch in batches) {
+                    ApiClient.sendMovieEmailNotification(
+                        movieTitle = content.title,
+                        secondTitle = content.secondTitle,
+                        moviePoster = content.posterUrl,
+                        movieDescription = description,
+                        contentId = content.id,
+                        contentType = content.type,
+                        year = content.year,
+                        quality = qualName,
+                        recipientEmails = batch.map { it.email.trim() },
+                        targetUserIds = batch.map { it.uid },
+                        customMessage = customMessage?.trim()?.takeIf { it.isNotBlank() },
+                        isManual = true,
+                        smtpSettings = _uiState.value.appSettings.emailSettings,
+                        explicitEmptyTargets = true
+                    ).onSuccess { json ->
+                        totalSent += json.optInt("count", batch.size)
+                    }.onFailure { err ->
+                        failedBatches++
+                        lastError = err.message
+                    }
                 }
+
+                _uiState.update { it.copy(isSendingContentEmail = false) }
+                val ok = failedBatches == 0
+                val msg = when {
+                    failedBatches == 0 && batches.size > 1 ->
+                        "Email alert sent to $totalSent subscriber(s) across ${batches.size} batches"
+                    failedBatches == 0 ->
+                        "Email alert sent to $totalSent subscriber(s)"
+                    totalSent > 0 ->
+                        "Partial send: $totalSent sent, $failedBatches batch(es) failed (${lastError ?: "error"})"
+                    else ->
+                        lastError ?: "Email alert failed"
+                }
+                showToast(msg)
+                onComplete?.invoke(ok, msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSendingContentEmail = false) }
                 val msg = e.message ?: "Email alert failed"
@@ -4276,11 +4342,21 @@ class AdminViewModel(
 
     // ==================== LINKCHECKERMODAL, WATERFALL & CATALOG EXPLORER ====================
 
+    fun cancelCatalogLoad() {
+        catalogLoadJob?.cancel()
+        catalogLoadJob = null
+        _uiState.update { it.copy(isLoadingCatalog = false) }
+    }
+
     fun loadCatalogPosts(provider: String, query: String, page: Int = 1) {
-        viewModelScope.launch {
+        catalogLoadJob?.cancel()
+        catalogLoadJob = viewModelScope.launch {
+            val prevProvider = _uiState.value.catalogActiveProvider
             _uiState.update {
                 it.copy(
                     isLoadingCatalog = true,
+                    catalogError = null,
+                    catalogPosts = if (!prevProvider.equals(provider, ignoreCase = true)) emptyList() else it.catalogPosts,
                     catalogActiveProvider = provider,
                     catalogActiveQuery = query,
                     catalogCurrentPage = page.coerceAtLeast(1)
@@ -4300,6 +4376,7 @@ class AdminViewModel(
                 _uiState.update {
                     it.copy(
                         isLoadingCatalog = false,
+                        catalogError = null,
                         catalogPosts = matched,
                         catalogTotalFound = paged.totalFound,
                         catalogTotalPages = paged.totalPages,
@@ -4310,36 +4387,44 @@ class AdminViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoadingCatalog = false) }
-                showToast("Catalog load error: ${err.message}")
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load $provider catalog"
+                _uiState.update {
+                    it.copy(
+                        isLoadingCatalog = false,
+                        catalogError = msg
+                    )
+                }
+                showToast("Catalog load error: $msg")
             }
         }
     }
 
-    private fun matchCatalogPostsAgainstLibrary(posts: List<CatalogPostItem>): List<CatalogPostItem> {
-        val stVal = _uiState.value
-        val titleIndex = LinkCheckerUtils.buildContentTitleIndex(stVal.contentList)
-        return posts.map { post ->
-            val avail = LinkCheckerUtils.checkGalleryAvailability(
-                postTitle = post.title,
-                contentList = stVal.contentList,
-                qualities = stVal.qualities,
-                languages = stVal.languages,
-                titleIndex = titleIndex
-            )
-            post.copy(
-                isAvailableInLibrary = avail.isAvailable,
-                matchedContentId = avail.matchedContent?.id,
-                matchedContentTitle = avail.matchedContent?.title,
-                availabilityReason = avail.reason,
-                availabilityBadge = avail.badgeLabel,
-                matchedContentYear = avail.matchedContent?.year,
-                parsedTitle = avail.parsed.title.takeIf { it.isNotBlank() } ?: post.parsedTitle,
-                parsedSeason = avail.parsed.season ?: post.parsedSeason,
-                parsedEpisode = avail.parsed.episode ?: post.parsedEpisode
-            )
+    private suspend fun matchCatalogPostsAgainstLibrary(posts: List<CatalogPostItem>): List<CatalogPostItem> =
+        withContext(Dispatchers.Default) {
+            val stVal = _uiState.value
+            val titleIndex = LinkCheckerUtils.buildContentTitleIndex(stVal.contentList)
+            posts.map { post ->
+                val avail = LinkCheckerUtils.checkGalleryAvailability(
+                    postTitle = post.title,
+                    contentList = stVal.contentList,
+                    qualities = stVal.qualities,
+                    languages = stVal.languages,
+                    titleIndex = titleIndex
+                )
+                post.copy(
+                    isAvailableInLibrary = avail.isAvailable,
+                    matchedContentId = avail.matchedContent?.id,
+                    matchedContentTitle = avail.matchedContent?.title,
+                    availabilityReason = avail.reason,
+                    availabilityBadge = avail.badgeLabel,
+                    matchedContentYear = avail.matchedContent?.year,
+                    parsedTitle = avail.parsed.title.takeIf { it.isNotBlank() } ?: post.parsedTitle,
+                    parsedSeason = avail.parsed.season ?: post.parsedSeason,
+                    parsedEpisode = avail.parsed.episode ?: post.parsedEpisode
+                )
+            }
         }
-    }
 
     private fun scoreCheckedResult(r: LinkCheckResult, targetContent: ContentItem?): LinkCheckResult {
         val warnings = r.mismatchWarnings.toMutableList()
@@ -4598,11 +4683,13 @@ class AdminViewModel(
                 _uiState.update {
                     it.copy(
                         isRunningLinkChecker = false,
+                        catalogError = null,
                         catalogPosts = matched,
                         catalogTotalFound = unwrapped.totalFound.coerceAtLeast(matched.size),
                         catalogTotalPages = unwrapped.totalPages.coerceAtLeast(1),
                         catalogHasMore = unwrapped.hasMore,
                         catalogCurrentPage = 1,
+                        catalogAutoOpenExplorerSeq = it.catalogAutoOpenExplorerSeq + 1,
                         linkCheckerLogs = it.linkCheckerLogs + "Loaded ${matched.size} posts into Provider Explorer!"
                     )
                 }
@@ -5757,13 +5844,46 @@ class AdminViewModel(
     fun notifyReportedLinkUser(report: ReportedLinkRecord) {
         viewModelScope.launch {
             resolveReportedLink(report)
-            ApiClient.sendNotification(
-                title = "Reported Link Fixed",
-                body = "The link you reported for ${report.contentTitle} (${report.linkName}) has been fixed and updated. Enjoy watching!",
+            val title = "Reported Link Fixed"
+            val body = "The link you reported for ${report.contentTitle} (${report.linkName}) has been fixed and updated. Enjoy watching!"
+            val route = "/${if (report.contentType == "series") "series" else "movie"}/${report.contentId}"
+            val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
+            val notif = AppNotification(
+                title = title,
+                body = body,
+                contentId = report.contentId.takeIf { it.isNotBlank() },
+                type = report.contentType.takeIf { it.isNotBlank() } ?: "custom",
                 targetAudience = "specific",
                 targetUserIds = listOf(report.userId),
-                contentId = report.contentId,
-                contentType = report.contentType
+                targetUserNames = listOf(report.userName),
+                buttonLabel = "Watch Now",
+                buttonUrl = route,
+                createdBy = adminEmail,
+                sendFcm = true,
+                sendEmail = false,
+                isFcmDisabled = false
+            )
+            val saved = runCatching {
+                repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = false)
+            }.getOrNull()
+            if (saved != null) {
+                _uiState.update { st ->
+                    val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
+                    LocalAdminCache.saveNotificationHistory(nextHistory)
+                    st.copy(notificationHistory = nextHistory)
+                }
+            }
+            ApiClient.sendNotification(
+                title = title,
+                body = body,
+                targetAudience = "specific",
+                targetUserIds = listOf(report.userId),
+                contentId = report.contentId.takeIf { it.isNotBlank() },
+                contentType = report.contentType.takeIf { it.isNotBlank() },
+                buttonLabel = "Watch Now",
+                buttonUrl = route,
+                sendFcm = true,
+                sendEmail = false
             ).onSuccess {
                 showToast("Notified ${report.userName} that link is fixed")
             }.onFailure { err ->
@@ -6276,6 +6396,12 @@ class AdminViewModel(
         sendEmail: Boolean,
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
+        if (!sendFcm && !sendEmail) {
+            val msg = "Select at least one delivery method (Push or Email)"
+            showToast(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
         if (title.isBlank() || body.isBlank()) {
             val msg = "Title and message body are required"
             showToast(msg)
@@ -6293,7 +6419,13 @@ class AdminViewModel(
         val st = _uiState.value
         val adminEmail = st.currentAdmin?.email ?: "Admin"
         val userMap = st.users.associateBy { it.uid }
-        val targetNames = targetUserIds.mapNotNull { uid -> userMap[uid]?.effectiveName }
+        val targetNames = if (targetAudience == "specific") {
+            targetUserIds.mapNotNull { uid -> userMap[uid]?.effectiveName }
+        } else emptyList()
+        val cleanContentId = contentId?.takeIf { it.isNotBlank() }
+        val linkedContent = cleanContentId?.let { cid -> st.contentList.find { it.id == cid } }
+        val resolvedType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() } ?: "custom"
+        val effectiveSendEmail = sendEmail && targetAudience != "guests"
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingNotification = true) }
@@ -6301,18 +6433,21 @@ class AdminViewModel(
                 val notif = AppNotification(
                     title = title.trim(),
                     body = body.trim(),
-                    contentId = contentId?.takeIf { it.isNotBlank() },
+                    contentId = cleanContentId,
                     posterUrl = posterUrl?.takeIf { it.isNotBlank() },
-                    type = if (!contentId.isNullOrBlank()) "new_content" else "custom",
+                    type = resolvedType,
                     targetAudience = targetAudience,
-                    targetUserIds = targetUserIds,
+                    targetUserIds = if (targetAudience == "specific") targetUserIds else emptyList(),
                     targetUserNames = targetNames,
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
-                    createdBy = adminEmail
+                    createdBy = adminEmail,
+                    sendFcm = sendFcm,
+                    sendEmail = effectiveSendEmail,
+                    isFcmDisabled = !sendFcm
                 )
                 val saved = runCatching {
-                    repo.saveNotificationToChunks(notif, sendFcm = sendFcm, sendEmail = sendEmail)
+                    repo.saveNotificationToChunks(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { state ->
@@ -6330,14 +6465,14 @@ class AdminViewModel(
                         title = title.trim(),
                         body = body.trim(),
                         targetAudience = targetAudience,
-                        targetUserIds = targetUserIds,
+                        targetUserIds = if (targetAudience == "specific") targetUserIds else emptyList(),
                         posterUrl = posterUrl?.takeIf { it.isNotBlank() },
-                        contentId = contentId?.takeIf { it.isNotBlank() },
-                        contentType = contentType?.takeIf { it.isNotBlank() },
+                        contentId = cleanContentId,
+                        contentType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() },
                         buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                         buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
                         sendFcm = true,
-                        sendEmail = sendEmail
+                        sendEmail = effectiveSendEmail
                     ).onSuccess { json ->
                         val okCount = json.optInt("successCount", 0)
                         parts.add(if (okCount > 0) "Push sent ($okCount)" else "Push sent")
@@ -6350,42 +6485,49 @@ class AdminViewModel(
                 }
 
                 if (sendEmail) {
-                    val targetUsersForEmail = if (targetAudience == "specific") {
-                        targetUserIds.mapNotNull { userMap[it] }.filter {
-                            it.email.isNotBlank() && !it.email.endsWith("@moviznow.com")
-                        }
+                    if (targetAudience == "guests") {
+                        parts.add("Email skipped (Guests have no email addresses)")
                     } else {
-                        st.users.filter {
-                            it.email.isNotBlank() &&
-                                !it.email.endsWith("@moviznow.com") &&
-                                it.emailNotificationsEnabled &&
-                                !it.emailNotificationsDisabled &&
-                                !it.isEmailUnsubscribed &&
-                                it.status != "deleted"
-                        }.sortedBy { it.lastActive ?: "" }.take(50)
-                    }
+                        val requireNewContent = cleanContentId != null
+                        val targetUsersForEmail = if (targetAudience == "specific") {
+                            targetUserIds.mapNotNull { userMap[it] }
+                                .filter { ChunkCodec.isEligibleEmailSubscriber(it, requireNewContentPref = requireNewContent) }
+                                .distinctBy { it.email.trim().lowercase(Locale.US) }
+                        } else {
+                            ChunkCodec.selectLeastActiveEmailUsers(
+                                users = st.users,
+                                limit = 50,
+                                requireNewContentPref = requireNewContent
+                            )
+                        }
 
-                    if (targetUsersForEmail.isNotEmpty()) {
-                        ApiClient.sendMovieEmailNotification(
-                            movieTitle = title.trim(),
-                            moviePoster = posterUrl.orEmpty(),
-                            movieDescription = body.trim(),
-                            customMessage = body.trim(),
-                            contentId = contentId?.takeIf { it.isNotBlank() },
-                            contentType = contentType ?: "movie",
-                            recipientEmails = targetUsersForEmail.map { it.email },
-                            targetUserIds = targetUsersForEmail.map { it.uid },
-                            isManual = true,
-                            smtpSettings = st.appSettings.emailSettings
-                        ).onSuccess { json ->
-                            val cnt = json.optInt("count", targetUsersForEmail.size)
-                            parts.add("Email sent ($cnt)")
-                        }.onFailure { err ->
-                            allOk = false
-                            parts.add("Email failed: ${err.message}")
+                        if (targetUsersForEmail.isNotEmpty()) {
+                            val qualName = linkedContent?.qualityId?.let { qid -> st.qualities.find { it.id == qid }?.name }
+                            ApiClient.sendMovieEmailNotification(
+                                movieTitle = title.trim(),
+                                secondTitle = linkedContent?.secondTitle,
+                                moviePoster = posterUrl.orEmpty(),
+                                movieDescription = body.trim(),
+                                customMessage = body.trim(),
+                                contentId = cleanContentId,
+                                contentType = linkedContent?.type ?: contentType ?: "movie",
+                                year = linkedContent?.year,
+                                quality = qualName,
+                                recipientEmails = targetUsersForEmail.map { it.email.trim() },
+                                targetUserIds = targetUsersForEmail.map { it.uid },
+                                isManual = true,
+                                smtpSettings = st.appSettings.emailSettings,
+                                explicitEmptyTargets = true
+                            ).onSuccess { json ->
+                                val cnt = json.optInt("count", targetUsersForEmail.size)
+                                parts.add("Email sent ($cnt)")
+                            }.onFailure { err ->
+                                allOk = false
+                                parts.add("Email failed: ${err.message}")
+                            }
+                        } else {
+                            parts.add("No eligible emails")
                         }
-                    } else {
-                        parts.add("No eligible emails")
                     }
                 }
 
@@ -6424,7 +6566,7 @@ class AdminViewModel(
     }
 
     fun clearExpiryCheckSummary() {
-        _uiState.update { it.copy(lastExpiryCheckSummary = null) }
+        _uiState.update { it.copy(lastExpiryCheckSummary = null, lastExpiryCheckResult = null) }
     }
 
     fun runExpiryCheck(
@@ -6441,18 +6583,32 @@ class AdminViewModel(
                 force = force,
                 targetUserId = targetUserId
             ).onSuccess { json ->
-                val sent = json.optInt("sentCount", json.optInt("notified", json.optInt("count", 0)))
-                val checked = json.optInt("checkedCount", json.optInt("checked", 0))
-                val rawMsg = json.optString("message").takeIf { it.isNotBlank() }
-                val summary = rawMsg ?: if (checked > 0) {
-                    "Expiry check complete: $sent user(s) notified out of $checked checked"
-                } else {
-                    "Expiry check complete ($sent notified)"
+                val errorsArr = json.optJSONArray("errors")
+                val errorsList = if (errorsArr != null) {
+                    (0 until errorsArr.length()).mapNotNull { idx -> errorsArr.optString(idx).takeIf { it.isNotBlank() } }
+                } else emptyList()
+                val result = ExpiryCheckResult(
+                    totalUsersChecked = json.optInt("totalUsersChecked", 0),
+                    expiredUsersFound = json.optInt("expiredUsersFound", 0),
+                    notificationsSent = json.optInt("notificationsSent", 0),
+                    emailsSent = json.optInt("emailsSent", 0),
+                    fcmSent = json.optInt("fcmSent", 0),
+                    inAppCreated = json.optInt("inAppCreated", 0),
+                    skippedAlreadyNotified = json.optInt("skippedAlreadyNotified", 0),
+                    errors = errorsList
+                )
+                val summary = json.optString("message").takeIf { it.isNotBlank() } ?: buildString {
+                    append("Checked ${result.totalUsersChecked} user(s) • Expired found: ${result.expiredUsersFound}")
+                    append(" • Notified: ${result.notificationsSent}")
+                    append(" (Email ${result.emailsSent}, Push ${result.fcmSent}, In-App ${result.inAppCreated})")
+                    if (result.skippedAlreadyNotified > 0) append(" • Skipped: ${result.skippedAlreadyNotified}")
+                    if (result.errors.isNotEmpty()) append(" • Errors: ${result.errors.size}")
                 }
                 _uiState.update {
                     it.copy(
                         isRunningExpiryCheck = false,
-                        lastExpiryCheckSummary = summary
+                        lastExpiryCheckSummary = summary,
+                        lastExpiryCheckResult = result
                     )
                 }
                 showToast(summary)
@@ -6577,15 +6733,18 @@ class AdminViewModel(
         }
         if (_uiState.value.isTestingSmtp) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isTestingSmtp = true) }
-            ApiClient.testSmtpSettings(toEmail, _uiState.value.appSettings.emailSettings)
-                .onSuccess {
-                    _uiState.update { it.copy(isTestingSmtp = false) }
-                    showToast("Test email sent to $toEmail")
+            _uiState.update { it.copy(isTestingSmtp = true, lastSmtpTestResult = null) }
+            ApiClient.testSmtpSettings(toEmail.trim(), _uiState.value.appSettings.emailSettings)
+                .onSuccess { json ->
+                    val prov = json.optString("provider").takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+                    val msg = json.optString("message").ifBlank { "Test email sent to ${toEmail.trim()}" } + prov
+                    _uiState.update { it.copy(isTestingSmtp = false, lastSmtpTestResult = true to msg) }
+                    showToast(msg)
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isTestingSmtp = false) }
-                    showToast("SMTP test failed: ${err.message}")
+                    val msg = err.message ?: "SMTP test failed"
+                    _uiState.update { it.copy(isTestingSmtp = false, lastSmtpTestResult = false to msg) }
+                    showToast("SMTP test failed: $msg")
                 }
         }
     }

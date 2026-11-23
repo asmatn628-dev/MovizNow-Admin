@@ -226,25 +226,11 @@ fun UsersScreen(
     var langFilter by remember { mutableStateOf("all") } // all | en | ur | ur-roman | not_set
     var hideAnonymousInvalid by remember { mutableStateOf(true) }
 
-    // Modal states (strictly separate View vs Edit modals)
-    var viewingUser by remember { mutableStateOf<UserProfile?>(null) }
-    var editingUser by remember { mutableStateOf<UserProfile?>(null) }
-    var showCreateUserModal by remember { mutableStateOf(false) }
-    var rawFieldsUser by remember { mutableStateOf<UserProfile?>(null) }
-    var passwordResetUser by remember { mutableStateOf<UserProfile?>(null) }
-    var sendEmailUser by remember { mutableStateOf<UserProfile?>(null) }
-    var pushAlertUser by remember { mutableStateOf<UserProfile?>(null) }
-    var assigningUser by remember { mutableStateOf<UserProfile?>(null) }
-    var userToDelete by remember { mutableStateOf<UserProfile?>(null) }
-
-    var showWhitelistModal by remember { mutableStateOf(false) }
-    var showGoogleContactsModal by remember { mutableStateOf(false) }
-    var showChunkMetaModal by remember { mutableStateOf(false) }
-    var showMergeUsersModal by remember { mutableStateOf(false) }
+    // Modal state holder isolated from UsersScreen list composition
+    val modals = remember { UsersModalHolder() }
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUids by remember { mutableStateOf(setOf<String>()) }
-    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     val filteredUsers = remember(
         state.users,
@@ -369,7 +355,7 @@ fun UsersScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { showCreateUserModal = true },
+                        onClick = { modals.showCreateUserModal = true },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -388,7 +374,7 @@ fun UsersScreen(
                     OutlinedButton(
                         onClick = {
                             onLoadWhitelist()
-                            showWhitelistModal = true
+                            modals.showWhitelistModal = true
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
@@ -396,14 +382,14 @@ fun UsersScreen(
                         Text(" Whitelist (${state.whitelistEntries.size})", fontSize = 12.sp)
                     }
                     OutlinedButton(
-                        onClick = { showGoogleContactsModal = true },
+                        onClick = { modals.showGoogleContactsModal = true },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
                         Text(" Google Contacts", fontSize = 12.sp)
                     }
                     OutlinedButton(
-                        onClick = { showMergeUsersModal = true },
+                        onClick = { modals.showMergeUsersModal = true },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
@@ -412,7 +398,7 @@ fun UsersScreen(
                     OutlinedButton(
                         onClick = {
                             onLoadChunkMeta()
-                            showChunkMetaModal = true
+                            modals.showChunkMetaModal = true
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
@@ -630,7 +616,7 @@ fun UsersScreen(
                                     }) { Text("+1M", fontSize = 11.sp, color = MovizColors.Emerald) }
 
                                     OutlinedButton(
-                                        onClick = { showBulkDeleteConfirm = true },
+                                        onClick = { modals.showBulkDeleteConfirm = true },
                                         border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
                                     ) { Text("Delete (${selectedUids.size})", fontSize = 11.sp, color = MovizColors.Red) }
                                 }
@@ -739,11 +725,11 @@ fun UsersScreen(
                         }
                     },
                     onViewDetails = {
-                        viewingUser = user
+                        modals.viewingUser = user
                         onLoadUserReviews(user.uid)
                     },
                     onEditClick = {
-                        editingUser = user
+                        modals.editingUser = user
                     },
                     onFilterManager = { mgrUid -> onSetManagedByFilter(mgrUid) },
                     onSyncSingleContact = { onSyncSingleUserContact(user) },
@@ -753,21 +739,138 @@ fun UsersScreen(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")))
                         }
                     },
-                    onSendEmail = { sendEmailUser = user },
-                    onSendPush = { pushAlertUser = user },
+                    onSendEmail = { modals.sendEmailUser = user },
+                    onSendPush = { modals.pushAlertUser = user },
                     isSyncingContact = "contact_${user.uid}" in state.busyActionKeys,
-                    onAssignContent = { assigningUser = user },
-                    onPasswordReset = { passwordResetUser = user },
-                    onDataFields = { rawFieldsUser = user },
-                    onDelete = { userToDelete = user }
+                    onAssignContent = { modals.assigningUser = user },
+                    onPasswordReset = { modals.passwordResetUser = user },
+                    onDataFields = { modals.rawFieldsUser = user },
+                    onDelete = { modals.userToDelete = user }
                 )
             }
         }
     }
 
+    UsersScreenModals(
+        modals = modals,
+        state = state,
+        usersById = usersById,
+        selectedUids = selectedUids,
+        onClearSelection = {
+            selectedUids = emptySet()
+            selectionMode = false
+        },
+        onQueueUserUpdate = onQueueUserUpdate,
+        onToggleWhitelist = onToggleWhitelist,
+        onAdminResetPassword = onAdminResetPassword,
+        onSendStatusEmail = onSendStatusEmail,
+        onSetManagedByFilter = onSetManagedByFilter,
+        onUpdateNotificationPref = onUpdateNotificationPref,
+        onSaveRawField = onSaveRawField,
+        onDeleteRawField = onDeleteRawField,
+        onSaveRawBatch = onSaveRawBatch,
+        onSaveDataFieldsJson = onSaveDataFieldsJson,
+        onCheckFcmRegistry = onCheckFcmRegistry,
+        onMergeTwoUsers = onMergeTwoUsers,
+        onLoadWhitelist = onLoadWhitelist,
+        onAddWhitelistEntry = onAddWhitelistEntry,
+        onRemoveWhitelistEntry = onRemoveWhitelistEntry,
+        onLoadChunkMeta = onLoadChunkMeta,
+        onCleanChunkMeta = onCleanChunkMeta,
+        onMergeChunkMetaDotFields = onMergeChunkMetaDotFields,
+        onSaveChunkMetaRawJson = onSaveChunkMetaRawJson,
+        onDeleteChunkMetaKey = onDeleteChunkMetaKey,
+        onSaveManualContactsToken = onSaveManualContactsToken,
+        onRefreshContactsServerToken = onRefreshContactsServerToken,
+        onDisconnectContacts = onDisconnectContacts,
+        onCompareContacts = onCompareContacts,
+        onToggleContactSelection = onToggleContactSelection,
+        onSyncSelectedContacts = onSyncSelectedContacts,
+        onSyncSingleUserContact = onSyncSingleUserContact,
+        onUpdateMovieRequestStatus = onUpdateMovieRequestStatus,
+        onDeleteMovieRequest = onDeleteMovieRequest,
+        onRunExpiryCheck = onRunExpiryCheck,
+        onShowToast = onShowToast,
+        onSaveNotificationPreferences = onSaveNotificationPreferences,
+        onSendUserEmailRich = onSendUserEmailRich,
+        onSendUserMembershipUpdate = onSendUserMembershipUpdate,
+        onSendUserCustomEmail = onSendUserCustomEmail,
+        onSendUserPush = onSendUserPush,
+        onRunUserExpiryCheck = onRunUserExpiryCheck,
+        onCreateManualUserRich = onCreateManualUserRich,
+        onClaimPendingUserRich = onClaimPendingUserRich,
+        onDeleteUsersRich = onDeleteUsersRich
+    )
+}
+
+private class UsersModalHolder {
+    var viewingUser by mutableStateOf<UserProfile?>(null)
+    var editingUser by mutableStateOf<UserProfile?>(null)
+    var showCreateUserModal by mutableStateOf(false)
+    var rawFieldsUser by mutableStateOf<UserProfile?>(null)
+    var passwordResetUser by mutableStateOf<UserProfile?>(null)
+    var sendEmailUser by mutableStateOf<UserProfile?>(null)
+    var pushAlertUser by mutableStateOf<UserProfile?>(null)
+    var assigningUser by mutableStateOf<UserProfile?>(null)
+    var userToDelete by mutableStateOf<UserProfile?>(null)
+    var showWhitelistModal by mutableStateOf(false)
+    var showGoogleContactsModal by mutableStateOf(false)
+    var showChunkMetaModal by mutableStateOf(false)
+    var showMergeUsersModal by mutableStateOf(false)
+    var showBulkDeleteConfirm by mutableStateOf(false)
+}
+
+@Composable
+private fun UsersScreenModals(
+    modals: UsersModalHolder,
+    state: AdminUiState,
+    usersById: Map<String, UserProfile>,
+    selectedUids: Set<String>,
+    onClearSelection: () -> Unit,
+    onQueueUserUpdate: (String, Map<String, Any?>) -> Unit,
+    onToggleWhitelist: (UserProfile) -> Unit,
+    onAdminResetPassword: (UserProfile, String?, Boolean, Boolean, ((Boolean, String?, String?) -> Unit)?) -> Unit,
+    onSendStatusEmail: (UserProfile) -> Unit,
+    onSetManagedByFilter: (String?) -> Unit,
+    onUpdateNotificationPref: (String, Boolean, String, Boolean) -> Unit,
+    onSaveRawField: (String, String, Any?) -> Unit,
+    onDeleteRawField: (String, String) -> Unit,
+    onSaveRawBatch: (String, Map<String, Any?>, Set<String>) -> Unit,
+    onSaveDataFieldsJson: (String, String) -> Unit,
+    onCheckFcmRegistry: (String) -> Unit,
+    onMergeTwoUsers: (String, String) -> Unit,
+    onLoadWhitelist: () -> Unit,
+    onAddWhitelistEntry: (String, String?) -> Unit,
+    onRemoveWhitelistEntry: (String) -> Unit,
+    onLoadChunkMeta: () -> Unit,
+    onCleanChunkMeta: () -> Unit,
+    onMergeChunkMetaDotFields: () -> Unit,
+    onSaveChunkMetaRawJson: (String) -> Unit,
+    onDeleteChunkMetaKey: (String) -> Unit,
+    onSaveManualContactsToken: (String, String) -> Unit,
+    onRefreshContactsServerToken: () -> Unit,
+    onDisconnectContacts: () -> Unit,
+    onCompareContacts: () -> Unit,
+    onToggleContactSelection: (String) -> Unit,
+    onSyncSelectedContacts: () -> Unit,
+    onSyncSingleUserContact: (UserProfile) -> Unit,
+    onUpdateMovieRequestStatus: (MovieRequestRecord, String) -> Unit,
+    onDeleteMovieRequest: (MovieRequestRecord) -> Unit,
+    onRunExpiryCheck: () -> Unit,
+    onShowToast: (String) -> Unit,
+    onSaveNotificationPreferences: (String, NotificationPreferences, () -> Unit) -> Unit,
+    onSendUserEmailRich: (UserProfile, (Boolean, String) -> Unit) -> Unit,
+    onSendUserMembershipUpdate: (UserProfile, String?, (Boolean, String) -> Unit) -> Unit,
+    onSendUserCustomEmail: (UserProfile, String, String, (Boolean, String) -> Unit) -> Unit,
+    onSendUserPush: (UserProfile, String, String, String?, String?, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onRunUserExpiryCheck: (UserProfile, (Boolean, String) -> Unit) -> Unit,
+    onCreateManualUserRich: (String, String, String?, String?, String, String, String?, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onClaimPendingUserRich: (String, String, String, String?, String?, String, String, String?, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onDeleteUsersRich: (List<String>, (Boolean) -> Unit) -> Unit
+) {
     // Separate User View Modal
-    viewingUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.viewingUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         UserViewModal(
             user = fresh,
             allUsers = state.users,
@@ -775,16 +878,16 @@ fun UsersScreen(
             fcmRegistryInfo = state.fcmRegistryInfo,
             reviews = state.selectedUserReviews,
             isLoadingReviews = state.isLoadingUserReviews,
-            onDismiss = { viewingUser = null },
+            onDismiss = { modals.viewingUser = null },
             onSwitchToEdit = { u ->
-                viewingUser = null
-                editingUser = u
+                modals.viewingUser = null
+                modals.editingUser = u
             },
             onQueueUpdate = onQueueUserUpdate,
             onToggleWhitelist = onToggleWhitelist,
-            onOpenPasswordReset = { passwordResetUser = it },
-            onOpenSendEmail = { sendEmailUser = it },
-            onOpenAssignContent = { assigningUser = it },
+            onOpenPasswordReset = { modals.passwordResetUser = it },
+            onOpenSendEmail = { modals.sendEmailUser = it },
+            onOpenAssignContent = { modals.assigningUser = it },
             onCheckFcmRegistry = onCheckFcmRegistry,
             onUpdateNotificationPref = onUpdateNotificationPref,
             onSaveRawField = onSaveRawField,
@@ -802,23 +905,23 @@ fun UsersScreen(
             isCheckingFcm = state.isCheckingFcm,
             isRunningExpiryCheck = state.isRunningExpiryCheck,
             busyActionKeys = state.busyActionKeys,
-            onOpenPushModal = { pushAlertUser = it },
+            onOpenPushModal = { modals.pushAlertUser = it },
             onRunUserExpiryCheck = { u -> onRunUserExpiryCheck(u) { _, _ -> } }
         )
     }
 
     // Separate User Edit Modal
-    editingUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.editingUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         UserEditModal(
             user = fresh,
             allUsers = state.users,
-            onDismiss = { editingUser = null },
+            onDismiss = { modals.editingUser = null },
             onQueueUpdate = { uid, fields, alsoEmail ->
                 onQueueUserUpdate(uid, fields)
-                editingUser = null
+                modals.editingUser = null
                 if (alsoEmail) {
-                    sendEmailUser = fresh.copy(
+                    modals.sendEmailUser = fresh.copy(
                         displayName = (fields["displayName"] as? String) ?: fresh.displayName,
                         email = (fields["email"] as? String) ?: fresh.email,
                         role = (fields["role"] as? String) ?: fresh.role,
@@ -828,46 +931,46 @@ fun UsersScreen(
                 }
             },
             onToggleWhitelist = onToggleWhitelist,
-            onOpenPasswordReset = { passwordResetUser = it },
-            onOpenAssignContent = { assigningUser = it },
-            onOpenRawFields = { rawFieldsUser = it },
+            onOpenPasswordReset = { modals.passwordResetUser = it },
+            onOpenAssignContent = { modals.assigningUser = it },
+            onOpenRawFields = { modals.rawFieldsUser = it },
             busyActionKeys = state.busyActionKeys
         )
     }
 
     // Create User Modal (with Pending User Claim)
-    if (showCreateUserModal) {
+    if (modals.showCreateUserModal) {
         CreateOrEditUserModal(
             initialUser = null,
             allUsers = state.users,
-            onDismiss = { if (!state.isCreatingUser) showCreateUserModal = false },
+            onDismiss = { if (!state.isCreatingUser) modals.showCreateUserModal = false },
             onCreateUser = { email, name, phone, city, role, status, expiry, conshare ->
                 onCreateManualUserRich(email, name, phone, city, role, status, expiry, conshare) { ok, _ ->
-                    if (ok) showCreateUserModal = false
+                    if (ok) modals.showCreateUserModal = false
                 }
             },
             onClaimPendingUser = { pendingUid, email, name, phone, city, role, status, expiry, conshare ->
                 onClaimPendingUserRich(pendingUid, email, name, phone, city, role, status, expiry, conshare) { ok, _ ->
-                    if (ok) showCreateUserModal = false
+                    if (ok) modals.showCreateUserModal = false
                 }
             },
             onQueueUpdate = { _, _ -> },
             onToggleWhitelist = onToggleWhitelist,
-            onOpenPasswordReset = { passwordResetUser = it },
-            onOpenSendEmail = { sendEmailUser = it },
-            onOpenAssignContent = { assigningUser = it },
-            onOpenRawFields = { rawFieldsUser = it },
+            onOpenPasswordReset = { modals.passwordResetUser = it },
+            onOpenSendEmail = { modals.sendEmailUser = it },
+            onOpenAssignContent = { modals.assigningUser = it },
+            onOpenRawFields = { modals.rawFieldsUser = it },
             isSubmitting = state.isCreatingUser
         )
     }
 
-    rawFieldsUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.rawFieldsUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         UserDataFieldsViewModal(
             user = fresh,
             allContent = state.contentList,
             fcmRegistryInfo = state.fcmRegistryInfo,
-            onDismiss = { rawFieldsUser = null },
+            onDismiss = { modals.rawFieldsUser = null },
             onSaveRawField = onSaveRawField,
             onDeleteRawField = onDeleteRawField,
             onSaveRawBatch = onSaveRawBatch,
@@ -877,25 +980,25 @@ fun UsersScreen(
         )
     }
 
-    passwordResetUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.passwordResetUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         AdminPasswordResetModal(
             user = fresh,
-            onDismiss = { passwordResetUser = null },
+            onDismiss = { modals.passwordResetUser = null },
             onResetPassword = { pw, reqReset, clearPw, onResult ->
                 onAdminResetPassword(fresh, pw, reqReset, clearPw, onResult)
             }
         )
     }
 
-    sendEmailUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.sendEmailUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         SendEmailConfirmModal(
             user = fresh,
-            onDismiss = { sendEmailUser = null },
+            onDismiss = { modals.sendEmailUser = null },
             onConfirmSend = {
                 onSendStatusEmail(fresh)
-                sendEmailUser = null
+                modals.sendEmailUser = null
             },
             isSendingEmail = state.isSendingUserEmail,
             isSendingPush = state.isSendingUserPush,
@@ -905,13 +1008,13 @@ fun UsersScreen(
         )
     }
 
-    pushAlertUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.pushAlertUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         UserPushNotificationModal(
             user = fresh,
             isSendingPush = state.isSendingUserPush,
             isRunningExpiryCheck = state.isRunningExpiryCheck,
-            onDismiss = { pushAlertUser = null },
+            onDismiss = { modals.pushAlertUser = null },
             onSendDirectPush = { t, b, btnLbl, btnUrl, alsoEmail, cb ->
                 onSendUserPush(fresh, t, b, btnLbl, btnUrl, alsoEmail, cb)
             },
@@ -924,34 +1027,34 @@ fun UsersScreen(
         )
     }
 
-    assigningUser?.let { target ->
-        val fresh = state.users.find { it.uid == target.uid } ?: target
+    modals.assigningUser?.let { target ->
+        val fresh = usersById[target.uid] ?: target
         GranularAssignContentModal(
             user = fresh,
             contentList = state.contentList,
-            onDismiss = { assigningUser = null },
+            onDismiss = { modals.assigningUser = null },
             onSave = { ids ->
                 onQueueUserUpdate(fresh.uid, mapOf("assignedContent" to ids))
-                assigningUser = null
+                modals.assigningUser = null
             }
         )
     }
 
-    if (showWhitelistModal) {
+    if (modals.showWhitelistModal) {
         PhoneWhitelistManagerModal(
             entries = state.whitelistEntries,
             users = state.users,
-            onDismiss = { showWhitelistModal = false },
+            onDismiss = { modals.showWhitelistModal = false },
             onRefresh = onLoadWhitelist,
             onAddEntry = onAddWhitelistEntry,
             onRemoveEntry = onRemoveWhitelistEntry
         )
     }
 
-    if (showGoogleContactsModal) {
+    if (modals.showGoogleContactsModal) {
         GoogleContactsCompareModal(
             state = state,
-            onDismiss = { showGoogleContactsModal = false },
+            onDismiss = { modals.showGoogleContactsModal = false },
             onSaveManualToken = onSaveManualContactsToken,
             onRefreshServerToken = onRefreshContactsServerToken,
             onDisconnect = onDisconnectContacts,
@@ -961,12 +1064,12 @@ fun UsersScreen(
         )
     }
 
-    if (showChunkMetaModal) {
+    if (modals.showChunkMetaModal) {
         ChunkMetaDocModal(
             entries = state.chunkMetaEntries,
             rawJson = state.chunkMetaRawJson,
             isLoading = state.isLoadingChunkMeta,
-            onDismiss = { showChunkMetaModal = false },
+            onDismiss = { modals.showChunkMetaModal = false },
             onRefresh = onLoadChunkMeta,
             onCleanLegacy = onCleanChunkMeta,
             onMergeDotFields = onMergeChunkMetaDotFields,
@@ -975,20 +1078,20 @@ fun UsersScreen(
         )
     }
 
-    if (showMergeUsersModal) {
+    if (modals.showMergeUsersModal) {
         MergeTwoUsersDialog(
             users = state.users,
-            onDismiss = { showMergeUsersModal = false },
+            onDismiss = { modals.showMergeUsersModal = false },
             onMerge = { primaryUid, secondaryUid ->
                 onMergeTwoUsers(primaryUid, secondaryUid)
-                showMergeUsersModal = false
+                modals.showMergeUsersModal = false
             }
         )
     }
 
-    if (showBulkDeleteConfirm) {
+    if (modals.showBulkDeleteConfirm) {
         SelectableAlertDialog(
-            onDismissRequest = { if (!state.isDeletingUsers) showBulkDeleteConfirm = false },
+            onDismissRequest = { if (!state.isDeletingUsers) modals.showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedUids.size} Users?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("This permanently deletes the selected accounts from Firebase Auth & Firestore.", color = MovizColors.TextSecondary) },
@@ -998,9 +1101,8 @@ fun UsersScreen(
                         val targets = selectedUids.toList()
                         onDeleteUsersRich(targets) { ok ->
                             if (ok) {
-                                selectedUids = emptySet()
-                                selectionMode = false
-                                showBulkDeleteConfirm = false
+                                onClearSelection()
+                                modals.showBulkDeleteConfirm = false
                             }
                         }
                     },
@@ -1010,14 +1112,14 @@ fun UsersScreen(
                 ) { Text("Delete All") }
             },
             dismissButton = {
-                TextButton(onClick = { showBulkDeleteConfirm = false }, enabled = !state.isDeletingUsers) { Text("Cancel") }
+                TextButton(onClick = { modals.showBulkDeleteConfirm = false }, enabled = !state.isDeletingUsers) { Text("Cancel") }
             }
         )
     }
 
-    userToDelete?.let { target ->
+    modals.userToDelete?.let { target ->
         SelectableAlertDialog(
-            onDismissRequest = { if (!state.isDeletingUsers) userToDelete = null },
+            onDismissRequest = { if (!state.isDeletingUsers) modals.userToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete User?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Permanently delete ${target.effectiveName} (${target.email})?", color = MovizColors.TextSecondary) },
@@ -1025,7 +1127,7 @@ fun UsersScreen(
                 LoadingButton(
                     onClick = {
                         onDeleteUsersRich(listOf(target.uid)) { ok ->
-                            if (ok) userToDelete = null
+                            if (ok) modals.userToDelete = null
                         }
                     },
                     isLoading = state.isDeletingUsers,
@@ -1034,7 +1136,7 @@ fun UsersScreen(
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { userToDelete = null }, enabled = !state.isDeletingUsers) { Text("Cancel", color = MovizColors.TextSecondary) }
+                TextButton(onClick = { modals.userToDelete = null }, enabled = !state.isDeletingUsers) { Text("Cancel", color = MovizColors.TextSecondary) }
             }
         )
     }

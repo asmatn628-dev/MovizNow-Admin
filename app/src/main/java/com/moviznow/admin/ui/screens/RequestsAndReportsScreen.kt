@@ -100,6 +100,7 @@ fun RequestsAndReportsScreen(
     onRunWaterfall: (String) -> Unit,
     onStopLinkChecker: () -> Unit,
     onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onCancelCatalogLoad: () -> Unit = {},
     onFetchMDriveSubEpisodes: (String) -> Unit,
     onOpenBatchReview: () -> Unit,
     onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
@@ -829,6 +830,7 @@ fun RequestsAndReportsScreen(
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
             onLoadCatalogPosts = onLoadCatalogPosts,
+            onCancelCatalogLoad = onCancelCatalogLoad,
             onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { links ->
                 val first = links.firstOrNull()

@@ -75,7 +75,7 @@ import java.util.TimeZone
 fun SelectableDialog(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
-    selectable: Boolean = true,
+    selectable: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val safeProps = remember(properties) {
@@ -157,9 +157,19 @@ private fun ymdToUtcMillis(ymd: String): Long? {
     }.timeInMillis
 }
 
+private val EXPIRY_YMD_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+
+private val utcYmdSdfThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+}
+
 private fun utcMillisToYmd(millis: Long): String {
-    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    sdf.timeZone = TimeZone.getTimeZone("UTC")
+    val sdf = utcYmdSdfThreadLocal.get() ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
     return sdf.format(Date(millis))
 }
 
@@ -290,7 +300,7 @@ fun ExpiryDateSettingField(
                         val trimmed = next.trim()
                         if (trimmed.equals("Lifetime", ignoreCase = true)) {
                             onStatusChange("active")
-                        } else if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmed)) {
+                        } else if (EXPIRY_YMD_REGEX.matches(trimmed)) {
                             val exp = ChunkCodec.isUserExpired(trimmed) && role != "owner" && role != "admin"
                             onStatusChange(if (exp) "expired" else "active")
                         }

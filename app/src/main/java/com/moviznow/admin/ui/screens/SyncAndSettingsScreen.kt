@@ -732,6 +732,22 @@ fun SyncAndSettingsScreen(
                                     Text("Test SMTP", fontSize = 11.sp)
                                 }
                             }
+                            state.lastSmtpTestResult?.let { (ok, msg) ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, (if (ok) MovizColors.Emerald else MovizColors.Red).copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        color = if (ok) MovizColors.Emerald else MovizColors.Red,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

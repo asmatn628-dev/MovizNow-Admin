@@ -81,10 +81,12 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,6 +110,7 @@ import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.FcmRegistryInfo
 import com.moviznow.admin.data.model.FcmStatus
+import com.moviznow.admin.data.model.GoogleContactComparison
 import com.moviznow.admin.data.model.MovieRequestRecord
 import com.moviznow.admin.data.model.NotificationPreferences
 import com.moviznow.admin.data.model.UserProfile
@@ -118,6 +121,8 @@ import com.moviznow.admin.ui.theme.roleColor
 import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -196,6 +201,13 @@ fun UserViewModal(
         label = "pulse_alpha"
     )
     val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
+    val usersById by produceState(initialValue = emptyMap<String, UserProfile>(), allUsers) {
+        value = withContext(Dispatchers.Default) { allUsers.associateBy { it.uid } }
+    }
+    val contentById by produceState(initialValue = emptyMap<String, ContentItem>(), allContent) {
+        value = withContext(Dispatchers.Default) { allContent.associateBy { it.id } }
+    }
+    val age = remember(user.dob) { ChunkCodec.calculateAge(user.dob) }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -281,15 +293,14 @@ fun UserViewModal(
                 when (activeTab) {
                     0 -> {
                         // ==================== TAB 0: PROFILE & ACCESS ====================
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 480.dp)
-                                .verticalScroll(rememberScrollState()),
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 480.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Identity & Quick Status Card
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item("identity") {
+                                // Identity & Quick Status Card
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -361,7 +372,6 @@ fun UserViewModal(
                                     }
                                     Text("Joined: ${user.createdAt.take(19).replace("T", " ").ifBlank { "Unknown" }}", color = MovizColors.TextSecondary, fontSize = 11.sp)
 
-                                    val age = ChunkCodec.calculateAge(user.dob)
                                     if (!user.gender.isNullOrBlank() || !user.dob.isNullOrBlank()) {
                                         Text(
                                             "Gender: ${user.gender ?: "N/A"} • DOB: ${user.dob ?: "N/A"}" + if (age != null) " ($age yrs)" else "",
@@ -387,12 +397,14 @@ fun UserViewModal(
                                             fontSize = 12.sp
                                         )
                                     }
+                                    }
                                 }
                             }
 
-                            // Notification Services Configured
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item("notif") {
+                                // Notification Services Configured
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Notification Services Configured", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                         LoadingOutlinedButton(
@@ -461,83 +473,88 @@ fun UserViewModal(
                                     }
                                 }
                             }
+                            }
 
                             // Management & Permissions
                             if (user.permissions.isNotEmpty() || user.isUserManager || !user.managedBy.isNullOrBlank()) {
+                                item("mgmt") {
+                                    Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("Management & Access", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            if (user.isUserManager) StatusBadge(text = "User Manager", color = MovizColors.Purple)
+                                            if (!user.managedBy.isNullOrBlank()) {
+                                                val mgr = usersById[user.managedBy]
+                                                Text(
+                                                    text = "Managed By: ${mgr?.effectiveName ?: user.managedBy} (tap to filter)",
+                                                    color = MovizColors.Sky,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.clickable {
+                                                        onFilterByManager(user.managedBy)
+                                                        onDismiss()
+                                                    }
+                                                )
+                                            }
+                                            if (user.permissions.isNotEmpty()) {
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    user.permissions.forEach { p -> StatusBadge(text = p, color = MovizColors.Emerald) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item("assigned") {
+                                // Assigned Content with inline X unassign
                                 Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Management & Access", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        if (user.isUserManager) StatusBadge(text = "User Manager", color = MovizColors.Purple)
-                                        if (!user.managedBy.isNullOrBlank()) {
-                                            val mgr = allUsers.find { it.uid == user.managedBy }
-                                            Text(
-                                                text = "Managed By: ${mgr?.effectiveName ?: user.managedBy} (tap to filter)",
-                                                color = MovizColors.Sky,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.clickable {
-                                                    onFilterByManager(user.managedBy)
-                                                    onDismiss()
-                                                }
-                                            )
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Assigned Content (${user.assignedContent.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            OutlinedButton(
+                                                onClick = { onOpenAssignContent(user) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) { Text("+ Manage", fontSize = 11.sp, color = MovizColors.Pink) }
                                         }
-                                        if (user.permissions.isNotEmpty()) {
+                                        if (user.assignedContent.isEmpty()) {
+                                            Text("No individual assigned content", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        } else {
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                user.permissions.forEach { p -> StatusBadge(text = p, color = MovizColors.Emerald) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Assigned Content with inline X unassign
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Assigned Content (${user.assignedContent.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        OutlinedButton(
-                                            onClick = { onOpenAssignContent(user) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) { Text("+ Manage", fontSize = 11.sp, color = MovizColors.Pink) }
-                                    }
-                                    if (user.assignedContent.isEmpty()) {
-                                        Text("No individual assigned content", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    } else {
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            user.assignedContent.forEach { rawId ->
-                                                val parts = rawId.split(":")
-                                                val contentId = parts.firstOrNull().orEmpty()
-                                                val seasonKey = parts.getOrNull(1)
-                                                val c = allContent.find { it.id == contentId }
-                                                val label = buildString {
-                                                    append(c?.title ?: contentId)
-                                                    if (seasonKey != null) {
-                                                        val sNum = c?.seasons?.find { it.id == seasonKey || "s${it.seasonNumber}" == seasonKey }?.seasonNumber
-                                                        append(" - ${if (sNum != null) "Season $sNum" else seasonKey}")
+                                                user.assignedContent.forEach { rawId ->
+                                                    val parts = rawId.split(":")
+                                                    val contentId = parts.firstOrNull().orEmpty()
+                                                    val seasonKey = parts.getOrNull(1)
+                                                    val c = contentById[contentId]
+                                                    val label = buildString {
+                                                        append(c?.title ?: contentId)
+                                                        if (seasonKey != null) {
+                                                            val sNum = c?.seasons?.find { it.id == seasonKey || "s${it.seasonNumber}" == seasonKey }?.seasonNumber
+                                                            append(" - ${if (sNum != null) "Season $sNum" else seasonKey}")
+                                                        }
                                                     }
-                                                }
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MovizColors.Pink.copy(alpha = 0.16f),
-                                                    border = BorderStroke(1.dp, MovizColors.Pink.copy(alpha = 0.35f))
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MovizColors.Pink.copy(alpha = 0.16f),
+                                                        border = BorderStroke(1.dp, MovizColors.Pink.copy(alpha = 0.35f))
                                                     ) {
-                                                        Text(label, color = MovizColors.Pink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                        Icon(
-                                                            Icons.Default.Close,
-                                                            contentDescription = "Unassign",
-                                                            tint = MovizColors.Red,
-                                                            modifier = Modifier
-                                                                .size(14.dp)
-                                                                .clickable {
-                                                                    val updated = user.assignedContent.filterNot { it == rawId }
-                                                                    onQueueUpdate(user.uid, mapOf("assignedContent" to updated))
-                                                                }
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                                                        ) {
+                                                            Text(label, color = MovizColors.Pink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                            Icon(
+                                                                Icons.Default.Close,
+                                                                contentDescription = "Unassign",
+                                                                tint = MovizColors.Red,
+                                                                modifier = Modifier
+                                                                    .size(14.dp)
+                                                                    .clickable {
+                                                                        val updated = user.assignedContent.filterNot { it == rawId }
+                                                                        onQueueUpdate(user.uid, mapOf("assignedContent" to updated))
+                                                                    }
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -546,33 +563,35 @@ fun UserViewModal(
                                 }
                             }
 
-                            // User's Movie Requests
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Movie Requests (${user.movieRequests.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (user.movieRequests.isEmpty()) {
-                                        Text("No movie/series requests", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    } else {
-                                        user.movieRequests.forEach { req ->
-                                            val enrichedReq = req.copy(requestedBy = listOf(user.uid))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text("${req.title} (${req.type.uppercase()})", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text("Status: ${req.status.uppercase()}", color = statusColor(req.status), fontSize = 10.sp)
-                                                }
-                                                Row {
-                                                    TextButton(onClick = { onUpdateMovieRequestStatus(enrichedReq, "added") }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                                        Text("Added", fontSize = 10.sp, color = MovizColors.Emerald)
+                            item("requests") {
+                                // User's Movie Requests
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Movie Requests (${user.movieRequests.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (user.movieRequests.isEmpty()) {
+                                            Text("No movie/series requests", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        } else {
+                                            user.movieRequests.forEach { req ->
+                                                val enrichedReq = req.copy(requestedBy = listOf(user.uid))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text("${req.title} (${req.type.uppercase()})", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text("Status: ${req.status.uppercase()}", color = statusColor(req.status), fontSize = 10.sp)
                                                     }
-                                                    TextButton(onClick = { onUpdateMovieRequestStatus(enrichedReq, "rejected") }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                                        Text("Reject", fontSize = 10.sp, color = MovizColors.Amber)
-                                                    }
-                                                    IconButton(onClick = { onDeleteMovieRequest(enrichedReq) }, modifier = Modifier.size(24.dp)) {
-                                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(14.dp))
+                                                    Row {
+                                                        TextButton(onClick = { onUpdateMovieRequestStatus(enrichedReq, "added") }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                                            Text("Added", fontSize = 10.sp, color = MovizColors.Emerald)
+                                                        }
+                                                        TextButton(onClick = { onUpdateMovieRequestStatus(enrichedReq, "rejected") }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                                            Text("Reject", fontSize = 10.sp, color = MovizColors.Amber)
+                                                        }
+                                                        IconButton(onClick = { onDeleteMovieRequest(enrichedReq) }, modifier = Modifier.size(24.dp)) {
+                                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(14.dp))
+                                                        }
                                                     }
                                                 }
                                             }
@@ -581,20 +600,22 @@ fun UserViewModal(
                                 }
                             }
 
-                            // App Rating & Reviews
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("App Rating & Reviews (${reviews.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (isLoadingReviews) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MovizColors.Emerald, strokeWidth = 2.dp)
-                                    } else if (reviews.isEmpty()) {
-                                        Text("No reviews submitted by this user", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    } else {
-                                        reviews.forEach { rev ->
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Default.Star, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
-                                                Text("${rev.rating}/5", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                Text(rev.comment.ifBlank { "Rated" }, color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            item("reviews") {
+                                // App Rating & Reviews
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("App Rating & Reviews (${reviews.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (isLoadingReviews) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MovizColors.Emerald, strokeWidth = 2.dp)
+                                        } else if (reviews.isEmpty()) {
+                                            Text("No reviews submitted by this user", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        } else {
+                                            reviews.forEach { rev ->
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Default.Star, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(14.dp))
+                                                    Text("${rev.rating}/5", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text(rev.comment.ifBlank { "Rated" }, color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                }
                                             }
                                         }
                                     }
@@ -605,76 +626,88 @@ fun UserViewModal(
 
                     1 -> {
                         // ==================== TAB 1: ACTIVITY & LISTS ====================
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 480.dp)
-                                .verticalScroll(rememberScrollState()),
+                        val favTitles = remember(user.favorites, contentById) {
+                            user.favorites.map { id -> contentById[id]?.title ?: id }
+                        }
+                        val wlTitles = remember(user.watchLater, contentById) {
+                            user.watchLater.map { id -> contentById[id]?.title ?: id }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 480.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Telemetry & Presence", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        LoadingOutlinedButton(
-                                            onClick = {
-                                                if (onRunUserExpiryCheck != null) onRunUserExpiryCheck(user)
-                                                else onRunExpiryCheck()
-                                            },
-                                            isLoading = isRunningExpiryCheck,
-                                            loadingText = "Checking...",
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) { Text("Check Expiry", fontSize = 10.sp, color = MovizColors.Sky) }
+                            item("telemetry") {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Telemetry & Presence", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            LoadingOutlinedButton(
+                                                onClick = {
+                                                    if (onRunUserExpiryCheck != null) onRunUserExpiryCheck(user)
+                                                    else onRunExpiryCheck()
+                                                },
+                                                isLoading = isRunningExpiryCheck,
+                                                loadingText = "Checking...",
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) { Text("Check Expiry", fontSize = 10.sp, color = MovizColors.Sky) }
+                                        }
+                                        Text(
+                                            "Last Active: ${if (isOnline) "Online now" else ChunkCodec.formatRelativeTime(user.lastActive)} • Sessions: ${user.sessionsCount} • Time: ${ChunkCodec.formatTimeSpent(user.timeSpent)}",
+                                            color = if (isOnline) MovizColors.Emerald else MovizColors.TextSecondary,
+                                            fontSize = 12.sp
+                                        )
                                     }
-                                    Text(
-                                        "Last Active: ${if (isOnline) "Online now" else ChunkCodec.formatRelativeTime(user.lastActive)} • Sessions: ${user.sessionsCount} • Time: ${ChunkCodec.formatTimeSpent(user.timeSpent)}",
-                                        color = if (isOnline) MovizColors.Emerald else MovizColors.TextSecondary,
-                                        fontSize = 12.sp
-                                    )
                                 }
                             }
 
-                            val favTitles = user.favorites.map { id -> allContent.find { it.id == id }?.title ?: id }
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Favorites (${favTitles.size})", color = MovizColors.Pink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (favTitles.isEmpty()) Text("No favorites saved", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    else favTitles.forEachIndexed { i, t -> Text("${i + 1}. $t", color = MovizColors.TextSecondary, fontSize = 11.sp) }
+                            item("favorites") {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Favorites (${favTitles.size})", color = MovizColors.Pink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (favTitles.isEmpty()) Text("No favorites saved", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        else favTitles.forEachIndexed { i, t -> Text("${i + 1}. $t", color = MovizColors.TextSecondary, fontSize = 11.sp) }
+                                    }
                                 }
                             }
 
-                            val wlTitles = user.watchLater.map { id -> allContent.find { it.id == id }?.title ?: id }
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Watch Later (${wlTitles.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (wlTitles.isEmpty()) Text("Watch Later is empty", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    else wlTitles.forEachIndexed { i, t -> Text("${i + 1}. $t", color = MovizColors.TextSecondary, fontSize = 11.sp) }
+                            item("watch_later") {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Watch Later (${wlTitles.size})", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (wlTitles.isEmpty()) Text("Watch Later is empty", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        else wlTitles.forEachIndexed { i, t -> Text("${i + 1}. $t", color = MovizColors.TextSecondary, fontSize = 11.sp) }
+                                    }
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Click History (${user.clickHistory.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (user.clickHistory.isEmpty()) {
-                                        Text("No clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    } else {
-                                        user.clickHistory.take(25).forEach { ch ->
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                StatusBadge(text = "${ch.clicks}x", color = MovizColors.Sky)
+                            item("clicks") {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Click History (${user.clickHistory.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (user.clickHistory.isEmpty()) {
+                                            Text("No clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        } else {
+                                            user.clickHistory.take(25).forEach { ch ->
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    StatusBadge(text = "${ch.clicks}x", color = MovizColors.Sky)
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Reported Links (${user.reportedLinks.size})", color = MovizColors.Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (user.reportedLinks.isEmpty()) {
-                                        Text("No reported links", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                    } else {
-                                        user.reportedLinks.take(15).forEach { rl ->
-                                            Text("• ${rl.contentTitle} - ${rl.linkName} [${rl.status.uppercase()}]", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                            item("reported_links") {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Reported Links (${user.reportedLinks.size})", color = MovizColors.Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (user.reportedLinks.isEmpty()) {
+                                            Text("No reported links", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                        } else {
+                                            user.reportedLinks.take(15).forEach { rl ->
+                                                Text("• ${rl.contentTitle} - ${rl.linkName} [${rl.status.uppercase()}]", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                            }
                                         }
                                     }
                                 }
@@ -760,7 +793,12 @@ private fun UserAllFieldsTabContent(
 ) {
     val clipboard = LocalClipboardManager.current
     var showRawJsonEditor by remember(user.uid) { mutableStateOf(false) }
-    var rawJsonText by remember(user.uid, user.rawFields) { mutableStateOf(mapToPrettyJson(user.rawFields)) }
+    var rawJsonText by remember(user.uid, user.rawFields) { mutableStateOf("") }
+    LaunchedEffect(showRawJsonEditor, user.uid, user.rawFields) {
+        if (showRawJsonEditor && rawJsonText.isEmpty()) {
+            rawJsonText = withContext(Dispatchers.Default) { mapToPrettyJson(user.rawFields) }
+        }
+    }
     var typeFilter by remember { mutableStateOf("All") }
     var fieldSearch by remember { mutableStateOf("") }
     var newKey by remember { mutableStateOf("") }
@@ -779,12 +817,14 @@ private fun UserAllFieldsTabContent(
         m
     }
 
-    val filteredFields = remember(mergedFields, fieldSearch, typeFilter) {
-        val q = fieldSearch.trim().lowercase()
-        mergedFields.entries
-            .filter { typeFilter == "All" || fieldTypeLabel(it.value) == typeFilter }
-            .filter { q.isEmpty() || it.key.lowercase().contains(q) || it.value.toString().lowercase().contains(q) }
-            .sortedBy { it.key }
+    val filteredFields by produceState(initialValue = emptyList<Map.Entry<String, Any?>>(), mergedFields, fieldSearch, typeFilter) {
+        value = withContext(Dispatchers.Default) {
+            val q = fieldSearch.trim().lowercase()
+            mergedFields.entries
+                .filter { typeFilter == "All" || fieldTypeLabel(it.value) == typeFilter }
+                .filter { q.isEmpty() || it.key.lowercase().contains(q) || it.value.toString().lowercase().contains(q) }
+                .sortedBy { it.key }
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1012,12 +1052,26 @@ fun UserEditModal(
     var showManagerPicker by remember { mutableStateOf(false) }
     var notifyOnSave by remember { mutableStateOf(false) }
 
-    val roles = listOf("user", "basic", "vip", "selected_content", "trial", "user_manager", "content_manager", "manager", "admin")
-    val statuses = listOf("pending", "active", "expired", "suspended")
-    val availablePermissions = listOf("user_manager", "content_manager", "manager", "admin")
-    val managerCandidates = remember(allUsers) {
-        allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
+    val roles = remember { listOf("user", "basic", "vip", "selected_content", "trial", "user_manager", "content_manager", "manager", "admin") }
+    val statuses = remember { listOf("pending", "active", "expired", "suspended") }
+    val availablePermissions = remember { listOf("user_manager", "content_manager", "manager", "admin") }
+    val managerCandidates by produceState(initialValue = emptyList<UserProfile>(), allUsers, showManagerPicker) {
+        if (showManagerPicker) {
+            value = withContext(Dispatchers.Default) {
+                allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
+            }
+        }
     }
+    val mgrName by produceState(initialValue = managedBy.ifBlank { "None" }, allUsers, managedBy) {
+        value = if (managedBy.isBlank()) {
+            "None"
+        } else {
+            withContext(Dispatchers.Default) {
+                allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy
+            }
+        }
+    }
+    val computedAge = remember(dob) { ChunkCodec.calculateAge(dob) }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -1059,133 +1113,147 @@ fun UserEditModal(
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    item("identity_fields") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone (+92...)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = dob, onValueChange = { dob = it }, label = { Text("DOB (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        val computedAge = ChunkCodec.calculateAge(dob)
-                        if (computedAge != null) {
-                            StatusBadge(text = "$computedAge yrs", color = MovizColors.Sky)
-                        }
-                    }
-
-                    Text("Gender", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("" to "Unknown", "male" to "Male", "female" to "Female", "other" to "Other").forEach { (gVal, gLbl) ->
-                            FilterChip(selected = gender.equals(gVal, true), onClick = { gender = gVal }, label = { Text(gLbl, fontSize = 11.sp) })
-                        }
-                    }
-
-                    Text("Role", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        roles.forEach { r ->
-                            FilterChip(
-                                selected = role == r,
-                                onClick = { role = r },
-                                label = { Text(roleLabel(r), fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = roleColor(r).copy(alpha = 0.2f), selectedLabelColor = roleColor(r))
-                            )
-                        }
-                    }
-
-                    Text("Explicit Permissions", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        availablePermissions.forEach { perm ->
-                            val hasPerm = permissions.contains(perm)
-                            FilterChip(
-                                selected = hasPerm,
-                                onClick = {
-                                    permissions = if (hasPerm) permissions - perm else permissions + perm
-                                },
-                                label = { Text(perm.replace("_", " ").uppercase(), fontSize = 10.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MovizColors.Purple.copy(alpha = 0.22f),
-                                    selectedLabelColor = MovizColors.Purple
-                                )
-                            )
-                        }
-                    }
-
-                    Text("Status", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        statuses.forEach { s ->
-                            FilterChip(
-                                selected = status == s,
-                                onClick = { status = s },
-                                label = { Text(s.uppercase(), fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = statusColor(s).copy(alpha = 0.2f), selectedLabelColor = statusColor(s))
-                            )
-                        }
-                    }
-
-                    ExpiryDateSettingField(
-                        expiryInput = expiryDate,
-                        onExpiryChange = { expiryDate = it },
-                        status = status,
-                        onStatusChange = { status = it },
-                        role = role
-                    )
-
-                    val mgrName = allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy.ifBlank { "None" }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MovizColors.BgElevated,
-                        modifier = Modifier.fillMaxWidth().clickable { showManagerPicker = !showManagerPicker }
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Managed By: $mgrName", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                                Icon(if (showManagerPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MovizColors.TextSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone (+92...)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
                             }
-                            if (showManagerPicker) {
-                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(selected = managedBy.isBlank(), onClick = { managedBy = "" }, label = { Text("None", fontSize = 11.sp) })
-                                    managerCandidates.forEach { m ->
-                                        FilterChip(selected = managedBy == m.uid, onClick = { managedBy = m.uid }, label = { Text(m.effectiveName, fontSize = 11.sp) })
-                                    }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = dob, onValueChange = { dob = it }, label = { Text("DOB (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                if (computedAge != null) {
+                                    StatusBadge(text = "$computedAge yrs", color = MovizColors.Sky)
                                 }
                             }
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("User Manager Flag", color = MovizColors.TextPrimary, fontSize = 13.sp)
-                        Switch(checked = isUserManager, onCheckedChange = { isUserManager = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("ConShare Permission", color = MovizColors.TextPrimary, fontSize = 13.sp)
-                        Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                    item("gender_role") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Gender", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("" to "Unknown", "male" to "Male", "female" to "Female", "other" to "Other").forEach { (gVal, gLbl) ->
+                                    FilterChip(selected = gender.equals(gVal, true), onClick = { gender = gVal }, label = { Text(gLbl, fontSize = 11.sp) })
+                                }
+                            }
+
+                            Text("Role", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                roles.forEach { r ->
+                                    FilterChip(
+                                        selected = role == r,
+                                        onClick = { role = r },
+                                        label = { Text(roleLabel(r), fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = roleColor(r).copy(alpha = 0.2f), selectedLabelColor = roleColor(r))
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    LoadingOutlinedButton(
-                        onClick = { onToggleWhitelist(user) },
-                        isLoading = "wl_${user.uid}" in busyActionKeys,
-                        loadingText = "Updating Whitelist...",
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald)
-                        Text(
-                            if (user.isWhitelisted) " Remove Phone From Whitelist" else " Whitelist User Phone",
-                            color = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald,
-                            fontSize = 12.sp
+                    item("perms_status") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Explicit Permissions", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                availablePermissions.forEach { perm ->
+                                    val hasPerm = permissions.contains(perm)
+                                    FilterChip(
+                                        selected = hasPerm,
+                                        onClick = {
+                                            permissions = if (hasPerm) permissions - perm else permissions + perm
+                                        },
+                                        label = { Text(perm.replace("_", " ").uppercase(), fontSize = 10.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MovizColors.Purple.copy(alpha = 0.22f),
+                                            selectedLabelColor = MovizColors.Purple
+                                        )
+                                    )
+                                }
+                            }
+
+                            Text("Status", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                statuses.forEach { s ->
+                                    FilterChip(
+                                        selected = status == s,
+                                        onClick = { status = s },
+                                        label = { Text(s.uppercase(), fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = statusColor(s).copy(alpha = 0.2f), selectedLabelColor = statusColor(s))
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item("expiry_field") {
+                        ExpiryDateSettingField(
+                            expiryInput = expiryDate,
+                            onExpiryChange = { expiryDate = it },
+                            status = status,
+                            onStatusChange = { status = it },
+                            role = role
                         )
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth().clickable { notifyOnSave = !notifyOnSave }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = notifyOnSave, onCheckedChange = { notifyOnSave = it }, colors = CheckboxDefaults.colors(checkedColor = MovizColors.Sky))
-                        Text("Notify user via status email after saving", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                    item("manager_and_flags") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MovizColors.BgElevated,
+                                modifier = Modifier.fillMaxWidth().clickable { showManagerPicker = !showManagerPicker }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Managed By: $mgrName", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                                        Icon(if (showManagerPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MovizColors.TextSecondary)
+                                    }
+                                    if (showManagerPicker) {
+                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            FilterChip(selected = managedBy.isBlank(), onClick = { managedBy = "" }, label = { Text("None", fontSize = 11.sp) })
+                                            managerCandidates.forEach { m ->
+                                                FilterChip(selected = managedBy == m.uid, onClick = { managedBy = m.uid }, label = { Text(m.effectiveName, fontSize = 11.sp) })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("User Manager Flag", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                                Switch(checked = isUserManager, onCheckedChange = { isUserManager = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("ConShare Permission", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                                Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                            }
+
+                            LoadingOutlinedButton(
+                                onClick = { onToggleWhitelist(user) },
+                                isLoading = "wl_${user.uid}" in busyActionKeys,
+                                loadingText = "Updating Whitelist...",
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald)
+                                Text(
+                                    if (user.isWhitelisted) " Remove Phone From Whitelist" else " Whitelist User Phone",
+                                    color = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth().clickable { notifyOnSave = !notifyOnSave }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = notifyOnSave, onCheckedChange = { notifyOnSave = it }, colors = CheckboxDefaults.colors(checkedColor = MovizColors.Sky))
+                                Text("Notify user via status email after saving", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
 
@@ -1287,16 +1355,35 @@ fun CreateOrEditUserModal(
     var managedBy by remember { mutableStateOf(user.managedBy.orEmpty()) }
     var showManagerPicker by remember { mutableStateOf(false) }
 
-    val pendingUsers = remember(allUsers, pendingSearch) {
-        val q = pendingSearch.trim().lowercase()
-        allUsers.filter { it.uid.startsWith("pending_") }.filter {
-            q.isEmpty() || it.effectiveName.lowercase().contains(q) || it.phone.orEmpty().lowercase().contains(q) || it.email.lowercase().contains(q)
+    val pendingUsers by produceState(initialValue = emptyList<UserProfile>(), isCreate, allUsers, pendingSearch) {
+        if (!isCreate) {
+            value = emptyList()
+        } else {
+            value = withContext(Dispatchers.Default) {
+                val q = pendingSearch.trim().lowercase()
+                allUsers.filter { it.uid.startsWith("pending_") }.filter {
+                    q.isEmpty() || it.effectiveName.lowercase().contains(q) || it.phone.orEmpty().lowercase().contains(q) || it.email.lowercase().contains(q)
+                }
+            }
         }
     }
-    val roles = listOf("user", "basic", "vip", "selected_content", "trial", "user_manager", "content_manager", "manager", "admin")
-    val statuses = listOf("pending", "active", "expired", "suspended")
-    val managerCandidates = remember(allUsers) {
-        allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
+    val roles = remember { listOf("user", "basic", "vip", "selected_content", "trial", "user_manager", "content_manager", "manager", "admin") }
+    val statuses = remember { listOf("pending", "active", "expired", "suspended") }
+    val managerCandidates by produceState(initialValue = emptyList<UserProfile>(), allUsers, showManagerPicker, isCreate) {
+        if (!isCreate && showManagerPicker) {
+            value = withContext(Dispatchers.Default) {
+                allUsers.filter { it.isUserManager || it.role in setOf("user_manager", "manager", "admin", "owner") }
+            }
+        }
+    }
+    val mgrName by produceState(initialValue = managedBy.ifBlank { "None" }, allUsers, managedBy, isCreate) {
+        value = if (isCreate || managedBy.isBlank()) {
+            "None"
+        } else {
+            withContext(Dispatchers.Default) {
+                allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy
+            }
+        }
     }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1324,133 +1411,145 @@ fun CreateOrEditUserModal(
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.TextSecondary) }
                 }
 
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .heightIn(max = 480.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = 480.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (isCreate && pendingUsers.isNotEmpty()) {
-                        Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.Amber.copy(alpha = 0.08f), border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Claim Existing Pending User (${pendingUsers.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    if (pendingClaimUid != null) {
-                                        TextButton(onClick = { pendingClaimUid = null }) { Text("Clear Claim", fontSize = 10.sp, color = MovizColors.Red) }
+                        item("pending_claim") {
+                            Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.Amber.copy(alpha = 0.08f), border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Claim Existing Pending User (${pendingUsers.size})", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        if (pendingClaimUid != null) {
+                                            TextButton(onClick = { pendingClaimUid = null }) { Text("Clear Claim", fontSize = 10.sp, color = MovizColors.Red) }
+                                        }
                                     }
-                                }
-                                OutlinedTextField(
-                                    value = pendingSearch,
-                                    onValueChange = { pendingSearch = it },
-                                    placeholder = { Text("Search pending by phone or name...") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    pendingUsers.take(10).forEach { pu ->
-                                        FilterChip(
-                                            selected = pendingClaimUid == pu.uid,
-                                            onClick = {
-                                                pendingClaimUid = pu.uid
-                                                displayName = pu.displayName.takeIf { it.isNotBlank() && it != "No Name" } ?: displayName
-                                                phone = pu.phone.orEmpty()
-                                                city = pu.city.orEmpty()
-                                                email = if (pu.email.endsWith("@moviznow.com")) "" else pu.email
-                                            },
-                                            label = { Text("${pu.effectiveName} (${pu.phone ?: "No phone"})", fontSize = 10.sp) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (isCreate) {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it },
-                            label = { Text("Email (leave blank for phone-only)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone (+92...)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-
-                    Text("Role", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        roles.forEach { r ->
-                            FilterChip(
-                                selected = role == r,
-                                onClick = { role = r },
-                                label = { Text(roleLabel(r), fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = roleColor(r).copy(alpha = 0.2f), selectedLabelColor = roleColor(r))
-                            )
-                        }
-                    }
-
-                    Text("Status", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        statuses.forEach { s ->
-                            FilterChip(
-                                selected = status == s,
-                                onClick = { status = s },
-                                label = { Text(s.uppercase(), fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = statusColor(s).copy(alpha = 0.2f), selectedLabelColor = statusColor(s))
-                            )
-                        }
-                    }
-
-                    ExpiryDateSettingField(
-                        expiryInput = expiryDate,
-                        onExpiryChange = { expiryDate = it },
-                        status = status,
-                        onStatusChange = { status = it },
-                        role = role
-                    )
-
-                    if (!isCreate) {
-                        val mgrName = allUsers.find { it.uid == managedBy }?.effectiveName ?: managedBy.ifBlank { "None" }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MovizColors.BgElevated,
-                            modifier = Modifier.fillMaxWidth().clickable { showManagerPicker = !showManagerPicker }
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Managed By: $mgrName", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                                    Icon(if (showManagerPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MovizColors.TextSecondary)
-                                }
-                                if (showManagerPicker) {
+                                    OutlinedTextField(
+                                        value = pendingSearch,
+                                        onValueChange = { pendingSearch = it },
+                                        placeholder = { Text("Search pending by phone or name...") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilterChip(selected = managedBy.isBlank(), onClick = { managedBy = "" }, label = { Text("None", fontSize = 11.sp) })
-                                        managerCandidates.forEach { m ->
-                                            FilterChip(selected = managedBy == m.uid, onClick = { managedBy = m.uid }, label = { Text(m.effectiveName, fontSize = 11.sp) })
+                                        pendingUsers.take(10).forEach { pu ->
+                                            FilterChip(
+                                                selected = pendingClaimUid == pu.uid,
+                                                onClick = {
+                                                    pendingClaimUid = pu.uid
+                                                    displayName = pu.displayName.takeIf { it.isNotBlank() && it != "No Name" } ?: displayName
+                                                    phone = pu.phone.orEmpty()
+                                                    city = pu.city.orEmpty()
+                                                    email = if (pu.email.endsWith("@moviznow.com")) "" else pu.email
+                                                },
+                                                label = { Text("${pu.effectiveName} (${pu.phone ?: "No phone"})", fontSize = 10.sp) }
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("User Manager Flag", color = MovizColors.TextPrimary, fontSize = 13.sp)
-                            Switch(checked = isUserManager, onCheckedChange = { isUserManager = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                    }
+
+                    item("core_fields") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (isCreate) {
+                                OutlinedTextField(
+                                    value = email,
+                                    onValueChange = { email = it },
+                                    label = { Text("Email (leave blank for phone-only)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone (+92...)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("ConShare Permission", color = MovizColors.TextPrimary, fontSize = 13.sp)
-                        Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                    item("role_status") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Role", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                roles.forEach { r ->
+                                    FilterChip(
+                                        selected = role == r,
+                                        onClick = { role = r },
+                                        label = { Text(roleLabel(r), fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = roleColor(r).copy(alpha = 0.2f), selectedLabelColor = roleColor(r))
+                                    )
+                                }
+                            }
+
+                            Text("Status", color = MovizColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                statuses.forEach { s ->
+                                    FilterChip(
+                                        selected = status == s,
+                                        onClick = { status = s },
+                                        label = { Text(s.uppercase(), fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = statusColor(s).copy(alpha = 0.2f), selectedLabelColor = statusColor(s))
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    if (!isCreate) {
-                        OutlinedButton(onClick = { onToggleWhitelist(user) }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald)
-                            Text(if (user.isWhitelisted) " Remove Phone From Whitelist" else " Whitelist User Phone", color = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald, fontSize = 12.sp)
+                    item("expiry_and_flags") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ExpiryDateSettingField(
+                                expiryInput = expiryDate,
+                                onExpiryChange = { expiryDate = it },
+                                status = status,
+                                onStatusChange = { status = it },
+                                role = role
+                            )
+
+                            if (!isCreate) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgElevated,
+                                    modifier = Modifier.fillMaxWidth().clickable { showManagerPicker = !showManagerPicker }
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Managed By: $mgrName", color = MovizColors.TextPrimary, fontSize = 12.sp)
+                                            Icon(if (showManagerPicker) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MovizColors.TextSecondary)
+                                        }
+                                        if (showManagerPicker) {
+                                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                FilterChip(selected = managedBy.isBlank(), onClick = { managedBy = "" }, label = { Text("None", fontSize = 11.sp) })
+                                                managerCandidates.forEach { m ->
+                                                    FilterChip(selected = managedBy == m.uid, onClick = { managedBy = m.uid }, label = { Text(m.effectiveName, fontSize = 11.sp) })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("User Manager Flag", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                                    Switch(checked = isUserManager, onCheckedChange = { isUserManager = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("ConShare Permission", color = MovizColors.TextPrimary, fontSize = 13.sp)
+                                Switch(checked = conshare, onCheckedChange = { conshare = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald))
+                            }
+
+                            if (!isCreate) {
+                                OutlinedButton(onClick = { onToggleWhitelist(user) }, modifier = Modifier.fillMaxWidth()) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald)
+                                    Text(if (user.isWhitelisted) " Remove Phone From Whitelist" else " Whitelist User Phone", color = if (user.isWhitelisted) MovizColors.Red else MovizColors.Emerald, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -1783,17 +1882,18 @@ fun SendEmailConfirmModal(
     onSendMembershipUpdateRich: (((Boolean, String) -> Unit) -> Unit)? = null,
     onSendCustomEmailRich: ((String, String, (Boolean, String) -> Unit) -> Unit)? = null
 ) {
-    val isSynthetic = user.email.isBlank() || user.email.endsWith("@moviznow.com")
-    val isExpired = user.status == "expired" || (user.expiryDate != null && user.expiryDate != "Lifetime" && ChunkCodec.isUserExpired(user.expiryDate))
+    val hasValidGmail = ChunkCodec.isValidGmailAddress(user.email)
+    val effectiveStatus = ChunkCodec.computeEffectiveMembershipStatus(user)
+    val isExpired = effectiveStatus == "expired"
     val templateName = when {
         isExpired -> "Membership Expired Notice"
         user.status == "suspended" -> "Account Suspended Notice"
         else -> "Active Access Confirmation"
     }
     val subjectPreview = when {
-        isExpired -> "MovizNow: Membership Expired Notice (${user.effectiveName})"
+        isExpired -> "⚠️ MovizNow Membership Expired: Action Required"
         user.status == "suspended" -> "MovizNow: Account Suspended Notice (${user.effectiveName})"
-        else -> "MovizNow: Active Access Confirmation (${roleLabel(user.role)})"
+        else -> "⭐ MovizNow Membership Status: Active Access"
     }
 
     var modeTab by remember(user.uid) { mutableIntStateOf(0) } // 0 = Status Email, 1 = Membership Push+Email, 2 = Custom Email
@@ -1846,8 +1946,8 @@ fun SendEmailConfirmModal(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (isSynthetic) "No valid external email" else user.email,
-                                color = if (isSynthetic) MovizColors.Red else MovizColors.Emerald,
+                                text = if (!hasValidGmail) "No valid Gmail address" else user.email,
+                                color = if (!hasValidGmail) MovizColors.Red else MovizColors.Emerald,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f),
@@ -1860,7 +1960,7 @@ fun SendEmailConfirmModal(
                             )
                         }
                         Text(
-                            "Role: ${roleLabel(user.role)} • Status: ${user.status.uppercase()} • Expiry: ${user.expiryDate?.take(10) ?: "None"}",
+                            "Role: ${roleLabel(user.role)} • Status: ${effectiveStatus.uppercase()} • Expiry: ${user.expiryDate?.take(10) ?: "None"}",
                             color = MovizColors.TextSecondary,
                             fontSize = 11.sp
                         )
@@ -1890,14 +1990,14 @@ fun SendEmailConfirmModal(
                                     Text("Template: $templateName", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Text("Subject: $subjectPreview", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                     Text(
-                                        "Sends the official formatted membership status email via backend /api/email/send-membership-status.",
+                                        "Sends the official formatted membership status email via backend /api/notifications/send-user-status-email.",
                                         color = MovizColors.TextMuted,
                                         fontSize = 11.sp
                                     )
                                 }
                             }
-                            if (isSynthetic) {
-                                Text("Warning: Synthetic @moviznow.com phone email cannot receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
+                            if (!hasValidGmail) {
+                                Text("Warning: Only valid Gmail addresses (@gmail.com / @googlemail.com) receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
                             }
                         }
                         1 -> {
@@ -1947,8 +2047,8 @@ fun SendEmailConfirmModal(
                                 minLines = 4,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            if (isSynthetic) {
-                                Text("Warning: Synthetic @moviznow.com phone email cannot receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
+                            if (!hasValidGmail) {
+                                Text("Warning: Only valid Gmail addresses (@gmail.com / @googlemail.com) receive external emails.", color = MovizColors.Red, fontSize = 11.sp)
                             }
                         }
                     }
@@ -1990,7 +2090,7 @@ fun SendEmailConfirmModal(
                             },
                             isLoading = isSendingEmail,
                             loadingText = "Sending...",
-                            enabled = !isSynthetic,
+                            enabled = hasValidGmail,
                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
                         ) {
                             Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -2024,7 +2124,7 @@ fun SendEmailConfirmModal(
                             },
                             isLoading = isSendingEmail,
                             loadingText = "Sending...",
-                            enabled = !isSynthetic && customSubject.isNotBlank() && customMessage.isNotBlank() && onSendCustomEmailRich != null,
+                            enabled = hasValidGmail && customSubject.isNotBlank() && customMessage.isNotBlank() && onSendCustomEmailRich != null,
                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
                         ) {
                             Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -2054,7 +2154,7 @@ fun UserPushNotificationModal(
     onSendMembershipUpdate: ((Boolean, String) -> Unit) -> Unit,
     onRunUserExpiryCheck: ((Boolean, String) -> Unit) -> Unit
 ) {
-    val hasValidEmail = user.email.isNotBlank() && !user.email.endsWith("@moviznow.com")
+    val hasValidEmail = ChunkCodec.isValidGmailAddress(user.email)
     var title by remember(user.uid) { mutableStateOf("MovizNow Notification") }
     var body by remember(user.uid) { mutableStateOf("") }
     var buttonLabel by remember(user.uid) { mutableStateOf("") }
@@ -2299,18 +2399,37 @@ fun PhoneWhitelistManagerModal(
     var phoneInput by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
 
-    val filtered = remember(entries, users, search) {
-        val q = search.trim().lowercase()
-        entries.filter { entry ->
-            if (q.isEmpty()) return@filter true
-            val phonePart = entry.substringBefore(":")
-            val uidPart = entry.substringAfter(":", "").takeIf { it.isNotBlank() }
-            val owner = users.find { u ->
-                (uidPart != null && u.uid == uidPart) || ChunkCodec.phoneMatchKey(u.phone) == ChunkCodec.phoneMatchKey(phonePart)
+    val userMaps by produceState(initialValue = Pair(emptyMap<String, UserProfile>(), emptyMap<String, UserProfile>()), users) {
+        value = withContext(Dispatchers.Default) {
+            val byUid = users.associateBy { it.uid }
+            val byPhone = buildMap<String, UserProfile> {
+                users.forEach { u ->
+                    val pk = ChunkCodec.phoneMatchKey(u.phone)
+                    if (pk.isNotBlank() && !containsKey(pk)) put(pk, u)
+                }
             }
-            entry.lowercase().contains(q) ||
-                owner?.effectiveName?.lowercase()?.contains(q) == true ||
-                owner?.email?.lowercase()?.contains(q) == true
+            byUid to byPhone
+        }
+    }
+    val usersByUid = userMaps.first
+    val usersByPhoneKey = userMaps.second
+
+    val filtered by produceState(initialValue = entries, entries, usersByUid, usersByPhoneKey, search) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            if (q.isEmpty()) {
+                entries
+            } else {
+                entries.filter { entry ->
+                    val phonePart = entry.substringBefore(":")
+                    val uidPart = entry.substringAfter(":", "").takeIf { it.isNotBlank() }
+                    val owner = (uidPart?.let { usersByUid[it] })
+                        ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
+                    entry.lowercase().contains(q) ||
+                        owner?.effectiveName?.lowercase()?.contains(q) == true ||
+                        owner?.email?.lowercase()?.contains(q) == true
+                }
+            }
         }
     }
 
@@ -2344,7 +2463,8 @@ fun PhoneWhitelistManagerModal(
                     Button(
                         onClick = {
                             if (phoneInput.isNotBlank()) {
-                                val matchedUser = users.find { ChunkCodec.phoneMatchKey(it.phone) == ChunkCodec.phoneMatchKey(phoneInput) }
+                                val pk = ChunkCodec.phoneMatchKey(phoneInput)
+                                val matchedUser = pk.takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
                                 onAddEntry(phoneInput, matchedUser?.uid)
                                 phoneInput = ""
                             }
@@ -2372,8 +2492,9 @@ fun PhoneWhitelistManagerModal(
                     items(filtered) { entry ->
                         val phonePart = entry.substringBefore(":")
                         val uidPart = entry.substringAfter(":", "").takeIf { it.isNotBlank() }
-                        val ownerUser = users.find { u ->
-                            (uidPart != null && u.uid == uidPart) || ChunkCodec.phoneMatchKey(u.phone) == ChunkCodec.phoneMatchKey(phonePart)
+                        val ownerUser = remember(entry, usersByUid, usersByPhoneKey) {
+                            (uidPart?.let { usersByUid[it] })
+                                ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
                         }
                         Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -2425,13 +2546,15 @@ fun GoogleContactsCompareModal(
     var emailInput by remember { mutableStateOf(state.googleContactsEmail ?: "wmoviznow@gmail.com") }
     var filterAction by remember { mutableStateOf("needs_action") }
 
-    val list = remember(state.googleContactComparisons, filterAction) {
-        when (filterAction) {
-            "needs_action" -> state.googleContactComparisons.filter { it.action != "synced" }
-            "create" -> state.googleContactComparisons.filter { it.action == "create" }
-            "update" -> state.googleContactComparisons.filter { it.action == "update" }
-            "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
-            else -> state.googleContactComparisons
+    val list by produceState(initialValue = emptyList<GoogleContactComparison>(), state.googleContactComparisons, filterAction) {
+        value = withContext(Dispatchers.Default) {
+            when (filterAction) {
+                "needs_action" -> state.googleContactComparisons.filter { it.action != "synced" }
+                "create" -> state.googleContactComparisons.filter { it.action == "create" }
+                "update" -> state.googleContactComparisons.filter { it.action == "update" }
+                "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
+                else -> state.googleContactComparisons
+            }
         }
     }
 
@@ -2519,9 +2642,27 @@ fun GoogleContactsCompareModal(
                 }
 
                 if (state.googleContactComparisons.isNotEmpty()) {
-                    val createCnt = state.googleContactComparisons.count { it.action == "create" }
-                    val updateCnt = state.googleContactComparisons.count { it.action == "update" }
-                    val syncedCnt = state.googleContactComparisons.count { it.action == "synced" }
+                    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0), state.googleContactComparisons) {
+                        value = withContext(Dispatchers.Default) {
+                            var createCnt = 0
+                            var updateCnt = 0
+                            var syncedCnt = 0
+                            var selectedCnt = 0
+                            state.googleContactComparisons.forEach { c ->
+                                when (c.action) {
+                                    "create" -> createCnt++
+                                    "update" -> updateCnt++
+                                    "synced" -> syncedCnt++
+                                }
+                                if (c.selected && c.action != "synced") selectedCnt++
+                            }
+                            listOf(createCnt, updateCnt, syncedCnt, selectedCnt)
+                        }
+                    }
+                    val createCnt = contactCounts[0]
+                    val updateCnt = contactCounts[1]
+                    val syncedCnt = contactCounts[2]
+                    val selectedToSync = contactCounts[3]
 
                     // KPI Summary Strip
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2594,7 +2735,6 @@ fun GoogleContactsCompareModal(
                         }
                     }
 
-                    val selectedToSync = state.googleContactComparisons.count { it.selected && it.action != "synced" }
                     Button(
                         onClick = onSyncSelected,
                         enabled = !state.isSyncingContacts && selectedToSync > 0,
@@ -2628,17 +2768,19 @@ fun ChunkMetaDocModal(
     var search by remember { mutableStateOf("") }
     var jsonText by remember(rawJson) { mutableStateOf(rawJson) }
 
-    val filtered = remember(entries, typeFilter, search) {
-        val q = search.trim().lowercase()
-        entries.filter { e ->
-            val matchType = when (typeFilter) {
-                "User Chunks" -> e.key.contains("user", true)
-                "Content Chunks" -> e.key.startsWith("movie", true) || e.key.startsWith("series", true) || e.key.contains("chunk", true)
-                "Legacy" -> e.key.startsWith("content_chunk_") || e.key.contains(".")
-                else -> true
+    val filtered by produceState(initialValue = entries, entries, typeFilter, search) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            entries.filter { e ->
+                val matchType = when (typeFilter) {
+                    "User Chunks" -> e.key.contains("user", true)
+                    "Content Chunks" -> e.key.startsWith("movie", true) || e.key.startsWith("series", true) || e.key.contains("chunk", true)
+                    "Legacy" -> e.key.startsWith("content_chunk_") || e.key.contains(".")
+                    else -> true
+                }
+                val matchQ = q.isEmpty() || e.key.lowercase().contains(q) || e.rawValue.lowercase().contains(q)
+                matchType && matchQ
             }
-            val matchQ = q.isEmpty() || e.key.lowercase().contains(q) || e.rawValue.lowercase().contains(q)
-            matchType && matchQ
         }
     }
 
@@ -2763,14 +2905,19 @@ fun MergeTwoUsersDialog(
     var primaryUid by remember { mutableStateOf<String?>(null) }
     var secondaryUid by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(users, search) {
-        val q = search.trim().lowercase()
-        users.filter { it.role != "owner" && it.status != "deleted" }
-            .filter { q.isEmpty() || it.effectiveName.lowercase().contains(q) || it.email.lowercase().contains(q) || it.phone.orEmpty().lowercase().contains(q) }
+    val usersByUid by produceState(initialValue = emptyMap<String, UserProfile>(), users) {
+        value = withContext(Dispatchers.Default) { users.associateBy { it.uid } }
+    }
+    val filtered by produceState(initialValue = emptyList<UserProfile>(), users, search) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            users.filter { it.role != "owner" && it.status != "deleted" }
+                .filter { q.isEmpty() || it.effectiveName.lowercase().contains(q) || it.email.lowercase().contains(q) || it.phone.orEmpty().lowercase().contains(q) }
+        }
     }
 
-    val pUser = users.find { it.uid == primaryUid }
-    val sUser = users.find { it.uid == secondaryUid }
+    val pUser = primaryUid?.let { usersByUid[it] }
+    val sUser = secondaryUid?.let { usersByUid[it] }
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -2873,14 +3020,16 @@ fun GranularAssignContentModal(
     var search by remember { mutableStateOf("") }
     var onlySelected by remember { mutableStateOf(false) }
 
-    val filtered = remember(contentList, search, onlySelected, selected) {
-        val q = search.trim().lowercase()
-        contentList.filter { item ->
-            val matchQ = q.isEmpty() || item.title.lowercase().contains(q) || item.year.toString().contains(q)
-            val hasItemOrSeason = selected.contains(item.id) ||
-                item.seasons.any { s -> selected.contains("${item.id}:${s.id}") || selected.contains("${item.id}:s${s.seasonNumber}") }
-            val matchSel = !onlySelected || hasItemOrSeason
-            matchQ && matchSel
+    val filtered by produceState(initialValue = emptyList<ContentItem>(), contentList, search, onlySelected, selected) {
+        value = withContext(Dispatchers.Default) {
+            val q = search.trim().lowercase()
+            contentList.filter { item ->
+                val matchQ = q.isEmpty() || item.title.lowercase().contains(q) || item.year.toString().contains(q)
+                val hasItemOrSeason = selected.contains(item.id) ||
+                    item.seasons.any { s -> selected.contains("${item.id}:${s.id}") || selected.contains("${item.id}:s${s.seasonNumber}") }
+                val matchSel = !onlySelected || hasItemOrSeason
+                matchQ && matchSel
+            }
         }
     }
 

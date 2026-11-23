@@ -90,8 +90,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -174,6 +177,7 @@ fun ContentScreen(
     onRunWaterfall: (String) -> Unit,
     onStopLinkChecker: () -> Unit,
     onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onCancelCatalogLoad: () -> Unit = {},
     onFetchMDriveSubEpisodes: (String) -> Unit = {},
     onOpenBatchReview: () -> Unit,
     onDismissBatchReview: () -> Unit,
@@ -252,61 +256,16 @@ fun ContentScreen(
     var addedByFilter by remember { mutableStateOf("") }
     var visibleLimit by remember { mutableIntStateOf(50) }
 
-    var editingContent by remember { mutableStateOf<ContentItem?>(null) }
-    var contentToDelete by remember { mutableStateOf<ContentItem?>(null) }
-    var mergeConfirmTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var sharingState by remember { mutableStateOf<Pair<ContentItem, Boolean>?>(null) } // item to whatsappMode
-    var pushAlertTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var emailAlertTarget by remember { mutableStateOf<ContentItem?>(null) }
-    var telegramTargetTitle by remember { mutableStateOf<String?>(null) }
-
-    // Per-item LinkChecker & Series Season Picker
-    var linkCheckerTargetItem by remember { mutableStateOf<ContentItem?>(null) }
-    var linkCheckerSeasonNum by remember { mutableStateOf<Int?>(null) }
-    var linkCheckerInitQuery by remember { mutableStateOf<String?>(null) }
-    var linkCheckerInitMode by remember { mutableStateOf("urls") }
-    var linkCheckerAutoWaterfall by remember { mutableStateOf(false) }
-    var linkCheckerAutoInspect by remember { mutableStateOf(false) }
-    var seasonPickerTarget by remember { mutableStateOf<ContentItem?>(null) }
+    // Modal state holder isolated from ContentScreen list composition
+    val modals = remember { ContentModalHolder() }
 
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var showSelectionTools by remember { mutableStateOf(false) }
     var rangeFromInput by remember { mutableStateOf("1") }
     var rangeToInput by remember { mutableStateOf("20") }
-    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
-
-    // Tools modals
-    var showLinkCheckerModal by remember { mutableStateOf(false) }
-    var showBatchFetchModal by remember { mutableStateOf(false) }
-    var batchPreselectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showAdjustOrderModal by remember { mutableStateOf(false) }
-    var showUpgradeAlertsModal by remember { mutableStateOf(false) }
-    var showMergeDuplicatesModal by remember { mutableStateOf(false) }
-    var showDomainSettingsModal by remember { mutableStateOf(false) }
-    var showGitHubExportModal by remember { mutableStateOf(false) }
-    var showManageTaxonomyModal by remember { mutableStateOf(false) }
 
     fun openCheckLinksForItem(item: ContentItem, selectedSeasons: Set<Int>? = null) {
-        val urls = ChunkCodec.extractAllUrlsForLinkChecker(item, selectedSeasons)
-        val singleSeason = if (selectedSeasons?.size == 1) selectedSeasons.first() else null
-        linkCheckerTargetItem = item
-        linkCheckerSeasonNum = singleSeason
-        if (urls.isNotBlank()) {
-            linkCheckerInitQuery = urls
-            linkCheckerInitMode = "urls"
-            linkCheckerAutoInspect = true
-            linkCheckerAutoWaterfall = false
-        } else {
-            linkCheckerInitQuery = if (singleSeason != null) {
-                "${item.title} Season $singleSeason"
-            } else {
-                "${item.title} ${item.year}"
-            }
-            linkCheckerInitMode = "waterfall"
-            linkCheckerAutoInspect = false
-            linkCheckerAutoWaterfall = true
-        }
-        showLinkCheckerModal = true
+        modals.openCheckLinksForItem(item, selectedSeasons)
     }
 
     val genresMap = remember(state.genres) { state.genres.associate { it.id to it.name } }
@@ -399,7 +358,7 @@ fun ContentScreen(
         floatingActionButton = {
             if (selectedTab == 0) {
                 FloatingActionButton(
-                    onClick = { editingContent = ContentItem() },
+                    onClick = { modals.editingContent = ContentItem() },
                     containerColor = MovizColors.Emerald,
                     contentColor = Color(0xFF022C22)
                 ) {
@@ -464,7 +423,7 @@ fun ContentScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
-                                        onClick = { editingContent = ContentItem() },
+                                        onClick = { modals.editingContent = ContentItem() },
                                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
@@ -473,13 +432,13 @@ fun ContentScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            linkCheckerTargetItem = null
-                                            linkCheckerSeasonNum = null
-                                            linkCheckerInitQuery = null
-                                            linkCheckerInitMode = "urls"
-                                            linkCheckerAutoInspect = false
-                                            linkCheckerAutoWaterfall = false
-                                            showLinkCheckerModal = true
+                                            modals.linkCheckerTargetItem = null
+                                            modals.linkCheckerSeasonNum = null
+                                            modals.linkCheckerInitQuery = null
+                                            modals.linkCheckerInitMode = "urls"
+                                            modals.linkCheckerAutoInspect = false
+                                            modals.linkCheckerAutoWaterfall = false
+                                            modals.showLinkCheckerModal = true
                                         },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
@@ -488,8 +447,8 @@ fun ContentScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            batchPreselectedIds = emptySet()
-                                            showBatchFetchModal = true
+                                            modals.batchPreselectedIds = emptySet()
+                                            modals.showBatchFetchModal = true
                                         },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
@@ -497,42 +456,42 @@ fun ContentScreen(
                                         Text(" Batch Fetch", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showAdjustOrderModal = true },
+                                        onClick = { modals.showAdjustOrderModal = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.SwapVert, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
                                         Text(" Adjust Order", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showUpgradeAlertsModal = true },
+                                        onClick = { modals.showUpgradeAlertsModal = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Bolt, contentDescription = null, tint = MovizColors.Pink, modifier = Modifier.size(15.dp))
                                         Text(" Upgrades", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showMergeDuplicatesModal = true },
+                                        onClick = { modals.showMergeDuplicatesModal = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
                                         Text(" Duplicates", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { telegramTargetTitle = "" },
+                                        onClick = { modals.telegramTargetTitle = "" },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
                                         Text(" TG DL", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showDomainSettingsModal = true },
+                                        onClick = { modals.showDomainSettingsModal = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Settings, contentDescription = null, tint = MovizColors.TextSecondary, modifier = Modifier.size(15.dp))
                                         Text(" Domains", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showGitHubExportModal = true },
+                                        onClick = { modals.showGitHubExportModal = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Cyan, modifier = Modifier.size(15.dp))
@@ -659,7 +618,7 @@ fun ContentScreen(
                                                         .fillMaxWidth()
                                                         .clickable {
                                                             searchQuery = ""
-                                                            editingContent = sug
+                                                            modals.editingContent = sug
                                                         }
                                                         .padding(4.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -905,21 +864,21 @@ fun ContentScreen(
                                                     Text("Batch Fetch Links (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Emerald)
                                                 }
                                                 OutlinedButton(onClick = {
-                                                    batchPreselectedIds = selectedIds
-                                                    showBatchFetchModal = true
+                                                    modals.batchPreselectedIds = selectedIds
+                                                    modals.showBatchFetchModal = true
                                                 }) {
                                                     Text("Batch Media", fontSize = 11.sp, color = MovizColors.Emerald)
                                                 }
                                                 OutlinedButton(onClick = {
                                                     val qLines = filteredCatalog.filter { selectedIds.contains(it.id) }
                                                         .joinToString("\n") { "${it.title} (${it.year})" }
-                                                    linkCheckerTargetItem = null
-                                                    linkCheckerSeasonNum = null
-                                                    linkCheckerInitQuery = qLines
-                                                    linkCheckerInitMode = "waterfall"
-                                                    linkCheckerAutoInspect = false
-                                                    linkCheckerAutoWaterfall = true
-                                                    showLinkCheckerModal = true
+                                                    modals.linkCheckerTargetItem = null
+                                                    modals.linkCheckerSeasonNum = null
+                                                    modals.linkCheckerInitQuery = qLines
+                                                    modals.linkCheckerInitMode = "waterfall"
+                                                    modals.linkCheckerAutoInspect = false
+                                                    modals.linkCheckerAutoWaterfall = true
+                                                    modals.showLinkCheckerModal = true
                                                 }) {
                                                     Text("Waterfall Links", fontSize = 11.sp, color = MovizColors.Cyan)
                                                 }
@@ -932,7 +891,7 @@ fun ContentScreen(
                                                     }
                                                 }
                                                 OutlinedButton(
-                                                    onClick = { showBulkDeleteConfirm = true },
+                                                    onClick = { modals.showBulkDeleteConfirm = true },
                                                     border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))
                                                 ) {
                                                     Text("Delete (${selectedIds.size})", fontSize = 11.sp, color = MovizColors.Red)
@@ -1118,7 +1077,7 @@ fun ContentScreen(
                                         if (selectedIds.isNotEmpty()) {
                                             selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                                         } else {
-                                            editingContent = item
+                                            modals.editingContent = item
                                         }
                                     }
                             ) {
@@ -1488,22 +1447,22 @@ fun ContentScreen(
                                             DropdownMenu(expanded = showShareMenu, onDismissRequest = { showShareMenu = false }) {
                                                 DropdownMenuItem(
                                                     text = { Text("WhatsApp Format (*bold*)") },
-                                                    onClick = { showShareMenu = false; sharingState = item to true }
+                                                    onClick = { showShareMenu = false; modals.sharingState = item to true }
                                                 )
                                                 DropdownMenuItem(
                                                     text = { Text("Standard Format") },
-                                                    onClick = { showShareMenu = false; sharingState = item to false }
+                                                    onClick = { showShareMenu = false; modals.sharingState = item to false }
                                                 )
                                             }
                                         }
 
                                         // 2. Push
-                                        IconButton(onClick = { pushAlertTarget = item }, modifier = Modifier.size(32.dp)) {
+                                        IconButton(onClick = { modals.pushAlertTarget = item }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Notifications, contentDescription = "Push Notification", tint = MovizColors.Blue, modifier = Modifier.size(18.dp))
                                         }
 
                                         // 3. Email
-                                        IconButton(onClick = { emailAlertTarget = item }, modifier = Modifier.size(32.dp)) {
+                                        IconButton(onClick = { modals.emailAlertTarget = item }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Email, contentDescription = "Email Alert", tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
                                         }
 
@@ -1533,7 +1492,7 @@ fun ContentScreen(
                                         IconButton(
                                             onClick = {
                                                 if (item.type == "series" && item.seasons.size > 1) {
-                                                    seasonPickerTarget = item
+                                                    modals.seasonPickerTarget = item
                                                 } else {
                                                     openCheckLinksForItem(item)
                                                 }
@@ -1544,7 +1503,7 @@ fun ContentScreen(
                                         }
 
                                         // 7. Delete
-                                        IconButton(onClick = { contentToDelete = item }, modifier = Modifier.size(32.dp)) {
+                                        IconButton(onClick = { modals.contentToDelete = item }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MovizColors.Red, modifier = Modifier.size(18.dp))
                                         }
 
@@ -1557,12 +1516,12 @@ fun ContentScreen(
                                                 DropdownMenuItem(
                                                     text = { Text("Edit Content") },
                                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                                    onClick = { showMoreMenu = false; editingContent = item }
+                                                    onClick = { showMoreMenu = false; modals.editingContent = item }
                                                 )
                                                 DropdownMenuItem(
                                                     text = { Text("Telegram Direct DL") },
                                                     leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = Color(0xFF24A1DE), modifier = Modifier.size(16.dp)) },
-                                                    onClick = { showMoreMenu = false; telegramTargetTitle = item.title }
+                                                    onClick = { showMoreMenu = false; modals.telegramTargetTitle = item.title }
                                                 )
                                                 DropdownMenuItem(
                                                     text = { Text("Copy Data (Share Text)") },
@@ -1590,7 +1549,7 @@ fun ContentScreen(
                                                     DropdownMenuItem(
                                                         text = { Text("Merge Duplicates", color = MovizColors.Purple) },
                                                         leadingIcon = { Icon(Icons.Default.MergeType, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(16.dp)) },
-                                                        onClick = { showMoreMenu = false; mergeConfirmTarget = item }
+                                                        onClick = { showMoreMenu = false; modals.mergeConfirmTarget = item }
                                                     )
                                                 }
                                             }
@@ -1632,7 +1591,7 @@ fun ContentScreen(
                 2 -> TaxonomySubTab(
                     header = tabsBar,
                     state = state,
-                    onOpenManageDialog = { showManageTaxonomyModal = true },
+                    onOpenManageDialog = { modals.showManageTaxonomyModal = true },
                     onSaveGenre = onSaveGenre,
                     onMoveGenre = onMoveGenre,
                     onSetGenreOrder = onSetGenreOrder,
@@ -1650,8 +1609,197 @@ fun ContentScreen(
         }
     }
 
+    ContentScreenModals(
+        modals = modals,
+        state = state,
+        genresMap = genresMap,
+        langsMap = langsMap,
+        qualsMap = qualsMap,
+        selectedIds = selectedIds,
+        onClearSelection = { selectedIds = emptySet() },
+        onSaveContent = onSaveContent,
+        onDeleteContent = onDeleteContent,
+        onBulkDeleteContent = onBulkDeleteContent,
+        onSaveAdjustedOrders = onSaveAdjustedOrders,
+        onMergeContents = onMergeContents,
+        onMergeSpecificDuplicate = onMergeSpecificDuplicate,
+        onSearchTmdb = onSearchTmdb,
+        onClearTmdb = onClearTmdb,
+        onMasterFetchTmdb = onMasterFetchTmdb,
+        onMasterFetchByImdb = onMasterFetchByImdb,
+        onFetchImdb = onFetchImdb,
+        onSearchYoutube = onSearchYoutube,
+        onShortenUrl = onShortenUrl,
+        onDetectLinkMeta = onDetectLinkMeta,
+        onExtractLinks = onExtractLinks,
+        onClearExtracted = onClearExtracted,
+        onInspectLinks = onInspectLinks,
+        onRunWaterfall = onRunWaterfall,
+        onStopLinkChecker = onStopLinkChecker,
+        onLoadCatalogPosts = onLoadCatalogPosts,
+        onCancelCatalogLoad = onCancelCatalogLoad,
+        onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
+        onOpenBatchReview = onOpenBatchReview,
+        onDismissBatchReview = onDismissBatchReview,
+        onUpdateBatchReviewItem = onUpdateBatchReviewItem,
+        onRemoveBatchReviewItem = onRemoveBatchReviewItem,
+        onAddExtraBatchReviewQuery = onAddExtraBatchReviewQuery,
+        onCommitBatchReview = onCommitBatchReview,
+        onSaveDomainSettings = onSaveDomainSettings,
+        onUpdateBatchMediaPrefs = onUpdateBatchMediaPrefs,
+        onStartBatchFetch = onStartBatchFetch,
+        onScanUpgrades = onScanUpgrades,
+        onRescanSingleUpgrade = onRescanSingleUpgrade,
+        onToggleUpgradeSelection = onToggleUpgradeSelection,
+        onApplyUpgrades = onApplyUpgrades,
+        onAddUpgradeAsNew = onAddUpgradeAsNew,
+        onAddAllUpgradesAsNew = onAddAllUpgradesAsNew,
+        onPrepareShare = onPrepareShare,
+        onPrepareShareMultiSeason = onPrepareShareMultiSeason,
+        onResolveTelegramLink = onResolveTelegramLink,
+        onClearTelegramResult = onClearTelegramResult,
+        onTriggerGitHubExport = onTriggerGitHubExport,
+        onSaveGenre = onSaveGenre,
+        onDeleteGenre = onDeleteGenre,
+        onSaveLanguage = onSaveLanguage,
+        onDeleteLanguage = onDeleteLanguage,
+        onSaveQuality = onSaveQuality,
+        onDeleteQuality = onDeleteQuality,
+        onFetchYoutubeTitle = onFetchYoutubeTitle,
+        onRetryUrls = onRetryUrls,
+        onSaveContentWithCollections = onSaveContentWithCollections,
+        onSearchTmdbRanked = onSearchTmdbRanked,
+        onMasterFetchByImdbTyped = onMasterFetchByImdbTyped,
+        onPrepareShareRich = onPrepareShareRich,
+        onClearLinkCheckerResults = onClearLinkCheckerResults,
+        onBatchFetchLinks = onBatchFetchLinks,
+        onSendContentPushRich = onSendContentPushRich,
+        onSendContentEmailRich = onSendContentEmailRich
+    )
+}
+
+private class ContentModalHolder {
+    var editingContent by mutableStateOf<ContentItem?>(null)
+    var contentToDelete by mutableStateOf<ContentItem?>(null)
+    var mergeConfirmTarget by mutableStateOf<ContentItem?>(null)
+    var sharingState by mutableStateOf<Pair<ContentItem, Boolean>?>(null)
+    var pushAlertTarget by mutableStateOf<ContentItem?>(null)
+    var emailAlertTarget by mutableStateOf<ContentItem?>(null)
+    var telegramTargetTitle by mutableStateOf<String?>(null)
+
+    var linkCheckerTargetItem by mutableStateOf<ContentItem?>(null)
+    var linkCheckerSeasonNum by mutableStateOf<Int?>(null)
+    var linkCheckerInitQuery by mutableStateOf<String?>(null)
+    var linkCheckerInitMode by mutableStateOf("urls")
+    var linkCheckerAutoWaterfall by mutableStateOf(false)
+    var linkCheckerAutoInspect by mutableStateOf(false)
+    var seasonPickerTarget by mutableStateOf<ContentItem?>(null)
+
+    var showBulkDeleteConfirm by mutableStateOf(false)
+    var showLinkCheckerModal by mutableStateOf(false)
+    var showBatchFetchModal by mutableStateOf(false)
+    var batchPreselectedIds by mutableStateOf<Set<String>>(emptySet())
+    var showAdjustOrderModal by mutableStateOf(false)
+    var showUpgradeAlertsModal by mutableStateOf(false)
+    var showMergeDuplicatesModal by mutableStateOf(false)
+    var showDomainSettingsModal by mutableStateOf(false)
+    var showGitHubExportModal by mutableStateOf(false)
+    var showManageTaxonomyModal by mutableStateOf(false)
+
+    fun openCheckLinksForItem(item: ContentItem, selectedSeasons: Set<Int>? = null) {
+        val urls = ChunkCodec.extractAllUrlsForLinkChecker(item, selectedSeasons)
+        val singleSeason = if (selectedSeasons?.size == 1) selectedSeasons.first() else null
+        linkCheckerTargetItem = item
+        linkCheckerSeasonNum = singleSeason
+        if (urls.isNotBlank()) {
+            linkCheckerInitQuery = urls
+            linkCheckerInitMode = "urls"
+            linkCheckerAutoInspect = true
+            linkCheckerAutoWaterfall = false
+        } else {
+            linkCheckerInitQuery = if (singleSeason != null) {
+                "${item.title} Season $singleSeason"
+            } else {
+                "${item.title} ${item.year}"
+            }
+            linkCheckerInitMode = "waterfall"
+            linkCheckerAutoInspect = false
+            linkCheckerAutoWaterfall = true
+        }
+        showLinkCheckerModal = true
+    }
+}
+
+@Composable
+private fun ContentScreenModals(
+    modals: ContentModalHolder,
+    state: AdminUiState,
+    genresMap: Map<String, String>,
+    langsMap: Map<String, String>,
+    qualsMap: Map<String, String>,
+    selectedIds: Set<String>,
+    onClearSelection: () -> Unit,
+    onSaveContent: (ContentItem, Boolean, () -> Unit) -> Unit,
+    onDeleteContent: (ContentItem) -> Unit,
+    onBulkDeleteContent: (Set<String>) -> Unit,
+    onSaveAdjustedOrders: (List<ContentItem>) -> Unit,
+    onMergeContents: (Set<String>, String?, Int?) -> Unit,
+    onMergeSpecificDuplicate: (ContentItem) -> Unit,
+    onSearchTmdb: (String, String) -> Unit,
+    onClearTmdb: () -> Unit,
+    onMasterFetchTmdb: (Int, String, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
+    onMasterFetchByImdb: (String, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
+    onFetchImdb: (String, (title: String?, overview: String?, runtime: String?, genres: List<String>) -> Unit) -> Unit,
+    onSearchYoutube: (String, (String, String?) -> Unit) -> Unit,
+    onShortenUrl: (String, (String) -> Unit) -> Unit,
+    onDetectLinkMeta: (String, (LinkCheckResult) -> Unit) -> Unit,
+    onExtractLinks: (String) -> Unit,
+    onClearExtracted: () -> Unit,
+    onInspectLinks: (String, ContentItem?) -> Unit,
+    onRunWaterfall: (String) -> Unit,
+    onStopLinkChecker: () -> Unit,
+    onLoadCatalogPosts: (String, String, Int) -> Unit,
+    onCancelCatalogLoad: () -> Unit,
+    onFetchMDriveSubEpisodes: (String) -> Unit,
+    onOpenBatchReview: () -> Unit,
+    onDismissBatchReview: () -> Unit,
+    onUpdateBatchReviewItem: (BatchReviewItem) -> Unit,
+    onRemoveBatchReviewItem: (String) -> Unit,
+    onAddExtraBatchReviewQuery: (String) -> Unit,
+    onCommitBatchReview: () -> Unit,
+    onSaveDomainSettings: (DomainSettings, () -> Unit) -> Unit,
+    onUpdateBatchMediaPrefs: (BatchMediaPreferences, () -> Unit) -> Unit,
+    onStartBatchFetch: (List<ContentItem>) -> Unit,
+    onScanUpgrades: (Boolean) -> Unit,
+    onRescanSingleUpgrade: (ContentItem) -> Unit,
+    onToggleUpgradeSelection: (String) -> Unit,
+    onApplyUpgrades: () -> Unit,
+    onAddUpgradeAsNew: (UpgradeCandidate) -> Unit,
+    onAddAllUpgradesAsNew: () -> Unit,
+    onPrepareShare: (ContentItem, Int?, (List<Pair<String, String>>) -> Unit) -> Unit,
+    onPrepareShareMultiSeason: (ContentItem, Set<Int>, Boolean, (String, Map<String, String>) -> Unit) -> Unit,
+    onResolveTelegramLink: (String) -> Unit,
+    onClearTelegramResult: () -> Unit,
+    onTriggerGitHubExport: () -> Unit,
+    onSaveGenre: (String?, String) -> Unit,
+    onDeleteGenre: (String) -> Unit,
+    onSaveLanguage: (String?, String) -> Unit,
+    onDeleteLanguage: (String) -> Unit,
+    onSaveQuality: (String?, String, String?) -> Unit,
+    onDeleteQuality: (String) -> Unit,
+    onFetchYoutubeTitle: (String, (String) -> Unit) -> Unit,
+    onRetryUrls: (List<String>, ContentItem?) -> Unit,
+    onSaveContentWithCollections: (ContentItem, Boolean, Boolean, Boolean, () -> Unit) -> Unit,
+    onSearchTmdbRanked: (String, String, Int?, String?) -> Unit,
+    onMasterFetchByImdbTyped: (String, String?, (TmdbSearchResult, List<Season>) -> Unit) -> Unit,
+    onPrepareShareRich: ((ContentItem, Set<Int>, Boolean, Boolean, (SharePrepResult) -> Unit) -> Unit)?,
+    onClearLinkCheckerResults: () -> Unit,
+    onBatchFetchLinks: (List<ContentItem>) -> Unit,
+    onSendContentPushRich: (ContentItem, String?, String?, String, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onSendContentEmailRich: (ContentItem, String?, Boolean, String?, (Boolean, String) -> Unit) -> Unit
+) {
     // Unified Content Add/Edit Modal
-    editingContent?.let { item ->
+    modals.editingContent?.let { item ->
         ContentFormDialog(
             initial = item,
             state = state,
@@ -1669,6 +1817,7 @@ fun ContentScreen(
             onRunWaterfall = onRunWaterfall,
             onStopLinkChecker = onStopLinkChecker,
             onLoadCatalogPosts = onLoadCatalogPosts,
+            onCancelCatalogLoad = onCancelCatalogLoad,
             onOpenBatchReview = onOpenBatchReview,
             onSaveDomainSettings = onSaveDomainSettings,
             onSaveGenre = onSaveGenre,
@@ -1678,7 +1827,7 @@ fun ContentScreen(
             onSaveQuality = onSaveQuality,
             onDeleteQuality = onDeleteQuality,
             onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
-            onOpenExistingContent = { existing -> editingContent = existing },
+            onOpenExistingContent = { existing -> modals.editingContent = existing },
             onFetchYoutubeTitle = onFetchYoutubeTitle,
             onRetryUrls = onRetryUrls,
             onSearchTmdbRanked = onSearchTmdbRanked,
@@ -1686,25 +1835,25 @@ fun ContentScreen(
             onClearLinkCheckerResults = onClearLinkCheckerResults,
             onSaveWithCollections = { updated, notify, trend, newly ->
                 onSaveContentWithCollections(updated, notify, trend, newly) {
-                    editingContent = null
+                    modals.editingContent = null
                 }
             },
             onDismiss = {
                 onClearTmdb()
                 onClearExtracted()
-                editingContent = null
+                modals.editingContent = null
             },
             onSave = { updated, notify ->
                 onSaveContent(updated, notify) {
-                    editingContent = null
+                    modals.editingContent = null
                 }
             }
         )
     }
 
-    seasonPickerTarget?.let { target ->
+    modals.seasonPickerTarget?.let { target ->
         SelectableAlertDialog(
-            onDismissRequest = { seasonPickerTarget = null },
+            onDismissRequest = { modals.seasonPickerTarget = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Select Season for LinkChecker", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
             text = {
@@ -1712,30 +1861,30 @@ fun ContentScreen(
                     Text("${target.title} (${target.year})", color = MovizColors.TextSecondary, fontSize = 12.sp)
                     OutlinedButton(
                         onClick = {
-                            seasonPickerTarget = null
-                            openCheckLinksForItem(target, null)
+                            modals.seasonPickerTarget = null
+                            modals.openCheckLinksForItem(target, null)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("All Seasons (Extract & Inspect All)") }
                     target.seasons.sortedBy { it.seasonNumber }.forEach { s ->
                         OutlinedButton(
                             onClick = {
-                                seasonPickerTarget = null
-                                openCheckLinksForItem(target, setOf(s.seasonNumber))
+                                modals.seasonPickerTarget = null
+                                modals.openCheckLinksForItem(target, setOf(s.seasonNumber))
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Season ${s.seasonNumber}${s.year?.let { " ($it)" } ?: ""} • ${s.zipLinks.size} ZIP, ${s.episodes.size} eps") }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { seasonPickerTarget = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { modals.seasonPickerTarget = null }) { Text("Cancel") } }
         )
     }
 
-    if (showLinkCheckerModal) {
-        val tItem = linkCheckerTargetItem
-        val initQ = linkCheckerInitQuery ?: when {
-            tItem != null && linkCheckerSeasonNum != null -> "${tItem.title} Season $linkCheckerSeasonNum"
+    if (modals.showLinkCheckerModal) {
+        val tItem = modals.linkCheckerTargetItem
+        val initQ = modals.linkCheckerInitQuery ?: when {
+            tItem != null && modals.linkCheckerSeasonNum != null -> "${tItem.title} Season ${modals.linkCheckerSeasonNum}"
             tItem != null -> "${tItem.title} ${tItem.year}"
             else -> ""
         }
@@ -1743,45 +1892,46 @@ fun ContentScreen(
             state = state,
             targetContent = tItem,
             initialQuery = initQ,
-            seasonNumberFilter = linkCheckerSeasonNum,
-            initialInputMode = linkCheckerInitMode,
-            initialAutoStartWaterfall = linkCheckerAutoWaterfall,
-            initialAutoStartInspect = linkCheckerAutoInspect,
+            seasonNumberFilter = modals.linkCheckerSeasonNum,
+            initialInputMode = modals.linkCheckerInitMode,
+            initialAutoStartWaterfall = modals.linkCheckerAutoWaterfall,
+            initialAutoStartInspect = modals.linkCheckerAutoInspect,
             onDismiss = {
-                showLinkCheckerModal = false
-                linkCheckerInitQuery = null
-                linkCheckerInitMode = "urls"
-                linkCheckerAutoInspect = false
-                linkCheckerAutoWaterfall = false
+                modals.showLinkCheckerModal = false
+                modals.linkCheckerInitQuery = null
+                modals.linkCheckerInitMode = "urls"
+                modals.linkCheckerAutoInspect = false
+                modals.linkCheckerAutoWaterfall = false
             },
             onInspectLinks = onInspectLinks,
             onRunWaterfall = onRunWaterfall,
             onStop = onStopLinkChecker,
             onClearResults = onClearLinkCheckerResults,
             onLoadCatalogPosts = onLoadCatalogPosts,
+            onCancelCatalogLoad = onCancelCatalogLoad,
             onFetchMDriveSubEpisodes = onFetchMDriveSubEpisodes,
             onAddLinksToContent = { links ->
                 if (links.isNotEmpty()) {
                     if (tItem == null) {
-                        editingContent = ChunkCodec.mergeLinksIntoContent(ContentItem(), links)
+                        modals.editingContent = ChunkCodec.mergeLinksIntoContent(ContentItem(), links)
                     } else {
                         val merged = ChunkCodec.mergeLinksIntoContent(
                             current = tItem,
                             newLinks = links,
-                            seasonOverride = linkCheckerSeasonNum,
+                            seasonOverride = modals.linkCheckerSeasonNum,
                             forcedType = tItem.type
                         ).copy(isUpcoming = false)
                         onSaveContent(merged, false) {}
                     }
                 }
-                showLinkCheckerModal = false
-                linkCheckerInitQuery = null
-                linkCheckerInitMode = "urls"
-                linkCheckerAutoInspect = false
-                linkCheckerAutoWaterfall = false
+                modals.showLinkCheckerModal = false
+                modals.linkCheckerInitQuery = null
+                modals.linkCheckerInitMode = "urls"
+                modals.linkCheckerAutoInspect = false
+                modals.linkCheckerAutoWaterfall = false
             },
             onOpenBatchReview = {
-                showLinkCheckerModal = false
+                modals.showLinkCheckerModal = false
                 onOpenBatchReview()
             },
             onSaveDomainSettings = onSaveDomainSettings,
@@ -1801,7 +1951,7 @@ fun ContentScreen(
         )
     }
 
-    if (showBatchFetchModal) {
+    if (modals.showBatchFetchModal) {
         BatchFetchDialog(
             contentList = state.contentList,
             prefs = state.batchMediaPrefs,
@@ -1809,10 +1959,10 @@ fun ContentScreen(
             isSavingPrefs = state.isSavingBatchPrefs,
             progress = state.batchFetchProgress,
             statusMap = state.batchFetchStatusMap,
-            preselectedIds = batchPreselectedIds,
+            preselectedIds = modals.batchPreselectedIds,
             onDismiss = {
-                showBatchFetchModal = false
-                batchPreselectedIds = emptySet()
+                modals.showBatchFetchModal = false
+                modals.batchPreselectedIds = emptySet()
             },
             onUpdatePrefs = onUpdateBatchMediaPrefs,
             onStartBatchFetch = onStartBatchFetch,
@@ -1820,22 +1970,22 @@ fun ContentScreen(
         )
     }
 
-    if (showAdjustOrderModal) {
+    if (modals.showAdjustOrderModal) {
         AdjustContentsDialog(
             contentList = state.contentList,
-            onDismiss = { showAdjustOrderModal = false },
+            onDismiss = { modals.showAdjustOrderModal = false },
             onSaveOrders = {
                 onSaveAdjustedOrders(it)
-                showAdjustOrderModal = false
+                modals.showAdjustOrderModal = false
             }
         )
     }
 
-    if (showUpgradeAlertsModal) {
+    if (modals.showUpgradeAlertsModal) {
         QualityUpgradeAlertsDialog(
             candidates = state.upgradeCandidates,
             isScanning = state.isScanningUpgrades,
-            onDismiss = { showUpgradeAlertsModal = false },
+            onDismiss = { modals.showUpgradeAlertsModal = false },
             onScan = onScanUpgrades,
             onToggleSelection = onToggleUpgradeSelection,
             onApplySelected = onApplyUpgrades,
@@ -1845,31 +1995,31 @@ fun ContentScreen(
         )
     }
 
-    if (showMergeDuplicatesModal) {
+    if (modals.showMergeDuplicatesModal) {
         MergeDuplicatesDialog(
             contentList = state.contentList,
-            onDismiss = { showMergeDuplicatesModal = false },
+            onDismiss = { modals.showMergeDuplicatesModal = false },
             onMerge = { ids, titleOverride, yearOverride ->
                 onMergeContents(ids, titleOverride, yearOverride)
-                showMergeDuplicatesModal = false
+                modals.showMergeDuplicatesModal = false
             }
         )
     }
 
-    if (showDomainSettingsModal) {
+    if (modals.showDomainSettingsModal) {
         DomainSettingsDialog(
             current = state.domainSettings,
             isSaving = state.isSavingDomainSettings,
-            onDismiss = { if (!state.isSavingDomainSettings) showDomainSettingsModal = false },
+            onDismiss = { if (!state.isSavingDomainSettings) modals.showDomainSettingsModal = false },
             onSave = {
                 onSaveDomainSettings(it) {
-                    showDomainSettingsModal = false
+                    modals.showDomainSettingsModal = false
                 }
             }
         )
     }
 
-    if (showGitHubExportModal) {
+    if (modals.showGitHubExportModal) {
         GitHubExportDialog(
             contentList = state.contentList,
             appSettings = state.appSettings,
@@ -1877,17 +2027,17 @@ fun ContentScreen(
             languages = state.languages,
             qualities = state.qualities,
             collections = state.collections,
-            onDismiss = { showGitHubExportModal = false },
+            onDismiss = { modals.showGitHubExportModal = false },
             onTriggerWorkflow = onTriggerGitHubExport
         )
     }
 
-    if (showManageTaxonomyModal) {
+    if (modals.showManageTaxonomyModal) {
         ManageTaxonomyDialog(
             genres = state.genres,
             languages = state.languages,
             qualities = state.qualities,
-            onDismiss = { showManageTaxonomyModal = false },
+            onDismiss = { modals.showManageTaxonomyModal = false },
             onSaveGenre = onSaveGenre,
             onDeleteGenre = onDeleteGenre,
             onSaveLanguage = onSaveLanguage,
@@ -1897,14 +2047,14 @@ fun ContentScreen(
         )
     }
 
-    sharingState?.let { (item, waMode) ->
+    modals.sharingState?.let { (item, waMode) ->
         ContentShareDialog(
             content = item,
             genres = state.genres,
             languages = state.languages,
             qualities = state.qualities,
             initialWhatsappMode = waMode,
-            onDismiss = { sharingState = null },
+            onDismiss = { modals.sharingState = null },
             onPrepareShare = onPrepareShare,
             onPrepareShareMultiSeason = onPrepareShareMultiSeason,
             onPrepareShareRich = onPrepareShareRich,
@@ -1914,9 +2064,9 @@ fun ContentScreen(
         )
     }
 
-    mergeConfirmTarget?.let { target ->
+    modals.mergeConfirmTarget?.let { target ->
         SelectableAlertDialog(
-            onDismissRequest = { mergeConfirmTarget = null },
+            onDismissRequest = { modals.mergeConfirmTarget = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Merge Duplicate Group?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
@@ -1929,30 +2079,48 @@ fun ContentScreen(
                 Button(
                     onClick = {
                         onMergeSpecificDuplicate(target)
-                        mergeConfirmTarget = null
+                        modals.mergeConfirmTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Purple)
                 ) { Text("Merge All") }
             },
             dismissButton = {
-                TextButton(onClick = { mergeConfirmTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { modals.mergeConfirmTarget = null }) { Text("Cancel") }
             }
         )
     }
 
-    pushAlertTarget?.let { target ->
-        val typeLabel = if (target.type == "series") "Series" else "Movie"
-        val langNames = target.languageIds.mapNotNull { lid -> state.languages.find { it.id == lid }?.name }
-        val langText = if (langNames.isNotEmpty()) "${langNames.joinToString("/")} " else ""
-        val secondTitleText = target.secondTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-        val yearText = if (target.year > 0) " (${target.year})" else ""
-        val defaultTitle = "🎬 New $langText$typeLabel Added: ${target.title}$secondTitleText$yearText"
-        val genreNames = target.genreIds.mapNotNull { gid -> state.genres.find { it.id == gid }?.name }
-        val qualName = state.qualities.find { it.id == target.qualityId }?.name ?: "HD"
-        val defaultBody = if (genreNames.isNotEmpty()) {
-            "${genreNames.joinToString(", ")} $typeLabel in $qualName"
-        } else {
-            "Watch or download $typeLabel in $qualName on MovizNow!"
+    modals.pushAlertTarget?.let { target ->
+        val (defaultTitle, defaultBody) = remember(target.id, langsMap, genresMap, qualsMap) {
+            val typeLabel = if (target.type == "series") "Series" else "Movie"
+            val langNames = target.languageIds.mapNotNull { langsMap[it] }
+            val pickedLang = when {
+                langNames.size > 1 -> langNames[1]
+                langNames.size == 1 -> langNames[0]
+                else -> ""
+            }
+            val langText = if (pickedLang.isNotBlank()) "$pickedLang " else ""
+            val sec = target.secondTitle?.trim().orEmpty()
+            val secondTitleText = if (sec.isNotBlank() &&
+                !sec.equals(target.title.trim(), ignoreCase = true) &&
+                ChunkCodec.isRomanized(sec)
+            ) " – $sec" else ""
+            val yearText = if (target.year > 0) " (${target.year})" else ""
+            val dTitle = "🎬 New $langText$typeLabel Added: ${target.title}$secondTitleText$yearText"
+            val genreNames = target.genreIds.mapNotNull { genresMap[it] }
+            val qualName = qualsMap[target.qualityId].orEmpty()
+            val dBody = when {
+                genreNames.isNotEmpty() -> {
+                    val qualSuffix = if (qualName.isNotBlank()) " in $qualName" else ""
+                    "${genreNames.joinToString(", ")} $typeLabel$qualSuffix"
+                }
+                target.description.isNotBlank() -> target.description.take(100)
+                else -> {
+                    val qualSuffix = if (qualName.isNotBlank()) " In $qualName" else ""
+                    "Watch or download $typeLabel$qualSuffix on MovizNow!"
+                }
+            }
+            dTitle to dBody
         }
 
         var notifTitle by remember(target.id) { mutableStateOf(defaultTitle) }
@@ -1962,7 +2130,7 @@ fun ContentScreen(
         var statusResult by remember(target.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
 
         SelectableDialog(
-            onDismissRequest = { if (!state.isSendingContentPush) pushAlertTarget = null },
+            onDismissRequest = { if (!state.isSendingContentPush) modals.pushAlertTarget = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
@@ -1984,7 +2152,7 @@ fun ContentScreen(
                             Icon(Icons.Default.Notifications, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(20.dp))
                             Text("Send Content Push Notification", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
-                        IconButton(onClick = { if (!state.isSendingContentPush) pushAlertTarget = null }) {
+                        IconButton(onClick = { if (!state.isSendingContentPush) modals.pushAlertTarget = null }) {
                             Icon(Icons.Default.Close, contentDescription = null)
                         }
                     }
@@ -2051,9 +2219,18 @@ fun ContentScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Also Send Release Email", color = MovizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Sends to next 50 least-recently-active subscribers", color = MovizColors.TextMuted, fontSize = 10.sp)
+                            Text(
+                                if (targetAudience == "guests") "Unavailable for Guest-only push broadcasts"
+                                else "Sends to next 50 least-recently-active Gmail subscribers",
+                                color = MovizColors.TextMuted,
+                                fontSize = 10.sp
+                            )
                         }
-                        Switch(checked = alsoSendEmail, onCheckedChange = { alsoSendEmail = it })
+                        Switch(
+                            checked = alsoSendEmail && targetAudience != "guests",
+                            onCheckedChange = { alsoSendEmail = it },
+                            enabled = targetAudience != "guests"
+                        )
                     }
 
                     statusResult?.let { (ok, msg) ->
@@ -2075,14 +2252,14 @@ fun ContentScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
-                            onClick = { pushAlertTarget = null },
+                            onClick = { modals.pushAlertTarget = null },
                             enabled = !state.isSendingContentPush
                         ) { Text(if (statusResult?.first == true) "Close" else "Cancel") }
                         Spacer(modifier = Modifier.width(8.dp))
                         LoadingButton(
                             onClick = {
                                 statusResult = null
-                                onSendContentPushRich(target, notifTitle, notifBody, targetAudience, alsoSendEmail) { ok, msg ->
+                                onSendContentPushRich(target, notifTitle, notifBody, targetAudience, alsoSendEmail && targetAudience != "guests") { ok, msg ->
                                     statusResult = ok to msg
                                 }
                             },
@@ -2100,26 +2277,25 @@ fun ContentScreen(
         }
     }
 
-    emailAlertTarget?.let { target ->
+    modals.emailAlertTarget?.let { target ->
         var customDesc by remember(target.id) { mutableStateOf(target.description) }
         var customNote by remember(target.id) { mutableStateOf("") }
         var allSubs by remember(target.id) { mutableStateOf(false) }
         var statusResult by remember(target.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-        val eligibleCount = remember(state.users) {
-            state.users.count {
-                it.email.isNotBlank() &&
-                    !it.email.endsWith("@moviznow.com") &&
-                    it.emailNotificationsEnabled &&
-                    !it.emailNotificationsDisabled &&
-                    !it.isEmailUnsubscribed &&
-                    it.status != "deleted"
+        val eligibleCount by produceState(initialValue = 0, state.users) {
+            value = withContext(Dispatchers.Default) {
+                ChunkCodec.selectLeastActiveEmailUsers(
+                    users = state.users,
+                    limit = 0,
+                    requireNewContentPref = true
+                ).size
             }
         }
         val batchCount = if (allSubs) eligibleCount else eligibleCount.coerceAtMost(50)
 
         SelectableDialog(
-            onDismissRequest = { if (!state.isSendingContentEmail) emailAlertTarget = null },
+            onDismissRequest = { if (!state.isSendingContentEmail) modals.emailAlertTarget = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
@@ -2141,7 +2317,7 @@ fun ContentScreen(
                             Icon(Icons.Default.Email, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(20.dp))
                             Text("Send Release Email Alert", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
-                        IconButton(onClick = { if (!state.isSendingContentEmail) emailAlertTarget = null }) {
+                        IconButton(onClick = { if (!state.isSendingContentEmail) modals.emailAlertTarget = null }) {
                             Icon(Icons.Default.Close, contentDescription = null)
                         }
                     }
@@ -2157,7 +2333,12 @@ fun ContentScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${target.title} (${target.year})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Will deliver to $batchCount of $eligibleCount eligible subscriber(s)", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                            val batchInfo = if (allSubs && eligibleCount > 50) {
+                                "Will deliver to $batchCount subscribers across ${(eligibleCount + 49) / 50} batches of 50"
+                            } else {
+                                "Will deliver to $batchCount of $eligibleCount eligible Gmail subscriber(s)"
+                            }
+                            Text(batchInfo, color = MovizColors.TextSecondary, fontSize = 11.sp)
                         }
                     }
 
@@ -2209,7 +2390,7 @@ fun ContentScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
-                            onClick = { emailAlertTarget = null },
+                            onClick = { modals.emailAlertTarget = null },
                             enabled = !state.isSendingContentEmail
                         ) { Text(if (statusResult?.first == true) "Close" else "Cancel") }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -2239,20 +2420,20 @@ fun ContentScreen(
         }
     }
 
-    telegramTargetTitle?.let { tgTitle ->
+    modals.telegramTargetTitle?.let { tgTitle ->
         TelegramDownloadModal(
             initialTitle = tgTitle,
             result = state.telegramResult,
             isResolving = state.isResolvingTelegram,
             onResolve = onResolveTelegramLink,
             onClearResult = onClearTelegramResult,
-            onDismiss = { telegramTargetTitle = null }
+            onDismiss = { modals.telegramTargetTitle = null }
         )
     }
 
-    if (showBulkDeleteConfirm) {
+    if (modals.showBulkDeleteConfirm) {
         SelectableAlertDialog(
-            onDismissRequest = { showBulkDeleteConfirm = false },
+            onDismissRequest = { modals.showBulkDeleteConfirm = false },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete ${selectedIds.size} Items?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("This removes the selected items from Firestore chunks permanently.", color = MovizColors.TextSecondary) },
@@ -2260,19 +2441,19 @@ fun ContentScreen(
                 Button(
                     onClick = {
                         onBulkDeleteContent(selectedIds)
-                        selectedIds = emptySet()
-                        showBulkDeleteConfirm = false
+                        onClearSelection()
+                        modals.showBulkDeleteConfirm = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) { Text("Delete All") }
             },
-            dismissButton = { TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { modals.showBulkDeleteConfirm = false }) { Text("Cancel") } }
         )
     }
 
-    contentToDelete?.let { target ->
+    modals.contentToDelete?.let { target ->
         SelectableAlertDialog(
-            onDismissRequest = { contentToDelete = null },
+            onDismissRequest = { modals.contentToDelete = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Content?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Delete '${target.title}' (${target.year}) permanently?", color = MovizColors.TextSecondary) },
@@ -2280,12 +2461,12 @@ fun ContentScreen(
                 Button(
                     onClick = {
                         onDeleteContent(target)
-                        contentToDelete = null
+                        modals.contentToDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Red)
                 ) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { contentToDelete = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { modals.contentToDelete = null }) { Text("Cancel") } }
         )
     }
 }

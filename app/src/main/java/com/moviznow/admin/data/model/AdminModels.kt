@@ -319,8 +319,22 @@ data class AppNotification(
     val targetUserNames: List<String> = emptyList(),
     val buttonLabel: String? = null,
     val buttonUrl: String? = null,
+    val sendFcm: Boolean = true,
+    val sendEmail: Boolean = false,
+    val isFcmDisabled: Boolean = false,
     val createdAt: String = "",
     val createdBy: String = ""
+)
+
+data class ExpiryCheckResult(
+    val totalUsersChecked: Int = 0,
+    val expiredUsersFound: Int = 0,
+    val notificationsSent: Int = 0,
+    val emailsSent: Int = 0,
+    val fcmSent: Int = 0,
+    val inAppCreated: Int = 0,
+    val skippedAlreadyNotified: Int = 0,
+    val errors: List<String> = emptyList()
 )
 
 data class NotificationTemplate(

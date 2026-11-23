@@ -35,6 +35,46 @@ object ChunkCodec {
     const val DEFAULT_HDHUB4U_DOMAIN = "https://new5.hdhub4u.cl"
     const val DEFAULT_FILMYFLY_DOMAIN = "https://filmyfly.army"
 
+    private val LANG_NORM_REGEX = Regex("[.\\-\\s_()\\[\\]]+")
+    private val QUAL_NORM_REGEX = Regex("[.\\-\\s_/()\\[\\]]+")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val IBAN_REGEX = Regex("^[A-Z]{2}[0-9]{2}[A-Z0-9]{4,30}$", RegexOption.IGNORE_CASE)
+    private val DUP_SERIES_REGEX = Regex("""\s+(s(eason)?|part|vol)\s*\d+""", RegexOption.IGNORE_CASE)
+    private val GMAIL_REGEX = Regex("^[a-zA-Z0-9._%+-]+@g(oogle)?mail\\.com$")
+    private val NON_ROMAN_REGEX = Regex("[^\\u0000-\\u024F\\u1E00-\\u1EFF\\u2000-\\u206F]")
+
+    private val isoFormatPatterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd HH:mm:ss",
+        "yyyy-MM-dd"
+    )
+
+    private val isoFormattersThreadLocal = object : ThreadLocal<List<SimpleDateFormat>>() {
+        override fun initialValue(): List<SimpleDateFormat> = isoFormatPatterns.map { fmt ->
+            SimpleDateFormat(fmt, Locale.US).apply {
+                if (fmt.endsWith("'Z'")) timeZone = TimeZone.getTimeZone("UTC")
+            }
+        }
+    }
+
+    private val utcYmdThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+    }
+
+    private val monDdYyyyThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.US)
+    }
+
+    private val monthDdYyyyThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMMM dd, yyyy", Locale.US)
+    }
+
     private val isoUtcFormat: SimpleDateFormat
         get() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -70,19 +110,9 @@ object ChunkCodec {
                 if (trimmed.isEmpty() || trimmed == "null") return 0L
                 val num = trimmed.toLongOrNull()
                 if (num != null) return num
-                val formats = listOf(
-                    "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-                    "yyyy-MM-dd'T'HH:mm:ssXXX",
-                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-                    "yyyy-MM-dd'T'HH:mm:ss'Z'",
-                    "yyyy-MM-dd HH:mm:ss",
-                    "yyyy-MM-dd"
-                )
-                for (pattern in formats) {
+                val formatters = isoFormattersThreadLocal.get().orEmpty()
+                for (sdf in formatters) {
                     try {
-                        val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                            if (pattern.endsWith("'Z'")) timeZone = TimeZone.getTimeZone("UTC")
-                        }
                         val parsed = sdf.parse(trimmed)
                         if (parsed != null) return parsed.time
                     } catch (_: Exception) {
@@ -300,6 +330,57 @@ object ChunkCodec {
                 val activeRole = if (u.role.isBlank() || u.role == "user") "vip" else u.role
                 u.copy(role = activeRole, status = "active")
             } else u
+        }
+    }
+
+    // ==================== UNIFIED EMAIL & PUSH HELPERS (WEB PARITY) ====================
+
+    fun isValidGmailAddress(email: String?): Boolean {
+        if (email.isNullOrBlank()) return false
+        val clean = email.trim().lowercase(Locale.US)
+        if (clean.endsWith("@moviznow.com")) return false
+        return GMAIL_REGEX.matches(clean)
+    }
+
+    fun isEligibleEmailSubscriber(user: UserProfile, requireNewContentPref: Boolean = true): Boolean {
+        if (!isValidGmailAddress(user.email)) return false
+        if (user.status == "deleted") return false
+        if (!user.emailNotificationsEnabled || user.emailNotificationsDisabled || user.isEmailUnsubscribed) return false
+        if (!user.notificationPreferences.email.enabled) return false
+        if (requireNewContentPref && !user.notificationPreferences.email.newContent) return false
+        return true
+    }
+
+    fun selectLeastActiveEmailUsers(
+        users: List<UserProfile>,
+        limit: Int = 50,
+        requireNewContentPref: Boolean = true
+    ): List<UserProfile> {
+        val eligible = users
+            .filter { isEligibleEmailSubscriber(it, requireNewContentPref) }
+            .sortedBy { u ->
+                val lastMs = parseVersionTime(u.lastActive)
+                if (lastMs > 0L) lastMs else parseVersionTime(u.createdAt).coerceAtLeast(0L)
+            }
+        val seen = HashSet<String>()
+        val deduped = ArrayList<UserProfile>(eligible.size.coerceAtMost(if (limit > 0) limit else eligible.size))
+        for (u in eligible) {
+            val cleanEmail = u.email.trim().lowercase(Locale.US)
+            if (seen.add(cleanEmail)) {
+                deduped.add(u)
+                if (limit > 0 && deduped.size >= limit) break
+            }
+        }
+        return deduped
+    }
+
+    fun computeEffectiveMembershipStatus(user: UserProfile): String {
+        val expired = user.status == "expired" ||
+            (!user.expiryDate.isNullOrBlank() && user.expiryDate != "Lifetime" && isUserExpired(user.expiryDate))
+        return when {
+            user.role == "owner" -> "active"
+            expired -> "expired"
+            else -> "active"
         }
     }
 
@@ -591,7 +672,7 @@ object ChunkCodec {
 
     fun isRomanized(str: String?): Boolean {
         if (str.isNullOrBlank()) return false
-        return !Regex("""[^\x00-\u024F\u1E00-\u1EFF\u2000-\u206F]""").containsMatchIn(str)
+        return !NON_ROMAN_REGEX.containsMatchIn(str)
     }
 
     fun formatContentCardTitle(item: ContentItem): String {
@@ -750,27 +831,27 @@ object ChunkCodec {
     fun findMatchingLanguageId(name: String, languages: List<Language>): String? {
         val lower = name.lowercase(Locale.US).trim()
         if (lower.isBlank()) return null
-        val norm = lower.replace(Regex("[.\\-\\s_()\\[\\]]+"), "")
+        val norm = lower.replace(LANG_NORM_REGEX, "")
         languages.firstOrNull { it.name.lowercase(Locale.US) == lower }?.let { return it.id }
         if (lower.contains("line")) {
             languages.firstOrNull { l ->
-                val lNorm = l.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_()\\[\\]]+"), "")
+                val lNorm = l.name.lowercase(Locale.US).replace(LANG_NORM_REGEX, "")
                 lNorm.contains("line") && (!lower.contains("hindi") || lNorm.contains("hindi"))
             }?.let { return it.id }
         }
         return languages.firstOrNull {
-            it.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_()\\[\\]]+"), "") == norm
+            it.name.lowercase(Locale.US).replace(LANG_NORM_REGEX, "") == norm
         }?.id
     }
 
     fun findMatchingQualityId(name: String, qualities: List<Quality>): String? {
         val lower = name.lowercase(Locale.US).trim()
         if (lower.isBlank()) return null
-        val norm = lower.replace(Regex("[.\\-\\s_/()\\[\\]]+"), "")
+        val norm = lower.replace(QUAL_NORM_REGEX, "")
         qualities.firstOrNull { it.name.lowercase(Locale.US) == lower }?.let { return it.id }
         if (norm.contains("v2") || norm.contains("hq")) {
             qualities.firstOrNull { q ->
-                val qNorm = q.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_/()\\[\\]]+"), "")
+                val qNorm = q.name.lowercase(Locale.US).replace(QUAL_NORM_REGEX, "")
                 (qNorm.contains("v2") && qNorm.contains("hdtc")) ||
                     (qNorm.contains("hq") && qNorm.contains("hdtc")) ||
                     qNorm.contains("v2hdtc") ||
@@ -778,7 +859,7 @@ object ChunkCodec {
             }?.let { return it.id }
         }
         return qualities.firstOrNull {
-            it.name.lowercase(Locale.US).replace(Regex("[.\\-\\s_/()\\[\\]]+"), "") == norm
+            it.name.lowercase(Locale.US).replace(QUAL_NORM_REGEX, "") == norm
         }?.id
     }
 
@@ -792,18 +873,9 @@ object ChunkCodec {
     fun parseIsoMillis(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
         val trimmed = iso.trim()
-        val formats = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd"
-        )
-        for (fmt in formats) {
+        val formatters = isoFormattersThreadLocal.get().orEmpty()
+        for (sdf in formatters) {
             try {
-                val sdf = SimpleDateFormat(fmt, Locale.US)
-                if (fmt.endsWith("'Z'")) sdf.timeZone = TimeZone.getTimeZone("UTC")
                 val d = sdf.parse(trimmed)
                 if (d != null) return d.time
             } catch (_: Exception) {
@@ -952,17 +1024,16 @@ object ChunkCodec {
     }
 
     fun isIbanNumber(value: String?): Boolean {
-        val clean = value.orEmpty().replace(Regex("\\s+"), "")
+        val clean = value.orEmpty().replace(WHITESPACE_REGEX, "")
         if (clean.isBlank()) return false
-        return Regex("^[A-Z]{2}[0-9]{2}[A-Z0-9]{4,30}$", RegexOption.IGNORE_CASE).matches(clean)
+        return IBAN_REGEX.matches(clean)
     }
 
     fun isFutureAirDate(airDate: String?): Boolean {
         val clean = airDate?.trim()?.substringBefore("T").orEmpty()
         if (clean.isBlank()) return false
         return try {
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            sdf.timeZone = TimeZone.getTimeZone("UTC")
+            val sdf = utcYmdThreadLocal.get() ?: return false
             val parsed = sdf.parse(clean) ?: return false
             parsed.time > System.currentTimeMillis()
         } catch (_: Exception) {
@@ -1001,7 +1072,7 @@ object ChunkCodec {
     fun getDuplicateKey(item: ContentItem): String {
         val title = item.title.trim().lowercase(Locale.US)
         val baseTitle = if (item.type == "series") {
-            title.replace(Regex("""\s+(s(eason)?|part|vol)\s*\d+""", RegexOption.IGNORE_CASE), "").trim()
+            title.replace(DUP_SERIES_REGEX, "").trim()
         } else title
         return if (item.type == "movie") {
             "movie_${baseTitle}_${item.year.takeIf { it > 0 }?.toString().orEmpty()}"
@@ -1344,13 +1415,13 @@ object ChunkCodec {
     fun formatDateToMonDDYYYY(dateStr: String?): String {
         if (dateStr.isNullOrBlank()) return ""
         val ms = parseIsoMillis(dateStr) ?: return dateStr.trim()
-        return SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(ms))
+        return (monDdYyyyThreadLocal.get() ?: SimpleDateFormat("MMM dd, yyyy", Locale.US)).format(Date(ms))
     }
 
     fun formatDateToMonthDDYYYY(dateStr: String?): String {
         if (dateStr.isNullOrBlank()) return ""
         val ms = parseIsoMillis(dateStr) ?: return dateStr.trim()
-        return SimpleDateFormat("MMMM dd, yyyy", Locale.US).format(Date(ms))
+        return (monthDdYyyyThreadLocal.get() ?: SimpleDateFormat("MMMM dd, yyyy", Locale.US)).format(Date(ms))
     }
 
     fun formatFormattedWhatsAppNumber(rawPhone: String?): String {

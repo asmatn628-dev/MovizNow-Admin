@@ -23,11 +23,17 @@ import com.moviznow.admin.data.model.TmdbSearchResult
 import com.moviznow.admin.data.model.YoutubeTrailerOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -64,6 +70,13 @@ object ApiClient {
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val catalogClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
         .build()
 
     private var baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
@@ -176,6 +189,58 @@ object ApiClient {
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun getScraperJson(
+        path: String,
+        headers: Map<String, String> = emptyMap()
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { cont ->
+            try {
+                val url = if (path.startsWith("http")) path else "$baseUrl$path"
+                val builder = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Accept", "application/json")
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                val call = catalogClient.newCall(builder.build())
+                cont.invokeOnCancellation {
+                    runCatching { call.cancel() }
+                }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resume(Result.failure(e))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { res ->
+                            try {
+                                val raw = res.body?.string().orEmpty()
+                                val json = try {
+                                    if (raw.trim().startsWith("{")) JSONObject(raw)
+                                    else JSONObject().put("raw", raw)
+                                } catch (_: Exception) {
+                                    JSONObject().put("raw", raw)
+                                }
+                                if (!res.isSuccessful) {
+                                    val errMsg = json.optString("error")
+                                        .ifBlank { json.optString("message") }
+                                        .ifBlank { json.optJSONObject("error")?.optString("message").orEmpty() }
+                                        .ifBlank { "HTTP ${res.code}" }
+                                    if (cont.isActive) cont.resume(Result.failure(Exception(errMsg)))
+                                } else {
+                                    if (cont.isActive) cont.resume(Result.success(json))
+                                }
+                            } catch (e: Exception) {
+                                if (cont.isActive) cont.resume(Result.failure(e))
+                            }
+                        }
+                    }
+                })
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(Result.failure(e))
+            }
         }
     }
 
@@ -309,7 +374,8 @@ object ApiClient {
         customMessage: String? = null,
         isManual: Boolean = true,
         smtpSettings: EmailSettings? = null,
-        appUrl: String = "https://MovizNow.com"
+        appUrl: String = "https://MovizNow.com",
+        explicitEmptyTargets: Boolean = false
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("title", movieTitle)
@@ -329,7 +395,7 @@ object ApiClient {
             if (year != null && year > 0) put("year", year)
             if (!quality.isNullOrBlank()) put("quality", quality)
             if (!customMessage.isNullOrBlank()) put("customMessage", customMessage)
-            if (recipientEmails.isNotEmpty()) {
+            if (recipientEmails.isNotEmpty() || explicitEmptyTargets) {
                 val arr = JSONArray(recipientEmails)
                 put("targetEmails", arr)
                 put("recipientEmails", arr)
@@ -965,7 +1031,7 @@ object ApiClient {
         val endpoint = providerApiEndpoint(normProvider)
         val urlParam = URLEncoder.encode(targetUrl, "UTF-8")
         val extra = if (normProvider == "filmyfly" && cleanQuery.isNotBlank()) "&search=$qEnc" else ""
-        return getJson("$endpoint?url=$urlParam$extra").map { json ->
+        return getScraperJson("$endpoint?url=$urlParam$extra").map { json ->
             val arr = json.optJSONArray("posts") ?: JSONArray()
             val posts = parsePostsArray(provider, arr)
             val explicitHasMore = json.optBoolean("has_more", false) || json.optBoolean("hasMore", false)
@@ -995,7 +1061,7 @@ object ApiClient {
     suspend fun scrapeProviderPostLinks(provider: String, postUrl: String): Result<List<ExtractedLinkCandidate>> {
         val endpoint = providerApiEndpoint(provider)
         val encoded = URLEncoder.encode(postUrl.trim(), "UTF-8")
-        return getJson("$endpoint?url=$encoded").map { json ->
+        return getScraperJson("$endpoint?url=$encoded").map { json ->
             val arr = json.optJSONArray("hits")
                 ?: json.optJSONArray("candidates")
                 ?: json.optJSONArray("links")
