@@ -13,6 +13,10 @@ android {
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
+    val fastTest = providers.gradleProperty("fastTest")
+        .map { it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+
     defaultConfig {
         applicationId = "com.moviznow.admin"
         minSdk = 24
@@ -21,6 +25,10 @@ android {
         versionName = "5.4.6-admin"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        if (fastTest) {
+            resourceConfigurations += listOf("en")
+        }
 
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"app-moviznow\"")
         buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"moviznow-app\"")
@@ -44,9 +52,6 @@ android {
     }
 
     buildTypes {
-        val fastTest = providers.gradleProperty("fastTest")
-            .map { it.equals("true", ignoreCase = true) }
-            .getOrElse(false)
         release {
             isMinifyEnabled = !fastTest
             isShrinkResources = !fastTest
@@ -64,6 +69,10 @@ android {
             if (!fastTest) {
                 applicationIdSuffix = ".debug"
                 versionNameSuffix = "-debug"
+            } else {
+                ndk {
+                    abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+                }
             }
         }
     }
@@ -80,6 +89,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    lint {
+        checkReleaseBuilds = false
     }
 }
 

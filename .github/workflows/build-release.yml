@@ -44,13 +44,21 @@ jobs:
           java-version: '17'
 
       - name: Configure Android SDK Environment
+        id: check_sdk
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
           echo "Using ANDROID_SDK_ROOT=$SDK_ROOT"
+          if [ -d "$SDK_ROOT/platforms/android-35" ] && [ -d "$SDK_ROOT/build-tools/35.0.0" ]; then
+            echo "installed=true" >> $GITHUB_OUTPUT
+            echo "Android SDK Platform 35 and Build-Tools 35.0.0 already pre-installed."
+          else
+            echo "installed=false" >> $GITHUB_OUTPUT
+          fi
 
       - name: Cache Android SDK Platform 35 & Build-Tools 35.0.0
+        if: steps.check_sdk.outputs.installed != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -59,9 +67,10 @@ jobs:
           key: ${{ runner.os }}-android-sdk-35-bt-35.0.0-v1
 
       - name: Install Android SDK Platform 35 & Build-Tools 35.0.0 (if missing)
+        if: steps.check_sdk.outputs.installed != 'true'
         run: |
           if [ -d "$ANDROID_SDK_ROOT/platforms/android-35" ] && [ -d "$ANDROID_SDK_ROOT/build-tools/35.0.0" ]; then
-            echo "Android SDK Platform 35 and Build-Tools 35.0.0 already present (skipping download)."
+            echo "Android SDK Platform 35 and Build-Tools 35.0.0 restored from cache."
             exit 0
           fi
 
@@ -78,14 +87,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          gradle-home-cache-cleanup: true
+          gradle-home-cache-excludes: caches/build-cache-*
+          add-job-summary: never
+          dependency-graph: disabled
 
       - name: Cache Gradle Build Cache (mergeExtDexDebug, resources & compiled outputs)
         uses: actions/cache@v4
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: ${{ runner.os }}-gradle-build-cache-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}-${{ github.run_id }}
+          key: ${{ runner.os }}-gradle-build-cache-${{ hashFiles('app/src/**', '**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-build-cache-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}-
             ${{ runner.os }}-gradle-build-cache-
 
       - name: Prepare Debug Keystore for Initial Gradle Build
@@ -281,10 +293,11 @@ jobs:
               --out "$SIGNED_APK_PATH" \
               dist-apk/MovizNowAdmin-aligned.apk
 
-            "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK_PATH"
+            VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK_PATH")
+            echo "$VERIFY_OUTPUT"
             rm -f dist-apk/MovizNowAdmin-unsigned.apk dist-apk/MovizNowAdmin-aligned.apk
 
-            APK_SHA256=$("$APKSIGNER" verify --print-certs "$SIGNED_APK_PATH" \
+            APK_SHA256=$(printf '%s\n' "$VERIFY_OUTPUT" \
               | awk '/certificate SHA-256 digest:/ {print tolower($NF); exit}')
 
             echo "Signed APK SHA-256: $APK_SHA256"

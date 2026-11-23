@@ -116,6 +116,7 @@ import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.LinkCheckResult
+import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.SharePrepResult
 import com.moviznow.admin.data.model.TmdbSearchResult
