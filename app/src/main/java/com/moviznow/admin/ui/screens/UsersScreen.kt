@@ -174,9 +174,8 @@ fun UsersScreen(
     onMergeChunkMetaDotFields: () -> Unit,
     onSaveChunkMetaRawJson: (String) -> Unit,
     onDeleteChunkMetaKey: (String) -> Unit,
-    onSaveManualContactsToken: (String, String) -> Unit,
-    onRefreshContactsServerToken: () -> Unit,
-    onDisconnectContacts: () -> Unit,
+    onSelectContactsAccount: (String) -> Unit,
+    onRefreshContactsPermission: () -> Unit,
     onCompareContacts: () -> Unit,
     onToggleContactSelection: (String) -> Unit,
     onSyncSelectedContacts: () -> Unit,
@@ -386,7 +385,7 @@ fun UsersScreen(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Sky, modifier = Modifier.size(15.dp))
-                        Text(" Google Contacts", fontSize = 12.sp)
+                        Text(" Contacts Sync", fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { modals.showMergeUsersModal = true },
@@ -780,9 +779,8 @@ fun UsersScreen(
         onMergeChunkMetaDotFields = onMergeChunkMetaDotFields,
         onSaveChunkMetaRawJson = onSaveChunkMetaRawJson,
         onDeleteChunkMetaKey = onDeleteChunkMetaKey,
-        onSaveManualContactsToken = onSaveManualContactsToken,
-        onRefreshContactsServerToken = onRefreshContactsServerToken,
-        onDisconnectContacts = onDisconnectContacts,
+        onSelectContactsAccount = onSelectContactsAccount,
+        onRefreshContactsPermission = onRefreshContactsPermission,
         onCompareContacts = onCompareContacts,
         onToggleContactSelection = onToggleContactSelection,
         onSyncSelectedContacts = onSyncSelectedContacts,
@@ -847,9 +845,8 @@ private fun UsersScreenModals(
     onMergeChunkMetaDotFields: () -> Unit,
     onSaveChunkMetaRawJson: (String) -> Unit,
     onDeleteChunkMetaKey: (String) -> Unit,
-    onSaveManualContactsToken: (String, String) -> Unit,
-    onRefreshContactsServerToken: () -> Unit,
-    onDisconnectContacts: () -> Unit,
+    onSelectContactsAccount: (String) -> Unit,
+    onRefreshContactsPermission: () -> Unit,
     onCompareContacts: () -> Unit,
     onToggleContactSelection: (String) -> Unit,
     onSyncSelectedContacts: () -> Unit,
@@ -1055,9 +1052,8 @@ private fun UsersScreenModals(
         GoogleContactsCompareModal(
             state = state,
             onDismiss = { modals.showGoogleContactsModal = false },
-            onSaveManualToken = onSaveManualContactsToken,
-            onRefreshServerToken = onRefreshContactsServerToken,
-            onDisconnect = onDisconnectContacts,
+            onSelectAccount = onSelectContactsAccount,
+            onRefreshPermissionAndAccounts = onRefreshContactsPermission,
             onCompare = onCompareContacts,
             onToggleSelection = onToggleContactSelection,
             onSyncSelected = onSyncSelectedContacts

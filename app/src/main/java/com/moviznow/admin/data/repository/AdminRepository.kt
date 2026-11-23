@@ -1118,52 +1118,6 @@ class AdminRepository {
         return "Cleaned $cleanedCount legacy key(s) in chunk_meta/versions."
     }
 
-    // ==================== GOOGLE CONTACTS TOKEN STORAGE ====================
-
-    suspend fun fetchGoogleContactsAuth(
-        forceNetwork: Boolean = false,
-        cacheOnly: Boolean = false
-    ): Map<String, Any?> = withContext(Dispatchers.IO) {
-        if (!forceNetwork) {
-            LocalAdminCache.loadGoogleContactsAuth()?.let { return@withContext it }
-            if (cacheOnly) return@withContext emptyMap()
-        }
-        val snap = db.collection("settings").document("google_contacts").get().await()
-        val data = snap.data ?: emptyMap()
-        LocalAdminCache.saveGoogleContactsAuth(data)
-        data
-    }
-
-    suspend fun saveGoogleContactsAuth(accessToken: String, expiry: Long, email: String) {
-        val payload = mapOf(
-            "accessToken" to accessToken,
-            "expiry" to expiry,
-            "email" to email,
-            "isAuthorized" to true,
-            "updatedAt" to ChunkCodec.getNowUtcIso()
-        )
-        db.collection("settings").document("google_contacts").set(
-            payload,
-            SetOptions.merge()
-        ).await()
-        LocalAdminCache.saveGoogleContactsAuth(payload)
-    }
-
-    suspend fun clearGoogleContactsAuth() {
-        val payload = mapOf(
-            "accessToken" to "",
-            "expiry" to 0L,
-            "email" to "",
-            "isAuthorized" to false,
-            "updatedAt" to ChunkCodec.getNowUtcIso()
-        )
-        db.collection("settings").document("google_contacts").set(
-            payload,
-            SetOptions.merge()
-        ).await()
-        LocalAdminCache.saveGoogleContactsAuth(payload)
-    }
-
     // ==================== ORDERS MANAGEMENT ====================
 
     @Suppress("UNCHECKED_CAST")

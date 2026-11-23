@@ -44,7 +44,7 @@ object LocalAdminCache {
     private const val FILE_NOTIF_HISTORY = "notif_history_cache.json"
     private const val FILE_NOTIF_TEMPLATES = "notif_templates_cache.json"
     private const val FILE_WHITELIST = "whitelist_cache.json"
-    private const val FILE_GOOGLE_CONTACTS = "google_contacts_auth_cache.json"
+    private const val KEY_CONTACTS_ACCOUNT = "selected_contacts_google_account"
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
     private const val FILE_MEDIA_MODAL_PREFS = "media_modal_prefs.json"
     private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
@@ -59,6 +59,8 @@ object LocalAdminCache {
             prefs = appContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         }
     }
+
+    fun appContextOrNull(): Context? = appContext
 
     private fun file(name: String): File? {
         val dir = appContext?.filesDir ?: return null
@@ -610,13 +612,13 @@ object LocalAdminCache {
         writeJsonText(FILE_WHITELIST, JSONArray(list).toString())
     }
 
-    fun loadGoogleContactsAuth(): Map<String, Any?>? {
-        val raw = readJsonText(FILE_GOOGLE_CONTACTS) ?: return null
-        return runCatching { ChunkCodec.jsonToMap(JSONObject(raw)) }.getOrNull()
+    fun loadSelectedContactsAccount(): String {
+        return prefs?.getString(KEY_CONTACTS_ACCOUNT, null)?.trim()?.takeIf { it.isNotBlank() }
+            ?: "wmoviznow@gmail.com"
     }
 
-    fun saveGoogleContactsAuth(map: Map<String, Any?>) {
-        writeJsonText(FILE_GOOGLE_CONTACTS, ChunkCodec.mapToJson(map).toString())
+    fun saveSelectedContactsAccount(email: String) {
+        prefs?.edit()?.putString(KEY_CONTACTS_ACCOUNT, email.trim().ifBlank { "wmoviznow@gmail.com" })?.apply()
     }
 
     // ==================== PERSISTENT PENDING QUEUES ====================

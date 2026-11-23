@@ -1,7 +1,12 @@
 package com.moviznow.admin.ui.components
 
+import android.Manifest
+import android.accounts.AccountManager
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -106,6 +111,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.local.LocalContactsManager
 import com.moviznow.admin.data.model.ChunkMetaEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.FcmRegistryInfo
@@ -2535,16 +2541,42 @@ fun PhoneWhitelistManagerModal(
 fun GoogleContactsCompareModal(
     state: AdminUiState,
     onDismiss: () -> Unit,
-    onSaveManualToken: (String, String) -> Unit,
-    onRefreshServerToken: () -> Unit,
-    onDisconnect: () -> Unit,
+    onSelectAccount: (String) -> Unit,
+    onRefreshPermissionAndAccounts: () -> Unit,
     onCompare: () -> Unit,
     onToggleSelection: (String) -> Unit,
     onSyncSelected: () -> Unit
 ) {
-    var tokenInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf(state.googleContactsEmail ?: "wmoviznow@gmail.com") }
+    val context = LocalContext.current
     var filterAction by remember { mutableStateOf("needs_action") }
+    var customEmailInput by remember { mutableStateOf("") }
+    var hasLivePerm by remember(state.hasContactsPermission) {
+        mutableStateOf(state.hasContactsPermission || LocalContactsManager.hasContactsPermission(context))
+    }
+
+    LaunchedEffect(Unit) {
+        onRefreshPermissionAndAccounts()
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.READ_CONTACTS] == true &&
+            grants[Manifest.permission.WRITE_CONTACTS] == true
+        hasLivePerm = granted || LocalContactsManager.hasContactsPermission(context)
+        onRefreshPermissionAndAccounts()
+    }
+
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
+            if (picked.isNotBlank()) {
+                onSelectAccount(picked)
+            }
+        }
+    }
 
     val list by produceState(initialValue = emptyList<GoogleContactComparisonItem>(), state.googleContactComparisons, filterAction) {
         value = withContext(Dispatchers.Default) {
@@ -2570,10 +2602,10 @@ fun GoogleContactsCompareModal(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Emerald)
                         Column {
-                            Text("Google Contacts Compare & Sync", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("Device Contacts Sync", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text(
-                                if (state.googleContactsAuthorized) "Connected: ${state.googleContactsEmail ?: "Authorized"}" else "Not Authorized",
-                                color = if (state.googleContactsAuthorized) MovizColors.Emerald else MovizColors.Amber,
+                                if (hasLivePerm) "Target Account: ${state.selectedContactsAccount}" else "Contacts Permission Needed",
+                                color = if (hasLivePerm) MovizColors.Emerald else MovizColors.Amber,
                                 fontSize = 11.sp
                             )
                         }
@@ -2582,49 +2614,97 @@ fun GoogleContactsCompareModal(
                 }
 
                 Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            OutlinedButton(onClick = onRefreshServerToken) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(" Refresh Server Token", fontSize = 11.sp)
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!hasLivePerm) {
+                            Text(
+                                "Reads & saves customer contacts directly in your phone's signed-in Google account via Android Contacts (no OAuth token needed). Google's built-in Contacts app syncs them to your cloud automatically.",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            Button(
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CONTACTS,
+                                            Manifest.permission.WRITE_CONTACTS
+                                        )
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Grant Contacts Permission", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
+                        } else {
+                            Text(
+                                "Saved locally to Google account on this device (syncs to Google cloud automatically):",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                state.availableContactsAccounts.forEach { acc ->
+                                    FilterChip(
+                                        selected = state.selectedContactsAccount.equals(acc, ignoreCase = true),
+                                        onClick = { onSelectAccount(acc) },
+                                        label = { Text(acc, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = customEmailInput,
+                                    onValueChange = { customEmailInput = it },
+                                    label = { Text("Other Google Email") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (customEmailInput.isNotBlank()) {
+                                            onSelectAccount(customEmailInput.trim())
+                                            customEmailInput = ""
+                                        }
+                                    }
+                                ) { Text("Use", fontSize = 11.sp) }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = AccountManager.newChooseAccountIntent(
+                                            null,
+                                            null,
+                                            arrayOf(LocalContactsManager.GOOGLE_ACCOUNT_TYPE),
+                                            null,
+                                            null,
+                                            null,
+                                            null
+                                        )
+                                        accountPickerLauncher.launch(intent)
+                                    }
+                                ) { Text("Pick", fontSize = 11.sp) }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Button(
                                 onClick = onCompare,
-                                enabled = !state.isComparingContacts && !state.googleContactsAccessToken.isNullOrBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
+                                enabled = !state.isComparingContacts && hasLivePerm,
+                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 if (state.isComparingContacts) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(if (state.googleContactComparisons.isEmpty()) " Compare Contacts" else " Re-Scan", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (state.googleContactComparisons.isEmpty()) " Scan & Compare Contacts" else " Re-Scan Contacts",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            if (state.googleContactsAuthorized) {
-                                OutlinedButton(onClick = onDisconnect, border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.5f))) {
-                                    Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Red)
-                                    Text(" Disconnect", fontSize = 11.sp, color = MovizColors.Red)
-                                }
+                            OutlinedButton(onClick = onRefreshPermissionAndAccounts) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = tokenInput,
-                                onValueChange = { tokenInput = it },
-                                label = { Text("Paste OAuth Access Token") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1.4f)
-                            )
-                            OutlinedTextField(
-                                value = emailInput,
-                                onValueChange = { emailInput = it },
-                                label = { Text("Email") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(onClick = {
-                                if (tokenInput.isNotBlank()) {
-                                    onSaveManualToken(tokenInput, emailInput)
-                                    tokenInput = ""
-                                }
-                            }) { Text("Save", fontSize = 11.sp) }
                         }
                     }
                 }

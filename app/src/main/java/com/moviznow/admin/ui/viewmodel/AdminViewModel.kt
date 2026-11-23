@@ -7,6 +7,7 @@ import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.local.LocalContactsManager
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
@@ -105,10 +106,10 @@ data class AdminUiState(
     val chunkMetaEntries: List<ChunkMetaEntry> = emptyList(),
     val isLoadingChunkMeta: Boolean = false,
 
-    // Google Contacts
-    val googleContactsAccessToken: String? = null,
-    val googleContactsEmail: String? = null,
-    val googleContactsAuthorized: Boolean = false,
+    // Local Device Google Contacts Sync
+    val selectedContactsAccount: String = LocalAdminCache.loadSelectedContactsAccount(),
+    val availableContactsAccounts: List<String> = LocalContactsManager.KNOWN_ADMIN_ACCOUNTS,
+    val hasContactsPermission: Boolean = false,
     val googleContactComparisons: List<GoogleContactComparisonItem> = emptyList(),
     val isComparingContacts: Boolean = false,
     val isSyncingContacts: Boolean = false,
@@ -870,9 +871,16 @@ class AdminViewModel(
                     runCatching { repo.fetchWhitelistedPhoneEntries(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
                         .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadWhitelistPhones() } }
                 }
-                val gcDef = async {
-                    runCatching { repo.fetchGoogleContactsAuth(forceNetwork = isManualRefresh, cacheOnly = cacheOnly) }
-                        .getOrElse { withContext(Dispatchers.IO) { LocalAdminCache.loadGoogleContactsAuth() ?: emptyMap() } }
+                val localContactsDef = async {
+                    val ctx = LocalAdminCache.appContextOrNull()
+                    val savedAcc = LocalAdminCache.loadSelectedContactsAccount()
+                    val hasPerm = ctx != null && LocalContactsManager.hasContactsPermission(ctx)
+                    val accounts = if (ctx != null) {
+                        LocalContactsManager.discoverGoogleAccounts(ctx, savedAcc)
+                    } else {
+                        LocalContactsManager.KNOWN_ADMIN_ACCOUNTS
+                    }
+                    Triple(savedAcc, accounts, hasPerm)
                 }
 
                 val refreshedAdmin = adminDef?.await()
@@ -884,7 +892,7 @@ class AdminViewModel(
                 val settingsPair = settingsDef.await()
                 val domains = domainsDef.await()
                 val wl = wlDef.await()
-                val gcAuth = gcDef.await()
+                val (savedAcc, discoveredAccounts, hasContactsPerm) = localContactsDef.await()
 
                 val rawUsers = usersDelta?.users ?: _uiState.value.users
                 val users = applyPendingUsersOverlay(rawUsers, savedUserPending)
@@ -945,9 +953,9 @@ class AdminViewModel(
                         rawSettingsData = settingsPair?.second ?: state.rawSettingsData,
                         domainSettings = domains ?: state.domainSettings,
                         whitelistEntries = wl,
-                        googleContactsAccessToken = gcAuth["accessToken"]?.toString()?.takeIf { it.isNotBlank() },
-                        googleContactsEmail = gcAuth["email"]?.toString()?.takeIf { it.isNotBlank() },
-                        googleContactsAuthorized = gcAuth["isAuthorized"] == true
+                        selectedContactsAccount = savedAcc,
+                        availableContactsAccounts = discoveredAccounts,
+                        hasContactsPermission = hasContactsPerm
                     )
                 }
                 if (isManualRefresh) {
@@ -1080,27 +1088,17 @@ class AdminViewModel(
                     val sDef = async { repo.fetchAppSettings(forceNetwork = true) }
                     val dDef = async { repo.fetchDomainSettings(forceNetwork = true) }
                     val wDef = async { repo.fetchWhitelistedPhoneEntries(forceNetwork = true) }
-                    val gDef = async { repo.fetchGoogleContactsAuth(forceNetwork = true) }
-                    listOf(sDef.await(), dDef.await(), wDef.await(), gDef.await())
+                    Triple(sDef.await(), dDef.await(), wDef.await())
                 }
-            }.onSuccess { resList ->
-                @Suppress("UNCHECKED_CAST")
-                val settingsPair = resList[0] as Pair<AppSettings, Map<String, Any?>>
-                val domains = resList[1] as DomainSettings
-                @Suppress("UNCHECKED_CAST")
-                val wl = resList[2] as List<String>
-                @Suppress("UNCHECKED_CAST")
-                val gcAuth = resList[3] as Map<String, Any?>
+            }.onSuccess { (settingsPair, domains, wl) ->
+                refreshLocalContactsState()
                 _uiState.update { state ->
                     state.copy(
                         isRefreshing = false,
                         appSettings = settingsPair.first,
                         rawSettingsData = settingsPair.second,
                         domainSettings = domains,
-                        whitelistEntries = wl,
-                        googleContactsAccessToken = gcAuth["accessToken"]?.toString()?.takeIf { it.isNotBlank() },
-                        googleContactsEmail = gcAuth["email"]?.toString()?.takeIf { it.isNotBlank() },
-                        googleContactsAuthorized = gcAuth["isAuthorized"] == true
+                        whitelistEntries = wl
                     )
                 }
                 showToast("Settings & configuration synced from Firestore")
@@ -1647,63 +1645,51 @@ class AdminViewModel(
         }
     }
 
-    // ==================== GOOGLE CONTACTS COMPARE & SYNC ====================
+    // ==================== LOCAL DEVICE GOOGLE CONTACTS COMPARE & SYNC ====================
 
-    fun saveManualGoogleContactsToken(accessToken: String, email: String) {
-        if (accessToken.isBlank()) return
+    fun refreshLocalContactsState() {
+        val ctx = LocalAdminCache.appContextOrNull() ?: return
         viewModelScope.launch {
-            try {
-                val expiry = System.currentTimeMillis() + 3500_000L
-                repo.saveGoogleContactsAuth(accessToken.trim(), expiry, email.trim().ifBlank { "wmoviznow@gmail.com" })
-                _uiState.update {
-                    it.copy(
-                        googleContactsAccessToken = accessToken.trim(),
-                        googleContactsEmail = email.trim().ifBlank { "wmoviznow@gmail.com" },
-                        googleContactsAuthorized = true
-                    )
-                }
-                showToast("Google Contacts token saved")
-            } catch (e: Exception) {
-                showToast("Save token failed: ${e.message}")
-            }
-        }
-    }
-
-    fun refreshGoogleContactsServerToken() {
-        viewModelScope.launch {
-            ApiClient.refreshContactsToken().onSuccess { json ->
-                val tok = json.optString("accessToken")
-                val email = json.optString("email").ifBlank { "wmoviznow@gmail.com" }
-                if (tok.isNotBlank()) {
-                    repo.saveGoogleContactsAuth(tok, json.optLong("expiry", System.currentTimeMillis() + 3500_000L), email)
-                    _uiState.update {
-                        it.copy(googleContactsAccessToken = tok, googleContactsEmail = email, googleContactsAuthorized = true)
-                    }
-                    showToast("Refreshed Google Contacts token ($email)")
-                }
-            }.onFailure { showToast("Refresh failed: ${it.message}") }
-        }
-    }
-
-    fun disconnectGoogleContacts() {
-        viewModelScope.launch {
-            repo.clearGoogleContactsAuth()
+            val savedAcc = LocalAdminCache.loadSelectedContactsAccount()
+            val hasPerm = LocalContactsManager.hasContactsPermission(ctx)
+            val accounts = LocalContactsManager.discoverGoogleAccounts(ctx, savedAcc)
             _uiState.update {
-                it.copy(googleContactsAccessToken = null, googleContactsAuthorized = false, googleContactComparisons = emptyList())
+                it.copy(
+                    selectedContactsAccount = savedAcc,
+                    availableContactsAccounts = accounts,
+                    hasContactsPermission = hasPerm
+                )
             }
-            showToast("Google Contacts disconnected")
         }
+    }
+
+    fun selectContactsAccount(email: String) {
+        val clean = email.trim().ifBlank { "wmoviznow@gmail.com" }
+        LocalAdminCache.saveSelectedContactsAccount(clean)
+        val currentList = _uiState.value.availableContactsAccounts
+        val mergedAccounts = (listOf(clean) + currentList).distinct()
+        _uiState.update {
+            it.copy(
+                selectedContactsAccount = clean,
+                availableContactsAccounts = mergedAccounts,
+                googleContactComparisons = emptyList()
+            )
+        }
+        showToast("Contacts target set to $clean")
     }
 
     fun compareGoogleContacts(targetUsers: List<UserProfile> = _uiState.value.users) {
-        val token = _uiState.value.googleContactsAccessToken
-        if (token.isNullOrBlank()) {
-            showToast("Connect or paste a Google Contacts OAuth token first")
+        val ctx = LocalAdminCache.appContextOrNull()
+        if (ctx == null || !LocalContactsManager.hasContactsPermission(ctx)) {
+            _uiState.update { it.copy(hasContactsPermission = false) }
+            showToast("Grant Contacts permission first to scan device Google Contacts")
             return
         }
+        val accountEmail = _uiState.value.selectedContactsAccount
         viewModelScope.launch {
-            _uiState.update { it.copy(isComparingContacts = true) }
-            ApiClient.fetchAllGoogleContacts(token).onSuccess { people ->
+            _uiState.update { it.copy(isComparingContacts = true, hasContactsPermission = true) }
+            val discovered = LocalContactsManager.discoverGoogleAccounts(ctx, accountEmail)
+            LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).onSuccess { people ->
                 val usersWithPhone = targetUsers.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
                 val comparisons = usersWithPhone.map { u ->
                     val matched = people.firstOrNull { ChunkCodec.isPhoneMatchInContact(u.phone, it) }
@@ -1715,7 +1701,7 @@ class AdminViewModel(
                         else -> "synced"
                     }
                     val reason = when (action) {
-                        "create" -> "Missing in Google Contacts"
+                        "create" -> "Missing in $accountEmail"
                         "update" -> "Name differs: \"$currentName\" -> \"$expectedName\""
                         else -> "Up to date"
                     }
@@ -1735,10 +1721,16 @@ class AdminViewModel(
                         else -> 2
                     }
                 }
-                _uiState.update { it.copy(isComparingContacts = false, googleContactComparisons = comparisons) }
+                _uiState.update {
+                    it.copy(
+                        isComparingContacts = false,
+                        availableContactsAccounts = discovered,
+                        googleContactComparisons = comparisons
+                    )
+                }
             }.onFailure { err ->
                 _uiState.update { it.copy(isComparingContacts = false) }
-                showToast("Contacts fetch failed: ${err.message}")
+                showToast("Device contacts scan failed: ${err.message}")
             }
         }
     }
@@ -1754,7 +1746,13 @@ class AdminViewModel(
     }
 
     fun syncSelectedGoogleContacts() {
-        val token = _uiState.value.googleContactsAccessToken ?: return
+        val ctx = LocalAdminCache.appContextOrNull()
+        if (ctx == null || !LocalContactsManager.hasContactsPermission(ctx)) {
+            _uiState.update { it.copy(hasContactsPermission = false) }
+            showToast("Grant Contacts permission first")
+            return
+        }
+        val accountEmail = _uiState.value.selectedContactsAccount
         val selected = _uiState.value.googleContactComparisons.filter { it.selected && it.action != "synced" }
         if (selected.isEmpty()) {
             showToast("No pending contact changes selected")
@@ -1764,35 +1762,37 @@ class AdminViewModel(
             _uiState.update { it.copy(isSyncingContacts = true, contactsSyncProgress = 0 to selected.size) }
             var success = 0
             var failed = 0
-            val createdGroup = ApiClient.getOrCreateContactGroup("Created by MovizNow", token)
-            val modifiedGroup = ApiClient.getOrCreateContactGroup("Modified by MovizNow", token)
+            val createdGroupId = LocalContactsManager.getOrCreateLocalContactGroup(ctx, "Created by MovizNow", accountEmail)
+            val modifiedGroupId = LocalContactsManager.getOrCreateLocalContactGroup(ctx, "Modified by MovizNow", accountEmail)
             selected.forEachIndexed { idx, item ->
                 _uiState.update { it.copy(contactsSyncProgress = (idx + 1) to selected.size) }
                 val stdPhone = ChunkCodec.standardizePhone(item.user.phone)
                 if (stdPhone.isBlank()) return@forEachIndexed
                 val note = "UID: ${item.user.uid} | Role: ${item.user.role} | Status: ${item.user.status} | Expiry: ${item.user.expiryDate ?: "None"}"
-                val groupRes = if (item.action == "create") createdGroup else modifiedGroup
-                val res = ApiClient.upsertGoogleContact(
-                    accessToken = token,
+                val groupId = if (item.action == "create") createdGroupId else modifiedGroupId
+                val res = LocalContactsManager.upsertLocalGoogleContact(
+                    context = ctx,
+                    accountEmail = accountEmail,
                     existing = item.matchedContact,
                     formattedName = item.expectedContactName,
                     phone = stdPhone,
                     email = item.user.email,
                     note = note,
-                    groupResourceName = groupRes
+                    groupId = groupId
                 )
                 if (res.isSuccess) success++ else failed++
             }
             _uiState.update { it.copy(isSyncingContacts = false, contactsSyncProgress = null) }
-            showToast("Synced $success contact(s)" + if (failed > 0) ", $failed failed" else "")
+            showToast("Saved $success contact(s) to $accountEmail" + if (failed > 0) ", $failed failed" else "")
             compareGoogleContacts()
         }
     }
 
     fun syncSingleUserToGoogleContacts(user: UserProfile) {
-        val token = _uiState.value.googleContactsAccessToken
-        if (token.isNullOrBlank()) {
-            showToast("Connect Google Contacts in Tools -> Contacts Sync first")
+        val ctx = LocalAdminCache.appContextOrNull()
+        if (ctx == null || !LocalContactsManager.hasContactsPermission(ctx)) {
+            _uiState.update { it.copy(hasContactsPermission = false) }
+            showToast("Grant Contacts permission in Users -> Contacts Sync first")
             return
         }
         val stdPhone = ChunkCodec.standardizePhone(user.phone)
@@ -1800,26 +1800,37 @@ class AdminViewModel(
             showToast("User has no valid phone number")
             return
         }
+        val accountEmail = _uiState.value.selectedContactsAccount
         val key = "contact_${user.uid}"
         if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
             setBusyKey(key, true)
             _uiState.update { it.copy(isSyncingContacts = true) }
-            ApiClient.fetchAllGoogleContacts(token).onSuccess { people ->
+            LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).onSuccess { people ->
                 val matched = people.firstOrNull { ChunkCodec.isPhoneMatchInContact(user.phone, it) }
                 val expected = ChunkCodec.formatGoogleContactName(user, matched?.displayName)
-                val groupRes = ApiClient.getOrCreateContactGroup(
-                    if (matched == null) "Created by MovizNow" else "Modified by MovizNow",
-                    token
+                val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
+                    context = ctx,
+                    groupTitle = if (matched == null) "Created by MovizNow" else "Modified by MovizNow",
+                    accountEmail = accountEmail
                 )
                 val note = "UID: ${user.uid} | Role: ${user.role} | Status: ${user.status} | Expiry: ${user.expiryDate ?: "None"}"
-                ApiClient.upsertGoogleContact(token, matched, expected, stdPhone, user.email, note, groupRes)
-                    .onSuccess {
-                        showToast("Synced ${user.effectiveName} to Google Contacts ($expected)")
-                    }
-                    .onFailure { err -> showToast("Contact sync failed: ${err.message}") }
+                LocalContactsManager.upsertLocalGoogleContact(
+                    context = ctx,
+                    accountEmail = accountEmail,
+                    existing = matched,
+                    formattedName = expected,
+                    phone = stdPhone,
+                    email = user.email,
+                    note = note,
+                    groupId = groupId
+                ).onSuccess {
+                    showToast("Synced ${user.effectiveName} to $accountEmail ($expected)")
+                }.onFailure { err ->
+                    showToast("Contact sync failed: ${err.message}")
+                }
             }.onFailure { err ->
-                showToast("Contacts lookup failed: ${err.message}")
+                showToast("Device contacts lookup failed: ${err.message}")
             }
             _uiState.update { it.copy(isSyncingContacts = false) }
             setBusyKey(key, false)

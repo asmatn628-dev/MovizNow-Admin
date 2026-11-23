@@ -1,0 +1,410 @@
+package com.moviznow.admin.data.local
+
+import android.Manifest
+import android.content.ContentProviderOperation
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
+import com.moviznow.admin.data.model.GoogleContactPerson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Reads, writes, and groups contacts directly via Android's ContactsContract provider
+ * targeting a signed-in Google account on the device (ACCOUNT_TYPE = "com.google").
+ * Android's built-in Google Contacts sync adapter handles cloud backup automatically.
+ */
+object LocalContactsManager {
+    const val GOOGLE_ACCOUNT_TYPE = "com.google"
+
+    val KNOWN_ADMIN_ACCOUNTS = listOf(
+        "wmoviznow@gmail.com",
+        "asmatn628@gmail.com",
+        "asmatullah9327@gmail.com"
+    )
+
+    fun hasContactsPermission(context: Context): Boolean {
+        val readGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        return readGranted && writeGranted
+    }
+
+    suspend fun discoverGoogleAccounts(context: Context, savedAccount: String? = null): List<String> =
+        withContext(Dispatchers.IO) {
+            val discovered = linkedSetOf<String>()
+            if (!savedAccount.isNullOrBlank()) {
+                discovered.add(savedAccount.trim())
+            }
+            if (hasContactsPermission(context)) {
+                runCatching {
+                    context.contentResolver.query(
+                        ContactsContract.RawContacts.CONTENT_URI,
+                        arrayOf(ContactsContract.RawContacts.ACCOUNT_NAME),
+                        "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?",
+                        arrayOf(GOOGLE_ACCOUNT_TYPE),
+                        null
+                    )?.use { cursor ->
+                        val idx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+                        while (cursor.moveToNext()) {
+                            val name = if (idx >= 0) cursor.getString(idx)?.trim().orEmpty() else ""
+                            if (name.isNotBlank()) discovered.add(name)
+                        }
+                    }
+                }
+            }
+            KNOWN_ADMIN_ACCOUNTS.forEach { discovered.add(it) }
+            discovered.toList()
+        }
+
+    suspend fun fetchLocalGoogleContacts(
+        context: Context,
+        targetAccountEmail: String?
+    ): Result<List<GoogleContactPerson>> = withContext(Dispatchers.IO) {
+        try {
+            if (!hasContactsPermission(context)) {
+                return@withContext Result.failure(SecurityException("Contacts permission is required."))
+            }
+
+            val cleanEmail = targetAccountEmail?.trim()?.takeIf { it.isNotBlank() }
+            val selectionBuilder = StringBuilder(
+                "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?"
+            )
+            val args = mutableListOf(GOOGLE_ACCOUNT_TYPE)
+            if (cleanEmail != null) {
+                selectionBuilder.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                args.add(cleanEmail)
+            }
+
+            data class RawHeader(val rawId: Long, val displayNameFallback: String)
+            val rawOrder = mutableListOf<Long>()
+            val rawNames = hashMapOf<Long, String>()
+
+            context.contentResolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.RawContacts._ID,
+                    ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY
+                ),
+                selectionBuilder.toString(),
+                args.toTypedArray(),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts._ID)
+                val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY)
+                while (cursor.moveToNext()) {
+                    val rawId = cursor.getLong(idIdx)
+                    val disp = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    rawOrder.add(rawId)
+                    rawNames[rawId] = disp
+                }
+            }
+
+            if (rawOrder.isEmpty()) {
+                return@withContext Result.success(emptyList())
+            }
+
+            val phonesMap = hashMapOf<Long, MutableList<String>>()
+            val emailsMap = hashMapOf<Long, MutableList<String>>()
+            val notesMap = hashMapOf<Long, String>()
+            val structuredNamesMap = hashMapOf<Long, String>()
+
+            val mimeTypes = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE
+            )
+
+            // Batch fetch Data rows in chunks of 400 rawIds to keep SQLite bind vars safe
+            rawOrder.chunked(400).forEach { chunk ->
+                val inClause = chunk.joinToString(",") { "?" }
+                val dataSel = "${ContactsContract.Data.RAW_CONTACT_ID} IN ($inClause) AND " +
+                    "${ContactsContract.Data.MIMETYPE} IN (?,?,?,?)"
+                val dataArgs = chunk.map { it.toString() } + mimeTypes
+
+                context.contentResolver.query(
+                    ContactsContract.Data.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.Data.RAW_CONTACT_ID,
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.Data.DATA1
+                    ),
+                    dataSel,
+                    dataArgs.toTypedArray(),
+                    null
+                )?.use { cursor ->
+                    val rawIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.RAW_CONTACT_ID)
+                    val mimeIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.MIMETYPE)
+                    val data1Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA1)
+                    while (cursor.moveToNext()) {
+                        val rawId = cursor.getLong(rawIdx)
+                        val mime = cursor.getString(mimeIdx) ?: continue
+                        val val1 = cursor.getString(data1Idx)?.trim().orEmpty()
+                        if (val1.isBlank()) continue
+
+                        when (mime) {
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
+                                phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                            }
+                            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
+                                structuredNamesMap.putIfAbsent(rawId, val1)
+                            }
+                            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
+                                emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                            }
+                            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
+                                notesMap.putIfAbsent(rawId, val1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val result = rawOrder.map { rawId ->
+                GoogleContactPerson(
+                    resourceName = "raw:$rawId",
+                    etag = "",
+                    displayName = structuredNamesMap[rawId]?.ifBlank { rawNames[rawId].orEmpty() }
+                        ?: rawNames[rawId].orEmpty(),
+                    phoneNumbers = phonesMap[rawId].orEmpty().distinct(),
+                    emailAddresses = emailsMap[rawId].orEmpty().distinct(),
+                    biography = notesMap[rawId],
+                    birthday = null,
+                    photoUrl = null
+                )
+            }
+            Result.success(result)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getOrCreateLocalContactGroup(
+        context: Context,
+        groupTitle: String,
+        accountEmail: String
+    ): Long? = withContext(Dispatchers.IO) {
+        if (!hasContactsPermission(context) || accountEmail.isBlank()) return@withContext null
+        try {
+            context.contentResolver.query(
+                ContactsContract.Groups.CONTENT_URI,
+                arrayOf(ContactsContract.Groups._ID),
+                "${ContactsContract.Groups.DELETED}=0 AND ${ContactsContract.Groups.ACCOUNT_TYPE}=? AND " +
+                    "LOWER(${ContactsContract.Groups.ACCOUNT_NAME})=LOWER(?) AND ${ContactsContract.Groups.TITLE}=?",
+                arrayOf(GOOGLE_ACCOUNT_TYPE, accountEmail.trim(), groupTitle),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    return@withContext cursor.getLong(cursor.getColumnIndexOrThrow(ContactsContract.Groups._ID))
+                }
+            }
+
+            val cv = ContentValues().apply {
+                put(ContactsContract.Groups.TITLE, groupTitle)
+                put(ContactsContract.Groups.GROUP_VISIBLE, 1)
+                put(ContactsContract.Groups.ACCOUNT_TYPE, GOOGLE_ACCOUNT_TYPE)
+                put(ContactsContract.Groups.ACCOUNT_NAME, accountEmail.trim())
+            }
+            val insertedUri = context.contentResolver.insert(ContactsContract.Groups.CONTENT_URI, cv)
+            insertedUri?.let { ContentUris.parseId(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun upsertLocalGoogleContact(
+        context: Context,
+        accountEmail: String,
+        existing: GoogleContactPerson?,
+        formattedName: String,
+        phone: String,
+        email: String?,
+        note: String,
+        groupId: Long?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (!hasContactsPermission(context)) {
+                return@withContext Result.failure(SecurityException("Contacts permission is required."))
+            }
+
+            val cleanAccount = accountEmail.trim()
+            val cleanEmail = email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com", ignoreCase = true) }
+            val rawId = existing?.resourceName?.removePrefix("raw:")?.toLongOrNull()
+
+            if (rawId == null || rawId <= 0L) {
+                // Insert new RawContact bound directly to the target Google Account (com.google)
+                val ops = arrayListOf<ContentProviderOperation>()
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, GOOGLE_ACCOUNT_TYPE)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, cleanAccount)
+                        .build()
+                )
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, formattedName)
+                        .build()
+                )
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                        .build()
+                )
+                if (cleanEmail != null) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, cleanEmail)
+                            .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
+                            .build()
+                    )
+                }
+                if (note.isNotBlank()) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.Note.NOTE, note)
+                            .build()
+                    )
+                }
+                if (groupId != null) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID, groupId)
+                            .build()
+                    )
+                }
+                context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            } else {
+                // Update existing RawContact cleanly
+                val ops = arrayListOf<ContentProviderOperation>()
+
+                val existingNameId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                if (existingNameId != null) {
+                    ops.add(
+                        ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNameId.toString()))
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, formattedName)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, formattedName)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME, null)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, null)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.PREFIX, null)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.SUFFIX, null)
+                            .build()
+                    )
+                } else {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, formattedName)
+                            .build()
+                    )
+                }
+
+                val existingNoteId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
+                if (note.isNotBlank()) {
+                    if (existingNoteId != null) {
+                        ops.add(
+                            ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNoteId.toString()))
+                                .withValue(ContactsContract.CommonDataKinds.Note.NOTE, note)
+                                .build()
+                        )
+                    } else {
+                        ops.add(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
+                                .withValue(ContactsContract.CommonDataKinds.Note.NOTE, note)
+                                .build()
+                        )
+                    }
+                }
+
+                if (cleanEmail != null) {
+                    val existingEmailId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                    if (existingEmailId == null) {
+                        ops.add(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                                .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, cleanEmail)
+                                .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
+                                .build()
+                        )
+                    }
+                }
+
+                if (groupId != null && !isInGroup(context, rawId, groupId)) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID, groupId)
+                            .build()
+                    )
+                }
+
+                if (ops.isNotEmpty()) {
+                    context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                }
+            }
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun findDataRowId(context: Context, rawContactId: Long, mimeType: String): Long? {
+        context.contentResolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data._ID),
+            "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+            arrayOf(rawContactId.toString(), mimeType),
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                return cursor.getLong(cursor.getColumnIndexOrThrow(ContactsContract.Data._ID))
+            }
+        }
+        return null
+    }
+
+    private fun isInGroup(context: Context, rawContactId: Long, groupId: Long): Boolean {
+        context.contentResolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data._ID),
+            "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=? AND " +
+                "${ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID}=?",
+            arrayOf(
+                rawContactId.toString(),
+                ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE,
+                groupId.toString()
+            ),
+            null
+        )?.use { cursor ->
+            return cursor.moveToFirst()
+        }
+        return false
+    }
+}
