@@ -167,7 +167,7 @@ jobs:
           BUILD_TARGET: ${{ inputs.build_target }}
         run: |
           if [ "$TEST_VERSION" = "true" ]; then
-            echo "Fast Test mode: running :app:assembleDebug -PfastTest=true (preserves com.moviznow.admin package & caches mergeExtDexDebug)"
+            echo "Fast Test mode: running :app:assembleDebug -PfastTest=true (uses com.moviznow.admintest package & caches mergeExtDexDebug)"
             gradle :app:assembleDebug \
               -PfastTest=true \
               -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC" \

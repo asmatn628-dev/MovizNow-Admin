@@ -18,7 +18,7 @@ android {
         .getOrElse(false)
 
     defaultConfig {
-        applicationId = "com.moviznow.admin"
+        applicationId = if (fastTest) "com.moviznow.admintest" else "com.moviznow.admin"
         minSdk = 24
         targetSdk = 35
         versionCode = 4
