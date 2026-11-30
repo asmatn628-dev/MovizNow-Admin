@@ -761,7 +761,6 @@ class AdminRepository {
             put("status", status)
             put("createdAt", nowUtc)
             put("updatedAt", nowUtc)
-            put("lastActive", nowUtc)
             put("conshare", conshare)
             if (stdPhone.isNotBlank()) put("phone", stdPhone)
             if (!city.isNullOrBlank()) put("city", city.trim())
@@ -787,7 +786,6 @@ class AdminRepository {
                 expiryDate = normalizedExpiry,
                 createdAt = nowUtc,
                 updatedAt = nowUtc,
-                lastActive = nowUtc,
                 conshare = conshare,
                 isWhitelisted = stdPhone.isNotBlank(),
                 rawFields = payload
@@ -980,7 +978,6 @@ class AdminRepository {
             val writeMap = rawFields.toMutableMap()
             writeMap["uid"] = uid
             writeMap["updatedAt"] = nowUtc
-            writeMap["lastActive"] = writeMap["lastActive"] ?: nowUtc
             for ((k, v) in rawFields) {
                 if (v == "__DELETE_FIELD__") {
                     writeMap[k] = FieldValue.delete()
