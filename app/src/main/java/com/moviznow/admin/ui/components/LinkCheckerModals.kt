@@ -2422,6 +2422,8 @@ fun DomainSettingsDialog(
     var filmygo by remember { mutableStateOf(current.filmygo) }
     var hdhub4u by remember { mutableStateOf(current.hdhub4u) }
     var filmyfly by remember { mutableStateOf(current.filmyfly) }
+    var detectingHubcloud by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     SelectableDialog(onDismissRequest = { if (!isSaving) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -2443,7 +2445,43 @@ fun DomainSettingsDialog(
                     IconButton(onClick = onDismiss, enabled = !isSaving) { Icon(Icons.Default.Close, contentDescription = null) }
                 }
 
-                OutlinedTextField(value = hubcloud, onValueChange = { hubcloud = it }, label = { SingleLineFieldLabel("HubCloud Active Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = hubcloud,
+                        onValueChange = { hubcloud = it },
+                        label = { SingleLineFieldLabel("HubCloud Active Domain") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (!detectingHubcloud && !isSaving) {
+                                detectingHubcloud = true
+                                scope.launch {
+                                    val resolved = runCatching { ApiClient.resolveLatestHubcloudDomain(force = true) }.getOrNull()
+                                    if (!resolved.isNullOrBlank()) {
+                                        hubcloud = resolved
+                                    }
+                                    detectingHubcloud = false
+                                }
+                            }
+                        },
+                        enabled = !detectingHubcloud && !isSaving,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        if (detectingHubcloud) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Auto-detect", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Auto", fontSize = 12.sp)
+                        }
+                    }
+                }
                 OutlinedTextField(value = filmygo, onValueChange = { filmygo = it }, label = { SingleLineFieldLabel("FilmyGo / FilmyCab Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = moviesdrive, onValueChange = { moviesdrive = it }, label = { SingleLineFieldLabel("MoviesDrive Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = hdhub4u, onValueChange = { hdhub4u = it }, label = { SingleLineFieldLabel("HDHub4U Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())

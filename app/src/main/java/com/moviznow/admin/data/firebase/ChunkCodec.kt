@@ -28,7 +28,52 @@ object ChunkCodec {
     const val CONTENT_CHUNK_MOVIE_SIZE = 500
     const val CONTENT_CHUNK_SERIES_SIZE = 200
 
-    const val DEFAULT_HUBCLOUD_DOMAIN = "https://hubcloud.ist"
+    const val DEFAULT_HUBCLOUD_DOMAIN = "https://hubcloud.mov"
+
+    @Volatile
+    var activeHubcloudDomain: String = DEFAULT_HUBCLOUD_DOMAIN
+        private set
+
+    private val LEGACY_HUBCLOUD_HOSTS = setOf(
+        "hubcloud.art",
+        "hubcloud.one",
+        "hubcloud.foo",
+        "hubcloud.cx",
+        "hubcloud.club",
+        "hubcloud.lol",
+        "hubcloud.best",
+        "hubcloud.ink",
+        "hubcloud.top",
+        "hubcloud.icu",
+        "hubcloud.ist"
+    )
+
+    fun isLegacyHubcloudDomain(domain: String?): Boolean {
+        if (domain.isNullOrBlank()) return true
+        return try {
+            val cleaned = domain.trim()
+            val uri = URI(if (cleaned.startsWith("http")) cleaned else "https://$cleaned")
+            val host = (uri.host ?: "").lowercase(Locale.US).removePrefix("www.")
+            host.isBlank() || host.contains("hubcould") || host in LEGACY_HUBCLOUD_HOSTS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setActiveHubcloudDomain(domain: String?): String {
+        if (domain.isNullOrBlank()) return activeHubcloudDomain
+        return try {
+            val cleaned = domain.trim()
+            val uri = URI(if (cleaned.startsWith("http")) cleaned else "https://$cleaned")
+            val host = (uri.host ?: "").lowercase(Locale.US).removePrefix("www.")
+            if (host.contains("hubcloud") && !host.contains("hubcould")) {
+                activeHubcloudDomain = "${uri.scheme ?: "https"}://$host"
+            }
+            activeHubcloudDomain
+        } catch (_: Exception) {
+            activeHubcloudDomain
+        }
+    }
     const val DEFAULT_MOVIESDRIVE_DOMAIN = "https://new3.moviesdrive.christmas"
     const val DEFAULT_SKYMOVIES_DOMAIN = "https://new4.skymovieshd.clinic"
     const val DEFAULT_FILMYGO_DOMAIN = "https://filmycab.im"
@@ -540,31 +585,36 @@ object ChunkCodec {
         return u.contains("hubcloud") || u.contains("hubcould") || u.contains("hubdrive") || u.contains("drivehub") || u.contains("vcloud")
     }
 
-    fun normalizeHubcloudDomain(rawUrl: String, targetDomain: String = DEFAULT_HUBCLOUD_DOMAIN): String {
+    fun normalizeHubcloudDomain(rawUrl: String, targetDomain: String = activeHubcloudDomain): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return ""
+        val effectiveDomain = if (targetDomain.isBlank() || isLegacyHubcloudDomain(targetDomain)) {
+            activeHubcloudDomain
+        } else {
+            targetDomain.trim().trimEnd('/')
+        }
         val targetHost = try {
-            URI(targetDomain).host ?: "hubcloud.ist"
+            URI(if (effectiveDomain.startsWith("http")) effectiveDomain else "https://$effectiveDomain").host?.removePrefix("www.") ?: "hubcloud.mov"
         } catch (_: Exception) {
-            "hubcloud.ist"
+            "hubcloud.mov"
         }
         return try {
             val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
             val uri = URI(withScheme)
             val host = (uri.host ?: "").lowercase(Locale.US).removePrefix("www.")
             if ((host.contains("hubcloud") || host.contains("hubcould")) && host != targetHost) {
-                trimmed.replace(Regex("https?://(?:www\\.)?(?:hubcloud|hubcould)\\.[a-z0-9]+", RegexOption.IGNORE_CASE), targetDomain.trimEnd('/'))
+                trimmed.replace(Regex("https?://(?:www\\.)?(?:hubcloud|hubcould)\\.[a-z0-9-]+", RegexOption.IGNORE_CASE), effectiveDomain)
             } else {
                 trimmed
             }
         } catch (_: Exception) {
-            if (Regex("(?:hubcloud|hubcould)\\.[a-z0-9]+", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
-                trimmed.replace(Regex("https?://(?:www\\.)?(?:hubcloud|hubcould)\\.[a-z0-9]+", RegexOption.IGNORE_CASE), targetDomain.trimEnd('/'))
+            if (Regex("(?:hubcloud|hubcould)\\.[a-z0-9-]+", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+                trimmed.replace(Regex("https?://(?:www\\.)?(?:hubcloud|hubcould)\\.[a-z0-9-]+", RegexOption.IGNORE_CASE), effectiveDomain)
             } else trimmed
         }
     }
 
-    fun getHubcloudLibraryUrl(url: String?, finalUrl: String? = null, targetDomain: String = DEFAULT_HUBCLOUD_DOMAIN): String {
+    fun getHubcloudLibraryUrl(url: String?, finalUrl: String? = null, targetDomain: String = activeHubcloudDomain): String {
         if (!url.isNullOrBlank() && isHubcloudLibraryLink(url)) return normalizeHubcloudDomain(url, targetDomain)
         if (!finalUrl.isNullOrBlank() && isHubcloudLibraryLink(finalUrl)) return normalizeHubcloudDomain(finalUrl, targetDomain)
         return ""

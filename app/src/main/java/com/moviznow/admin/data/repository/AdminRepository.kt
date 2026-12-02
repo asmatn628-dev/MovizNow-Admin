@@ -2646,36 +2646,73 @@ class AdminRepository {
         cacheOnly: Boolean = false
     ): DomainSettings = withContext(Dispatchers.IO) {
         if (!forceNetwork) {
-            LocalAdminCache.loadDomainSettings()?.let { return@withContext it }
-            if (cacheOnly) return@withContext DomainSettings()
+            LocalAdminCache.loadDomainSettings()?.let { cached ->
+                if (!ChunkCodec.isLegacyHubcloudDomain(cached.hubcloud)) {
+                    ChunkCodec.setActiveHubcloudDomain(cached.hubcloud)
+                    return@withContext cached
+                }
+            }
+            if (cacheOnly) {
+                val upgraded = DomainSettings()
+                ChunkCodec.setActiveHubcloudDomain(upgraded.hubcloud)
+                return@withContext upgraded
+            }
         }
         val snap = db.collection("settings").document("scraper_domains").get().await()
         val data = snap.data ?: run {
-            val def = DomainSettings()
+            val resolved = runCatching { ApiClient.resolveLatestHubcloudDomain(false) }.getOrNull()
+            val def = DomainSettings(hubcloud = resolved ?: ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN)
+            ChunkCodec.setActiveHubcloudDomain(def.hubcloud)
             LocalAdminCache.saveDomainSettings(def)
             return@withContext def
         }
+        val storedHubcloud = data["hubcloud"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: ""
+        var effectiveHubcloud = if (storedHubcloud.isNotBlank() && !ChunkCodec.isLegacyHubcloudDomain(storedHubcloud)) {
+            storedHubcloud
+        } else {
+            ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN
+        }
+
+        if (storedHubcloud.isBlank() || ChunkCodec.isLegacyHubcloudDomain(storedHubcloud) || forceNetwork) {
+            val resolved = runCatching { ApiClient.resolveLatestHubcloudDomain(forceNetwork) }.getOrNull()
+            if (!resolved.isNullOrBlank()) {
+                effectiveHubcloud = resolved
+            }
+        }
+
+        ChunkCodec.setActiveHubcloudDomain(effectiveHubcloud)
+
         val domains = DomainSettings(
-            hubcloud = data["hubcloud"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HUBCLOUD_DOMAIN,
+            hubcloud = effectiveHubcloud,
             moviesdrive = data["moviesdrive"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_MOVIESDRIVE_DOMAIN,
             skymovies = data["skymovies"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_SKYMOVIES_DOMAIN,
             filmygo = data["filmygo"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYGO_DOMAIN,
             hdhub4u = data["hdhub4u"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_HDHUB4U_DOMAIN,
             filmyfly = data["filmyfly"]?.toString()?.ifBlank { null } ?: ChunkCodec.DEFAULT_FILMYFLY_DOMAIN
         )
+        if (storedHubcloud.isNotBlank() && !effectiveHubcloud.equals(storedHubcloud, ignoreCase = true)) {
+            runCatching {
+                db.collection("settings").document("scraper_domains").set(
+                    mapOf("hubcloud" to effectiveHubcloud, "updatedAt" to ChunkCodec.getNowUtcIso()),
+                    SetOptions.merge()
+                ).await()
+            }
+        }
         LocalAdminCache.saveDomainSettings(domains)
         domains
     }
 
     suspend fun saveDomainSettings(domains: DomainSettings) {
+        val cleanHubcloud = domains.hubcloud.trim().trimEnd('/')
         val clean = DomainSettings(
-            hubcloud = domains.hubcloud.trim().trimEnd('/'),
+            hubcloud = cleanHubcloud,
             moviesdrive = domains.moviesdrive.trim().trimEnd('/'),
             skymovies = domains.skymovies.trim().trimEnd('/'),
             filmygo = domains.filmygo.trim().trimEnd('/'),
             hdhub4u = domains.hdhub4u.trim().trimEnd('/'),
             filmyfly = domains.filmyfly.trim().trimEnd('/')
         )
+        ChunkCodec.setActiveHubcloudDomain(clean.hubcloud)
         db.collection("settings").document("scraper_domains").set(
             mapOf(
                 "hubcloud" to clean.hubcloud,

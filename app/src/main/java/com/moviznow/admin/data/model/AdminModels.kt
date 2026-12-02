@@ -423,7 +423,7 @@ data class AppSettings(
 )
 
 data class DomainSettings(
-    val hubcloud: String = "https://hubcloud.ist",
+    val hubcloud: String = "https://hubcloud.mov",
     val moviesdrive: String = "https://new3.moviesdrive.christmas",
     val skymovies: String = "https://new4.skymovieshd.clinic",
     val filmygo: String = "https://filmycab.im",

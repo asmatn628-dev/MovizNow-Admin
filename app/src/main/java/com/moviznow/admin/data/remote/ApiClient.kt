@@ -640,6 +640,17 @@ object ApiClient {
         return postJson("/api/hubcloud/extract", payload)
     }
 
+    suspend fun resolveLatestHubcloudDomain(force: Boolean = false): String? {
+        val path = if (force) "/api/domains/hubcloud?force=1" else "/api/domains/hubcloud"
+        val res = getJson(path).getOrNull() ?: return null
+        val candidate = res.optString("hubcloud")
+            .ifBlank { res.optString("domain") }
+            .trim()
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?: return null
+        return ChunkCodec.setActiveHubcloudDomain(candidate)
+    }
+
     suspend fun extractHubCloudDirectLink(url: String, force: Boolean = false, checkOnly: Boolean = false): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("url", ChunkCodec.normalizeHubcloudDomain(url.trim()))
