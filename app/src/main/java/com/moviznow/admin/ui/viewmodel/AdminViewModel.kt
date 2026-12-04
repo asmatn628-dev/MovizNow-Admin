@@ -1240,6 +1240,10 @@ class AdminViewModel(
                         }
                     }
                 }
+                val usersToContactSync = pending.entries.mapNotNull { (uid, fields) ->
+                    if (fields["__DELETE_USER__"] == true) null else usersByUid[uid]
+                }
+                autoSyncUserContactsSilently(usersToContactSync)
                 showToast("Synced ${pending.size} user update(s) to Firestore")
                 refreshUsersDelta(forceFull = false)
             } catch (e: Exception) {
@@ -1279,6 +1283,7 @@ class AdminViewModel(
             try {
                 val created = repo.createManualUser(email, displayName, phone, city, role, status, expiryDate, conshare)
                 _uiState.update { it.copy(isCreatingUser = false, users = listOf(created) + it.users) }
+                autoSyncUserContactsSilently(listOf(created))
                 val msg = "Created ${created.effectiveName}"
                 showToast(msg)
                 onComplete?.invoke(true, msg)
@@ -1314,6 +1319,7 @@ class AdminViewModel(
                         users = state.users.map { if (it.uid == pendingUid) claimed else it }
                     )
                 }
+                autoSyncUserContactsSilently(listOf(claimed))
                 val msg = "Claimed & activated ${claimed.effectiveName}"
                 showToast(msg)
                 onComplete?.invoke(true, msg)
@@ -1395,6 +1401,15 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, mapOf(key to value))
+                var updatedUser: UserProfile? = null
+                _uiState.update { state ->
+                    val nextUsers = state.users.map { u ->
+                        if (u.uid != uid) u
+                        else applyLocalFields(u, mapOf(key to value)).also { updatedUser = it }
+                    }
+                    state.copy(users = nextUsers)
+                }
+                updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Updated field '$key'")
             } catch (e: Exception) {
@@ -1407,6 +1422,18 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, updates, deletions)
+                val mergedFields = updates.toMutableMap().apply {
+                    deletions.forEach { put(it, "__DELETE_FIELD__") }
+                }
+                var updatedUser: UserProfile? = null
+                _uiState.update { state ->
+                    val nextUsers = state.users.map { u ->
+                        if (u.uid != uid) u
+                        else applyLocalFields(u, mergedFields).also { updatedUser = it }
+                    }
+                    state.copy(users = nextUsers)
+                }
+                updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Saved ${updates.size + deletions.size} field change(s)")
             } catch (e: Exception) {
@@ -1423,6 +1450,18 @@ class AdminViewModel(
                 val existingKeys = _uiState.value.users.find { it.uid == uid }?.rawFields?.keys ?: emptySet()
                 val deletions = existingKeys - parsed.keys
                 repo.saveUserRawFields(uid, parsed, deletions)
+                val mergedFields = parsed.toMutableMap().apply {
+                    deletions.forEach { put(it, "__DELETE_FIELD__") }
+                }
+                var updatedUser: UserProfile? = null
+                _uiState.update { state ->
+                    val nextUsers = state.users.map { u ->
+                        if (u.uid != uid) u
+                        else applyLocalFields(u, mergedFields).also { updatedUser = it }
+                    }
+                    state.copy(users = nextUsers)
+                }
+                updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Applied raw JSON to user profile")
             } catch (e: Exception) {
@@ -1452,6 +1491,15 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 repo.saveUserRawFields(uid, emptyMap(), setOf(key))
+                var updatedUser: UserProfile? = null
+                _uiState.update { state ->
+                    val nextUsers = state.users.map { u ->
+                        if (u.uid != uid) u
+                        else applyLocalFields(u, mapOf(key to "__DELETE_FIELD__")).also { updatedUser = it }
+                    }
+                    state.copy(users = nextUsers)
+                }
+                updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Removed field '$key'")
             } catch (e: Exception) {
@@ -1506,6 +1554,8 @@ class AdminViewModel(
 
                 repo.saveUserRawFields(u1.uid, updates)
                 repo.deleteUsersImmediate(listOf(u2.uid), adminUid)
+                val updatedPrimary = applyLocalFields(u1, updates)
+                autoSyncUserContactsSilently(listOf(updatedPrimary))
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Merged ${u2.effectiveName} into ${u1.effectiveName}")
             } catch (e: Exception) {
@@ -1806,8 +1856,7 @@ class AdminViewModel(
         viewModelScope.launch {
             setBusyKey(key, true)
             _uiState.update { it.copy(isSyncingContacts = true) }
-            LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).onSuccess { people ->
-                val matched = people.firstOrNull { ChunkCodec.isPhoneMatchInContact(user.phone, it) }
+            LocalContactsManager.findLocalGoogleContactByPhone(ctx, accountEmail, user.phone).onSuccess { matched ->
                 val expected = ChunkCodec.formatGoogleContactName(user, matched?.displayName)
                 val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
                     context = ctx,
@@ -1834,6 +1883,63 @@ class AdminViewModel(
             }
             _uiState.update { it.copy(isSyncingContacts = false) }
             setBusyKey(key, false)
+        }
+    }
+
+    /**
+     * Immediately updates/creates Google Contacts on device whenever user data changes,
+     * using indexed O(1) phone lookup without requiring a full Compare scan.
+     */
+    private fun autoSyncUserContactsSilently(usersToSync: List<UserProfile>) {
+        if (usersToSync.isEmpty()) return
+        val ctx = LocalAdminCache.appContextOrNull() ?: return
+        if (!LocalContactsManager.hasContactsPermission(ctx)) return
+        val eligible = usersToSync.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+        if (eligible.isEmpty()) return
+        val accountEmail = _uiState.value.selectedContactsAccount
+
+        viewModelScope.launch(Dispatchers.IO) {
+            var createdGroupId: Long? = null
+            var modifiedGroupId: Long? = null
+            for (u in eligible) {
+                runCatching {
+                    val stdPhone = ChunkCodec.standardizePhone(u.phone)
+                    if (stdPhone.isBlank()) return@runCatching
+                    val matched = LocalContactsManager.findLocalGoogleContactByPhone(
+                        context = ctx,
+                        targetAccountEmail = accountEmail,
+                        rawPhone = u.phone
+                    ).getOrNull()
+                    val expected = ChunkCodec.formatGoogleContactName(u, matched?.displayName)
+                    val note = "UID: ${u.uid} | Role: ${u.role} | Status: ${u.status} | Expiry: ${u.expiryDate ?: "None"}"
+                    if (matched != null && matched.displayName == expected && matched.biography == note) {
+                        return@runCatching
+                    }
+                    val groupId = if (matched == null) {
+                        createdGroupId ?: LocalContactsManager.getOrCreateLocalContactGroup(
+                            context = ctx,
+                            groupTitle = "Created by MovizNow",
+                            accountEmail = accountEmail
+                        ).also { createdGroupId = it }
+                    } else {
+                        modifiedGroupId ?: LocalContactsManager.getOrCreateLocalContactGroup(
+                            context = ctx,
+                            groupTitle = "Modified by MovizNow",
+                            accountEmail = accountEmail
+                        ).also { modifiedGroupId = it }
+                    }
+                    LocalContactsManager.upsertLocalGoogleContact(
+                        context = ctx,
+                        accountEmail = accountEmail,
+                        existing = matched,
+                        formattedName = expected,
+                        phone = stdPhone,
+                        email = u.email,
+                        note = note,
+                        groupId = groupId
+                    )
+                }
+            }
         }
     }
 
@@ -2174,7 +2280,7 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
-                repo.updateOrderStatusOnUser(
+                val res = repo.updateOrderStatusOnUser(
                     userId = order.userId,
                     orderId = order.id,
                     newStatus = "approved",
@@ -2182,6 +2288,7 @@ class AdminViewModel(
                     expiryOverride = expiryOverride
                 )
                 val cachedIncomes = LocalAdminCache.loadIncomeRecords()
+                var syncedTargetUser: UserProfile? = null
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
                         if (u.uid != order.userId) u
@@ -2196,16 +2303,20 @@ class AdminViewModel(
                                 }
                                 (u.assignedContent + addedIds).distinct()
                             } else u.assignedContent
-                            val isPendingUser = u.role.trim().equals("user", ignoreCase = true) &&
-                                u.status.trim().equals("pending", ignoreCase = true)
+                            val nextRole = res.updatedRole?.takeIf { it.isNotBlank() } ?: u.role
+                            val nextStatus = res.updatedStatus?.takeIf { it.isNotBlank() } ?: u.status
+                            val nextExpiry = res.updatedExpiryDate ?: u.expiryDate
+                            val nextPhone = res.updatedPhone ?: u.phone
                             u.copy(
-                                role = if (isContentOrder && isPendingUser) "selected_content" else u.role,
-                                status = if (isContentOrder && isPendingUser) "active" else u.status,
+                                role = nextRole,
+                                status = nextStatus,
+                                expiryDate = nextExpiry,
+                                phone = nextPhone,
                                 assignedContent = newAssigned,
                                 orders = u.orders.map { o ->
                                     if (o.id == order.id) o.copy(status = "approved", paymentScreenshotUrl = null) else o
                                 }
-                            )
+                            ).also { syncedTargetUser = it }
                         }
                     }
                     state.copy(
@@ -2215,6 +2326,7 @@ class AdminViewModel(
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
                 }
+                syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
                 onComplete?.invoke(true)
@@ -2326,7 +2438,7 @@ class AdminViewModel(
                     return@launch
                 }
 
-                withContext(Dispatchers.IO) {
+                val res = withContext(Dispatchers.IO) {
                     repo.updateOrderStatusOnUser(
                         userId = resolvedUserId,
                         orderId = req.orderId,
@@ -2335,20 +2447,28 @@ class AdminViewModel(
                 }
 
                 val cachedIncomes = withContext(Dispatchers.IO) { LocalAdminCache.loadIncomeRecords() }
+                var syncedTargetUser: UserProfile? = null
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
                         if (u.uid != resolvedUserId) u
                         else u.copy(
+                            role = res.updatedRole?.takeIf { it.isNotBlank() } ?: u.role,
+                            status = res.updatedStatus?.takeIf { it.isNotBlank() } ?: u.status,
+                            expiryDate = res.updatedExpiryDate ?: u.expiryDate,
+                            phone = res.updatedPhone ?: u.phone,
                             orders = u.orders.map { o ->
                                 if (o.id == req.orderId) o.copy(status = targetStatus, paymentScreenshotUrl = null) else o
                             }
-                        )
+                        ).also { syncedTargetUser = it }
                     }
                     state.copy(
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
+                }
+                if (targetStatus == "approved") {
+                    syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 }
 
                 refreshUsersDelta(forceFull = false, silent = true)
@@ -2456,7 +2576,7 @@ class AdminViewModel(
         if (_uiState.value.isRegisteringFcm) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRegisteringFcm = true) }
-            runCatching { repo.registerAdminFcmToken(admin.uid, admin.email) }
+            runCatching { repo.registerAdminFcmToken(admin.uid, admin.email, force = true) }
                 .onSuccess { token ->
                     autoRegisteredFcmUid = admin.uid
                     _uiState.update {

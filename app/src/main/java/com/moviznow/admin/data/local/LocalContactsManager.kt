@@ -188,6 +188,217 @@ object LocalContactsManager {
         }
     }
 
+    /**
+     * Fast O(1) lookup for a single Google contact matching [rawPhone] without scanning
+     * the entire device address book.
+     */
+    suspend fun findLocalGoogleContactByPhone(
+        context: Context,
+        targetAccountEmail: String?,
+        rawPhone: String?
+    ): Result<GoogleContactPerson?> = withContext(Dispatchers.IO) {
+        try {
+            if (!hasContactsPermission(context)) {
+                return@withContext Result.failure(SecurityException("Contacts permission is required."))
+            }
+            val cleanPhone = rawPhone?.trim().orEmpty()
+            val digits = cleanPhone.filter { it.isDigit() }
+            if (digits.length < 7) {
+                return@withContext Result.success(null)
+            }
+
+            val cleanEmail = targetAccountEmail?.trim()?.takeIf { it.isNotBlank() }
+            val matchedRawIds = linkedSetOf<Long>()
+            val rawNames = hashMapOf<Long, String>()
+
+            // 1. Direct indexed PhoneLookup by phone number -> contactIds -> RawContacts in target Google account
+            val contactIds = linkedSetOf<Long>()
+            runCatching {
+                val lookupUri = android.net.Uri.withAppendedPath(
+                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                    android.net.Uri.encode(cleanPhone)
+                )
+                context.contentResolver.query(
+                    lookupUri,
+                    arrayOf(ContactsContract.PhoneLookup.CONTACT_ID),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val cidIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+                    while (cursor.moveToNext()) {
+                        if (cidIdx >= 0) {
+                            val cid = cursor.getLong(cidIdx)
+                            if (cid > 0L) contactIds.add(cid)
+                        }
+                    }
+                }
+            }
+
+            if (contactIds.isNotEmpty()) {
+                contactIds.chunked(200).forEach { chunk ->
+                    val inClause = chunk.joinToString(",") { "?" }
+                    val sel = StringBuilder(
+                        "${ContactsContract.RawContacts.CONTACT_ID} IN ($inClause) AND " +
+                            "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?"
+                    )
+                    val args = chunk.map { it.toString() }.toMutableList().apply {
+                        add(GOOGLE_ACCOUNT_TYPE)
+                    }
+                    if (cleanEmail != null) {
+                        sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                        args.add(cleanEmail)
+                    }
+                    context.contentResolver.query(
+                        ContactsContract.RawContacts.CONTENT_URI,
+                        arrayOf(
+                            ContactsContract.RawContacts._ID,
+                            ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY
+                        ),
+                        sel.toString(),
+                        args.toTypedArray(),
+                        null
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts._ID)
+                        val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY)
+                        while (cursor.moveToNext()) {
+                            val rawId = cursor.getLong(idIdx)
+                            matchedRawIds.add(rawId)
+                            if (nameIdx >= 0) {
+                                rawNames[rawId] = cursor.getString(nameIdx).orEmpty()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Fallback: indexed CommonDataKinds.Phone suffix search in target Google account
+            if (matchedRawIds.isEmpty()) {
+                val tail7 = digits.takeLast(minOf(digits.length, 7))
+                val tail4 = digits.takeLast(minOf(digits.length, 4))
+                val sel = StringBuilder(
+                    "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=? AND (" +
+                        "${ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER} LIKE ? OR " +
+                        "${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?)"
+                )
+                val args = mutableListOf(GOOGLE_ACCOUNT_TYPE, "%$tail7", "%$tail4")
+                if (cleanEmail != null) {
+                    sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                    args.add(cleanEmail)
+                }
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.Data.RAW_CONTACT_ID,
+                        ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY
+                    ),
+                    sel.toString(),
+                    args.toTypedArray(),
+                    null
+                )?.use { cursor ->
+                    val rawIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.RAW_CONTACT_ID)
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.DISPLAY_NAME_PRIMARY)
+                    while (cursor.moveToNext()) {
+                        val rawId = cursor.getLong(rawIdx)
+                        matchedRawIds.add(rawId)
+                        if (nameIdx >= 0) {
+                            rawNames.putIfAbsent(rawId, cursor.getString(nameIdx).orEmpty())
+                        }
+                    }
+                }
+            }
+
+            if (matchedRawIds.isEmpty()) {
+                return@withContext Result.success(null)
+            }
+
+            val candidates = loadGoogleContactsByRawIds(context, matchedRawIds.toList(), rawNames)
+            val matched = candidates.firstOrNull {
+                com.moviznow.admin.data.firebase.ChunkCodec.isPhoneMatchInContact(cleanPhone, it)
+            }
+            Result.success(matched)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun loadGoogleContactsByRawIds(
+        context: Context,
+        rawIds: List<Long>,
+        rawNames: Map<Long, String>
+    ): List<GoogleContactPerson> {
+        if (rawIds.isEmpty()) return emptyList()
+        val phonesMap = hashMapOf<Long, MutableList<String>>()
+        val emailsMap = hashMapOf<Long, MutableList<String>>()
+        val notesMap = hashMapOf<Long, String>()
+        val structuredNamesMap = hashMapOf<Long, String>()
+
+        val mimeTypes = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE
+        )
+
+        rawIds.chunked(400).forEach { chunk ->
+            val inClause = chunk.joinToString(",") { "?" }
+            val dataSel = "${ContactsContract.Data.RAW_CONTACT_ID} IN ($inClause) AND " +
+                "${ContactsContract.Data.MIMETYPE} IN (?,?,?,?)"
+            val dataArgs = chunk.map { it.toString() } + mimeTypes
+
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.RAW_CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1
+                ),
+                dataSel,
+                dataArgs.toTypedArray(),
+                null
+            )?.use { cursor ->
+                val rawIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.RAW_CONTACT_ID)
+                val mimeIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.MIMETYPE)
+                val data1Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA1)
+                while (cursor.moveToNext()) {
+                    val rawId = cursor.getLong(rawIdx)
+                    val mime = cursor.getString(mimeIdx) ?: continue
+                    val val1 = cursor.getString(data1Idx)?.trim().orEmpty()
+                    if (val1.isBlank()) continue
+
+                    when (mime) {
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
+                            phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                        }
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
+                            structuredNamesMap.putIfAbsent(rawId, val1)
+                        }
+                        ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
+                            emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                        }
+                        ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
+                            notesMap.putIfAbsent(rawId, val1)
+                        }
+                    }
+                }
+            }
+        }
+
+        return rawIds.map { rawId ->
+            GoogleContactPerson(
+                resourceName = "raw:$rawId",
+                etag = "",
+                displayName = structuredNamesMap[rawId]?.ifBlank { rawNames[rawId].orEmpty() }
+                    ?: rawNames[rawId].orEmpty(),
+                phoneNumbers = phonesMap[rawId].orEmpty().distinct(),
+                emailAddresses = emailsMap[rawId].orEmpty().distinct(),
+                biography = notesMap[rawId],
+                birthday = null,
+                photoUrl = null
+            )
+        }
+    }
+
     suspend fun getOrCreateLocalContactGroup(
         context: Context,
         groupTitle: String,

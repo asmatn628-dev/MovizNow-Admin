@@ -1170,6 +1170,13 @@ class AdminRepository {
         return out
     }
 
+    data class OrderStatusUpdateResult(
+        val updatedRole: String? = null,
+        val updatedStatus: String? = null,
+        val updatedExpiryDate: String? = null,
+        val updatedPhone: String? = null
+    )
+
     @Suppress("UNCHECKED_CAST")
     suspend fun updateOrderStatusOnUser(
         userId: String,
@@ -1177,7 +1184,7 @@ class AdminRepository {
         newStatus: String,
         phoneOverride: String? = null,
         expiryOverride: String? = null
-    ) {
+    ): OrderStatusUpdateResult {
         val userRef = db.collection("users").document(userId)
         val snap = userRef.get().await()
         val data = snap.data ?: throw Exception("User not found")
@@ -1220,7 +1227,12 @@ class AdminRepository {
 
         // Prevent duplicate membership expiry extension if order is already in target status
         if (normalizedPrevStatus == normalizedNewStatus && phoneOverride.isNullOrBlank() && expiryOverride.isNullOrBlank()) {
-            return
+            return OrderStatusUpdateResult(
+                updatedRole = data["role"]?.toString(),
+                updatedStatus = data["status"]?.toString(),
+                updatedExpiryDate = data["expiryDate"]?.toString(),
+                updatedPhone = data["phone"]?.toString()
+            )
         }
 
         val updates = mutableMapOf<String, Any>(
@@ -1338,15 +1350,22 @@ class AdminRepository {
             runCatching { toggleWhitelistPhone(finalPhone, userId, true) }
         }
 
-        if (newStatus == "approved") {
+        if (normalizedNewStatus == "approved" || normalizedNewStatus == "declined") {
             val orderType = targetOrder?.get("type")?.toString() ?: "membership"
-            val emailExpiry = if (orderType.equals("membership", ignoreCase = true)) {
+            val emailExpiry = if (normalizedNewStatus == "approved" && orderType.equals("membership", ignoreCase = true)) {
                 computedExpiry ?: data["expiryDate"]?.toString()
             } else {
                 null
             }
-            ApiClient.notifyOrderApproved(userId, orderId, orderType, emailExpiry)
+            ApiClient.notifyOrderApproved(userId, orderId, orderType, emailExpiry, orderStatus = normalizedNewStatus)
         }
+
+        return OrderStatusUpdateResult(
+            updatedRole = updates["role"]?.toString() ?: data["role"]?.toString(),
+            updatedStatus = updates["status"]?.toString() ?: data["status"]?.toString(),
+            updatedExpiryDate = computedExpiry ?: data["expiryDate"]?.toString(),
+            updatedPhone = finalPhone
+        )
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -1366,9 +1385,13 @@ class AdminRepository {
         val snap = userRef.get().await()
         val data = snap.data ?: throw Exception("User not found")
         val rawOrders = (data["orders"] as? List<*>)?.mapNotNull { (it as? Map<String, Any?>)?.toMutableMap() } ?: emptyList()
+        var prevOrderStatus: String? = null
+        var editedOrderType = "membership"
         val updatedOrders = rawOrders.map { o ->
             if (o["id"]?.toString() == orderId) {
                 val existingStatus = (o["status"] ?: o["st"])?.toString()?.trim()?.lowercase()
+                prevOrderStatus = existingStatus
+                editedOrderType = o["type"]?.toString() ?: "membership"
                 if (existingStatus == "cancelled" && status.trim().equals("approved", ignoreCase = true)) {
                     throw IllegalStateException("Order #$orderId was cancelled by the user and cannot be approved.")
                 }
@@ -1394,6 +1417,10 @@ class AdminRepository {
             mapOf("orders" to updatedOrders, "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
+        db.collection("chunk_meta").document("versions").set(
+            mapOf("users" to mapOf(userId to ChunkCodec.getNowPktIso()), "users_version" to System.currentTimeMillis()),
+            SetOptions.merge()
+        ).await()
         if (status != "pending") {
             runCatching {
                 db.collection("orders").document(orderId).update(
@@ -1404,6 +1431,16 @@ class AdminRepository {
                     )
                 ).await()
             }
+        }
+        val normNext = status.trim().lowercase()
+        if ((normNext == "approved" || normNext == "declined") && normNext != prevOrderStatus) {
+            ApiClient.notifyOrderApproved(
+                userId = userId,
+                orderId = orderId,
+                orderType = editedOrderType,
+                newExpiryDate = if (normNext == "approved") data["expiryDate"]?.toString() else null,
+                orderStatus = normNext
+            )
         }
     }
 
@@ -2166,14 +2203,16 @@ class AdminRepository {
     suspend fun registerAdminFcmToken(
         uid: String,
         email: String? = null,
-        deviceLabel: String = "Android Admin"
+        deviceLabel: String = "Android Admin",
+        force: Boolean = false
     ): String {
         val token = FirebaseMessaging.getInstance().token.await()
         return saveAdminFcmToken(
             uid = uid,
             email = email,
             token = token,
-            deviceLabel = deviceLabel
+            deviceLabel = deviceLabel,
+            force = force
         )
     }
 
@@ -2181,10 +2220,27 @@ class AdminRepository {
         uid: String,
         email: String? = null,
         token: String,
-        deviceLabel: String = "Android Admin"
+        deviceLabel: String = "Android Admin",
+        force: Boolean = false
     ): String {
         val cleanToken = token.trim()
         if (cleanToken.isBlank()) return cleanToken
+
+        val preResolvedEmail = (
+            email?.trim()?.takeIf { it.isNotBlank() }
+                ?: MovizNowFirebase.auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+                ?: LocalAdminCache.loadAdminProfile()?.email?.trim()?.takeIf { it.isNotBlank() }
+                ?: ""
+            ).lowercase()
+        val syncSignature = "$uid|$cleanToken|$preResolvedEmail"
+        val nowMs = System.currentTimeMillis()
+        val fcmTtlMs = 7L * 24L * 60L * 60L * 1000L
+        if (!force &&
+            LocalAdminCache.adminFcmSyncedSig == syncSignature &&
+            (nowMs - LocalAdminCache.adminFcmSyncedAt) < fcmTtlMs
+        ) {
+            return cleanToken
+        }
 
         val nowUtc = ChunkCodec.getNowUtcIso()
         val nowPkt = ChunkCodec.getNowPktIso()
@@ -2192,14 +2248,12 @@ class AdminRepository {
 
         val userDocRef = db.collection("users").document(uid)
         val existingUserSnap = runCatching { userDocRef.get().await() }.getOrNull()
-        val resolvedEmail = (
-            email?.trim()?.takeIf { it.isNotBlank() }
-                ?: MovizNowFirebase.auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
-                ?: existingUserSnap?.getString("email")?.trim().orEmpty()
-        ).lowercase()
+        val resolvedEmail = preResolvedEmail.ifBlank {
+            existingUserSnap?.getString("email")?.trim().orEmpty().lowercase()
+        }
         val isOwner = resolvedEmail.equals(MovizNowFirebase.OWNER_EMAIL, ignoreCase = true)
 
-        // 1. Update fcm_tokens/registry* chunks:
+        // 1. Update fcm_tokens/registry* chunks using targeted doc reads (avoids full collection scan):
         //    - For owner asmatn628@gmail.com: NEVER remove existing Web tokens; ONLY replace previous Android Admin token(s).
         //    - Keeps Web token and Android Admin token separately in fcm_tokens/registry.
         val tokenEntry = mapOf(
@@ -2212,8 +2266,24 @@ class AdminRepository {
         )
 
         runCatching {
-            val allFcmDocs = db.collection("fcm_tokens").get().await().documents
-            val registryDocs = allFcmDocs.filter { it.id.startsWith("registry") }
+            val registryDocs = mutableListOf<com.google.firebase.firestore.DocumentSnapshot>()
+            val primaryRegSnap = db.collection("fcm_tokens").document("registry").get().await()
+            if (primaryRegSnap.exists()) {
+                registryDocs.add(primaryRegSnap)
+                var regCheckSnap = primaryRegSnap
+                var overflowIdx = 2
+                while (overflowIdx <= 10) {
+                    val regTokensSize = (regCheckSnap.get("tokens") as? Map<*, *>)?.size ?: 0
+                    val regCount = (regCheckSnap.get("count") as? Number)?.toInt() ?: regTokensSize
+                    val hasOverflow = (regCheckSnap.getBoolean("hasOverflowChunks") == true) || regCount >= 2950
+                    if (!hasOverflow) break
+                    val nextSnap = db.collection("fcm_tokens").document("registry_$overflowIdx").get().await()
+                    if (!nextSnap.exists()) break
+                    registryDocs.add(nextSnap)
+                    regCheckSnap = nextSnap
+                    overflowIdx++
+                }
+            }
             var targetRegistryRef = registryDocs.firstOrNull { it.id == "registry" }?.reference
                 ?: registryDocs.firstOrNull()?.reference
                 ?: db.collection("fcm_tokens").document("registry")
@@ -2336,6 +2406,9 @@ class AdminRepository {
             mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
             SetOptions.merge()
         ).await()
+
+        LocalAdminCache.adminFcmSyncedSig = "$uid|$cleanToken|$resolvedEmail"
+        LocalAdminCache.adminFcmSyncedAt = System.currentTimeMillis()
         return cleanToken
     }
 

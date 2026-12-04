@@ -100,6 +100,14 @@ object LocalAdminCache {
         get() = prefs?.getInt("biometric_lock_timeout_sec", 0) ?: 0
         set(value) { prefs?.edit()?.putInt("biometric_lock_timeout_sec", value)?.apply() }
 
+    var adminFcmSyncedSig: String?
+        get() = prefs?.getString("admin_fcm_synced_sig", null)
+        set(value) { prefs?.edit()?.putString("admin_fcm_synced_sig", value)?.apply() }
+
+    var adminFcmSyncedAt: Long
+        get() = prefs?.getLong("admin_fcm_synced_at", 0L) ?: 0L
+        set(value) { prefs?.edit()?.putLong("admin_fcm_synced_at", value)?.apply() }
+
     fun hasStoredAdminData(): Boolean {
         val usersFile = file(FILE_USERS_CACHE)
         val catalogFile = file(FILE_CATALOG_CHUNKS)

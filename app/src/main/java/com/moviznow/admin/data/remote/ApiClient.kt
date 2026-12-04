@@ -464,12 +464,14 @@ object ApiClient {
         userId: String,
         orderId: String,
         orderType: String,
-        newExpiryDate: String?
+        newExpiryDate: String?,
+        orderStatus: String = "approved"
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("userId", userId)
             put("orderId", orderId)
             put("orderType", orderType)
+            put("orderStatus", orderStatus)
             if (!newExpiryDate.isNullOrBlank()) put("newExpiryDate", newExpiryDate)
         }
         return postJson("/api/notifications/notify-order-approved", payload)
