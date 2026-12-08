@@ -32,6 +32,10 @@ jobs:
   build-release:
     name: Build MovizNow Admin (${{ inputs.test_version && 'Fast Test APK' || inputs.build_target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ github.workflow }}-${{ inputs.test_version && 'test' || 'prod' }}
+      cancel-in-progress: ${{ inputs.test_version == true }}
 
     steps:
       - name: Checkout Repository
@@ -88,17 +92,8 @@ jobs:
         with:
           gradle-version: '8.9'
           gradle-home-cache-cleanup: true
-          gradle-home-cache-excludes: caches/build-cache-*
           add-job-summary: never
           dependency-graph: disabled
-
-      - name: Cache Gradle Build Cache (mergeExtDexDebug, resources & compiled outputs)
-        uses: actions/cache@v4
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: ${{ runner.os }}-gradle-build-cache-${{ hashFiles('app/src/**', '**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-build-cache-
 
       - name: Prepare Debug Keystore for Initial Gradle Build
         run: |
@@ -353,7 +348,7 @@ jobs:
           name: MovizNowAdmin-Test-APK
           path: dist-apk/MovizNowAdmin-test-signed.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload Signed Admin AAB
         if: ${{ inputs.test_version == false && (inputs.build_target == 'both' || inputs.build_target == 'aab') }}
@@ -362,7 +357,7 @@ jobs:
           name: MovizNowAdmin-PlayStore-AAB
           path: dist-aab/MovizNowAdmin-release.aab
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 30
 
       - name: Upload Signed Admin APK
         if: ${{ inputs.test_version == false && (inputs.build_target == 'both' || inputs.build_target == 'apk') }}
@@ -371,7 +366,7 @@ jobs:
           name: MovizNowAdmin-Release-APK
           path: dist-apk/MovizNowAdmin-release-signed.apk
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 30
 
       - name: Upload Admin Play Keystore & Certificate Backup
         if: ${{ inputs.test_version == false }}
