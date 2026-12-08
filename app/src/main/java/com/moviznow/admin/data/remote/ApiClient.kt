@@ -518,6 +518,23 @@ object ApiClient {
         return postJson("/api/notifications/notify-membership-update", payload)
     }
 
+    suspend fun notifyAssignedContent(
+        userId: String,
+        addedContentIds: List<String>,
+        addedContentTitles: List<String>,
+        adminName: String
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("userId", userId)
+            put("addedContentIds", JSONArray(addedContentIds))
+            if (addedContentTitles.isNotEmpty()) {
+                put("addedContentTitles", JSONArray(addedContentTitles))
+            }
+            put("adminName", adminName)
+        }
+        return postJson("/api/notifications/notify-assigned-content", payload)
+    }
+
     suspend fun sendUserStatusEmail(
         userId: String,
         email: String,

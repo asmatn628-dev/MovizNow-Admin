@@ -1144,6 +1144,14 @@ class AdminViewModel(
     fun queueUserUpdate(uid: String, fields: Map<String, Any?>) {
         val normFields = normalizeQueuedFields(fields)
         _uiState.update { state ->
+            if (normFields.containsKey("assignedContent")) {
+                val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
+                if (!baseline.containsKey(uid)) {
+                    val prevIds = state.users.find { it.uid == uid }?.assignedContent ?: emptyList()
+                    baseline[uid] = prevIds
+                    LocalAdminCache.savePendingAssignedBaseline(baseline)
+                }
+            }
             val updatedUsers = state.users.map { u -> if (u.uid != uid) u else applyLocalFields(u, normFields) }
             val currentPending = state.pendingUserUpdates.toMutableMap()
             val merged = (currentPending[uid] ?: emptyMap()).toMutableMap()
@@ -1159,6 +1167,17 @@ class AdminViewModel(
         if (updatesMap.isEmpty()) return
         val normalizedMap = updatesMap.mapValues { (_, fields) -> normalizeQueuedFields(fields) }
         _uiState.update { state ->
+            val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
+            var baselineDirty = false
+            normalizedMap.forEach { (uid, fields) ->
+                if (fields.containsKey("assignedContent") && !baseline.containsKey(uid)) {
+                    baseline[uid] = state.users.find { it.uid == uid }?.assignedContent ?: emptyList()
+                    baselineDirty = true
+                }
+            }
+            if (baselineDirty) {
+                LocalAdminCache.savePendingAssignedBaseline(baseline)
+            }
             val updatedUsers = state.users.map { u ->
                 val f = normalizedMap[u.uid]
                 if (f == null) u else applyLocalFields(u, f)
@@ -1210,11 +1229,14 @@ class AdminViewModel(
         if (pending.isEmpty()) return
         val adminName = _uiState.value.currentAdmin?.effectiveName ?: "Admin"
         val usersByUid = _uiState.value.users.associateBy { it.uid }
+        val contentById = _uiState.value.contentList.associateBy { it.id }
+        val assignedBaseline = LocalAdminCache.loadPendingAssignedBaseline()
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingUsers = true) }
             try {
                 repo.commitPendingUserUpdates(pending)
                 LocalAdminCache.savePendingUserUpdates(emptyMap())
+                LocalAdminCache.savePendingAssignedBaseline(emptyMap())
                 _uiState.update { it.copy(isSyncingUsers = false, pendingUserUpdates = emptyMap()) }
                 pending.forEach { (uid, fields) ->
                     val newExp = fields["expiryDate"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
@@ -1239,6 +1261,40 @@ class AdminViewModel(
                             }
                         }
                     }
+
+                    if (fields["__DELETE_USER__"] != true && fields.containsKey("assignedContent")) {
+                        val nextAssigned = (fields["assignedContent"] as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                            ?: emptyList()
+                        val prevSet = (assignedBaseline[uid] ?: emptyList()).toSet()
+                        val addedIds = nextAssigned.filter { it !in prevSet }.distinct()
+                        if (addedIds.isNotEmpty()) {
+                            val addedTitles = addedIds.map { rawId ->
+                                val parts = rawId.split(":", limit = 2)
+                                val cid = parts[0]
+                                val sid = parts.getOrNull(1)
+                                val content = contentById[cid]
+                                if (content == null) {
+                                    rawId
+                                } else {
+                                    val seasonNum = if (!sid.isNullOrBlank()) {
+                                        content.seasons.find { it.id == sid }?.seasonNumber
+                                    } else null
+                                    if (seasonNum != null) "${content.title} - Season $seasonNum" else content.title
+                                }
+                            }
+                            launch {
+                                runCatching {
+                                    ApiClient.notifyAssignedContent(
+                                        userId = uid,
+                                        addedContentIds = addedIds,
+                                        addedContentTitles = addedTitles,
+                                        adminName = adminName
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 val usersToContactSync = pending.entries.mapNotNull { (uid, fields) ->
                     if (fields["__DELETE_USER__"] == true) null else usersByUid[uid]
@@ -1255,6 +1311,7 @@ class AdminViewModel(
 
     fun discardPendingUserChanges() {
         LocalAdminCache.savePendingUserUpdates(emptyMap())
+        LocalAdminCache.savePendingAssignedBaseline(emptyMap())
         _uiState.update { it.copy(pendingUserUpdates = emptyMap()) }
         showToast("Discarded pending user edits; reloading cache")
         refreshUsersDelta(forceFull = false)
@@ -2721,6 +2778,10 @@ class AdminViewModel(
                     val nextMap = state.pendingUserUpdates.toMutableMap()
                     nextMap.remove(id)
                     LocalAdminCache.savePendingUserUpdates(nextMap)
+                    val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
+                    if (baseline.remove(id) != null) {
+                        LocalAdminCache.savePendingAssignedBaseline(baseline)
+                    }
                     state.copy(pendingUserUpdates = nextMap)
                 }
                 refreshUsersDelta(forceFull = false)

@@ -178,7 +178,7 @@ private fun utcMillisToYmd(millis: Long): String {
  * - Quick "Lifetime" & "Clear" pills (updating status identically to Web)
  * - Lifetime badge card with "Change to Date" toggle
  * - Calendar DatePickerDialog + YYYY-MM-DD field
- * - Quick-extend pills (+7d Trial, +1M, +3M, +6M, +1Y)
+ * - Quick-extend pills (+3d Trial, +7d Trial, +1M, +3M, +6M, +1Y)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -355,15 +355,17 @@ fun ExpiryDateSettingField(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
-                OutlinedButton(
-                    onClick = {
-                        val base = ChunkCodec.normalizeExpiryForSave(expiryInput)
-                        val nextIso = ChunkCodec.addDaysToExpiryIso(base, 7)
-                        onExpiryChange(ChunkCodec.getExpiryDateInputValue(nextIso))
-                        onStatusChange("active")
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text("+7d Trial", fontSize = 11.sp, color = MovizColors.Sky) }
+                listOf(3 to "+3d Trial", 7 to "+7d Trial").forEach { (days, btnLabel) ->
+                    OutlinedButton(
+                        onClick = {
+                            val base = ChunkCodec.normalizeExpiryForSave(expiryInput)
+                            val nextIso = ChunkCodec.addDaysToExpiryIso(base, days)
+                            onExpiryChange(ChunkCodec.getExpiryDateInputValue(nextIso))
+                            onStatusChange("active")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text(btnLabel, fontSize = 11.sp, color = MovizColors.Sky) }
+                }
 
                 listOf(1 to "+1M", 3 to "+3M", 6 to "+6M", 12 to "+1Y").forEach { (m, btnLabel) ->
                     OutlinedButton(

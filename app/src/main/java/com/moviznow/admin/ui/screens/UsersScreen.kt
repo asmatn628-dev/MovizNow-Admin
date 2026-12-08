@@ -592,27 +592,35 @@ fun UsersScreen(
                                         onQueueBulkUserUpdates(selectedUids.associateWith { mapOf<String, Any?>("status" to "suspended") })
                                     }) { Text("Suspend", fontSize = 11.sp, color = MovizColors.Red) }
 
-                                    OutlinedButton(onClick = {
-                                        val map = selectedUids.associateWith { uid ->
-                                            val u = state.users.find { it.uid == uid }
-                                            mapOf<String, Any?>(
-                                                "status" to "active",
-                                                "expiryDate" to ChunkCodec.addDaysToExpiryIso(u?.expiryDate, 7)
-                                            )
-                                        }
-                                        onQueueBulkUserUpdates(map)
-                                    }) { Text("+7d", fontSize = 11.sp, color = MovizColors.Sky) }
+                                    listOf(3 to "+3d", 7 to "+7d").forEach { (days, btnLabel) ->
+                                        OutlinedButton(onClick = {
+                                            val map = selectedUids.associateWith { uid ->
+                                                val u = state.users.find { it.uid == uid }
+                                                val nextRole = if (u?.role == "user") "trial" else u?.role
+                                                buildMap<String, Any?> {
+                                                    put("status", "active")
+                                                    put("expiryDate", ChunkCodec.addDaysToExpiryIso(u?.expiryDate, days))
+                                                    if (nextRole != null && nextRole != u?.role) put("role", nextRole)
+                                                }
+                                            }
+                                            onQueueBulkUserUpdates(map)
+                                        }) { Text(btnLabel, fontSize = 11.sp, color = MovizColors.Sky) }
+                                    }
 
-                                    OutlinedButton(onClick = {
-                                        val map = selectedUids.associateWith { uid ->
-                                            val u = state.users.find { it.uid == uid }
-                                            mapOf<String, Any?>(
-                                                "status" to "active",
-                                                "expiryDate" to ChunkCodec.extendExpiryIso(u?.expiryDate, 1)
-                                            )
-                                        }
-                                        onQueueBulkUserUpdates(map)
-                                    }) { Text("+1M", fontSize = 11.sp, color = MovizColors.Emerald) }
+                                    listOf(1 to "+1M", 3 to "+3M", 6 to "+6M", 12 to "+1Y").forEach { (months, btnLabel) ->
+                                        OutlinedButton(onClick = {
+                                            val map = selectedUids.associateWith { uid ->
+                                                val u = state.users.find { it.uid == uid }
+                                                val nextRole = if (u?.role == "user" || u?.role == "trial") "vip" else u?.role
+                                                buildMap<String, Any?> {
+                                                    put("status", "active")
+                                                    put("expiryDate", ChunkCodec.extendExpiryIso(u?.expiryDate, months))
+                                                    if (nextRole != null && nextRole != u?.role) put("role", nextRole)
+                                                }
+                                            }
+                                            onQueueBulkUserUpdates(map)
+                                        }) { Text(btnLabel, fontSize = 11.sp, color = MovizColors.Emerald) }
+                                    }
 
                                     OutlinedButton(
                                         onClick = { modals.showBulkDeleteConfirm = true },

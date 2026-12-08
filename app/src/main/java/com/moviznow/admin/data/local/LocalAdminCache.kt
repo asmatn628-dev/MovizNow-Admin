@@ -38,6 +38,7 @@ object LocalAdminCache {
     private const val FILE_COLLECTIONS = "collections_cache.json"
     private const val FILE_PENDING_CONTENT = "pending_content_state.json"
     private const val FILE_PENDING_USERS = "pending_user_updates.json"
+    private const val FILE_PENDING_ASSIGNED_BASELINE = "pending_assigned_content_baseline.json"
     private const val FILE_SETTINGS_RAW = "settings_app_raw.json"
     private const val FILE_DOMAINS = "settings_domains.json"
     private const val FILE_INCOME = "income_cache.json"
@@ -840,6 +841,28 @@ object LocalAdminCache {
             obj.put(uid, ChunkCodec.mapToJson(fields))
         }
         writeJsonText(FILE_PENDING_USERS, obj.toString())
+    }
+
+    fun loadPendingAssignedBaseline(): Map<String, List<String>> {
+        val raw = readJsonText(FILE_PENDING_ASSIGNED_BASELINE) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = mutableMapOf<String, List<String>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val uid = keys.next()
+                out[uid] = jsonArrToList(obj.optJSONArray(uid))
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun savePendingAssignedBaseline(baseline: Map<String, List<String>>) {
+        val obj = JSONObject()
+        baseline.forEach { (uid, ids) ->
+            obj.put(uid, JSONArray(ids))
+        }
+        writeJsonText(FILE_PENDING_ASSIGNED_BASELINE, obj.toString())
     }
 
     private fun jsonArrToSet(arr: JSONArray?): Set<String> {
