@@ -307,7 +307,7 @@ fun NotificationsScreen(
                 Text("Target Audience", color = MovizColors.TextSecondary, fontSize = 12.sp)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        "all" to "All Devices",
+                        "all" to "All Users",
                         "registered" to "Registered Users",
                         "guests" to "Guests",
                         "specific" to "Specific Users"
@@ -317,49 +317,6 @@ fun NotificationsScreen(
                             onClick = { targetType = key },
                             label = { Text(label, fontSize = 12.sp) }
                         )
-                    }
-                }
-
-                // Quick audience selection presets (Web-parity with Notifications.tsx)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = {
-                        selectedUserIds = ChunkCodec.selectLeastActiveEmailUsers(
-                            users = state.users,
-                            limit = 50,
-                            requireNewContentPref = false
-                        ).map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("50 Least Active", fontSize = 11.sp, color = MovizColors.Sky) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.status == "active" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Active", fontSize = 11.sp, color = MovizColors.Emerald) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.status == "expired" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Expired", fontSize = 11.sp, color = MovizColors.Red) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.status == "pending" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Pending", fontSize = 11.sp, color = MovizColors.Amber) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.role == "user" && it.status != "deleted" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("User Role", fontSize = 11.sp, color = MovizColors.TextSecondary) }
-
-                    OutlinedButton(onClick = {
-                        selectedUserIds = state.users.filter { it.role == "selected_content" && it.status != "deleted" }.map { it.uid }.toSet()
-                        targetType = "specific"
-                    }) { Text("Selected Content", fontSize = 11.sp, color = MovizColors.Pink) }
-
-                    if (selectedUserIds.isNotEmpty()) {
-                        TextButton(onClick = { selectedUserIds = emptySet() }) {
-                            Text("Clear", fontSize = 11.sp, color = MovizColors.TextMuted)
-                        }
                     }
                 }
 
@@ -387,6 +344,45 @@ fun NotificationsScreen(
                                     Text(" Pick Users", fontSize = 12.sp)
                                 }
                             }
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.status != "deleted" }.map { it.uid }.toSet()
+                                }) { Text("Select All", fontSize = 11.sp, color = MovizColors.Emerald) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = ChunkCodec.selectLeastActiveEmailUsers(
+                                        users = state.users,
+                                        limit = 50,
+                                        requireNewContentPref = false
+                                    ).map { it.uid }.toSet()
+                                }) { Text("50 Least Active", fontSize = 11.sp, color = MovizColors.Sky) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.status == "active" }.map { it.uid }.toSet()
+                                }) { Text("Active", fontSize = 11.sp, color = MovizColors.Emerald) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.status == "expired" }.map { it.uid }.toSet()
+                                }) { Text("Expired", fontSize = 11.sp, color = MovizColors.Red) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.status == "pending" }.map { it.uid }.toSet()
+                                }) { Text("Pending", fontSize = 11.sp, color = MovizColors.Amber) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.role == "user" && it.status != "deleted" }.map { it.uid }.toSet()
+                                }) { Text("User Role", fontSize = 11.sp, color = MovizColors.TextSecondary) }
+
+                                OutlinedButton(onClick = {
+                                    selectedUserIds = state.users.filter { it.role == "selected_content" && it.status != "deleted" }.map { it.uid }.toSet()
+                                }) { Text("Selected Content", fontSize = 11.sp, color = MovizColors.Pink) }
+
+                                if (selectedUserIds.isNotEmpty()) {
+                                    TextButton(onClick = { selectedUserIds = emptySet() }) {
+                                        Text("Clear", fontSize = 11.sp, color = MovizColors.TextMuted)
+                                    }
+                                }
+                            }
                             if (selectedUserIds.isNotEmpty()) {
                                 val names = state.users
                                     .filter { selectedUserIds.contains(it.uid) }
@@ -402,6 +398,12 @@ fun NotificationsScreen(
                     color = MovizColors.BgElevated,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val audienceDesc = when (targetType) {
+                        "registered" -> "Registered Users"
+                        "guests" -> "Guests Only"
+                        "specific" -> "Specific (${selectedUserIds.size} user(s))"
+                        else -> "All Users (Registered + Guests)"
+                    }
                     val emailSummaryText = when {
                         !sendEmail -> "0 email(s)"
                         targetType == "guests" -> "0 email(s) (Guests excluded)"
@@ -410,7 +412,7 @@ fun NotificationsScreen(
                         else -> "$estimatedEmailBatchCount email subscriber(s)"
                     }
                     Text(
-                        text = "Estimated Delivery: ~${if (sendFcm) estimatedFcmCount else 0} FCM device(s) • $emailSummaryText",
+                        text = "Target: $audienceDesc • ~${if (sendFcm) estimatedFcmCount else 0} FCM device(s) • $emailSummaryText",
                         color = MovizColors.Emerald,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -554,6 +556,8 @@ fun NotificationsScreen(
                             if (ok) {
                                 title = ""
                                 body = ""
+                                targetType = "all"
+                                selectedUserIds = emptySet()
                                 posterUrl = ""
                                 contentId = null
                                 contentType = null

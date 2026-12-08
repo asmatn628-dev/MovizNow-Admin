@@ -2206,8 +2206,11 @@ class AdminViewModel(
                     sendEmail = canEmail,
                     isFcmDisabled = false
                 )
+                var chunkSaveError: String? = null
                 val saved = runCatching {
                     repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = canEmail)
+                }.onFailure { err ->
+                    chunkSaveError = err.message ?: "In-app notification save failed"
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { st ->
@@ -2228,12 +2231,24 @@ class AdminViewModel(
                     sendEmail = canEmail
                 )
                 val parts = mutableListOf<String>()
+                var fcmOk = false
                 fcmRes.onSuccess { json ->
-                    val okCount = json.optInt("successCount", 1)
-                    parts.add("Push sent ($okCount)")
+                    val okCount = json.optInt("successCount", 0)
+                    val failCount = json.optInt("failureCount", 0)
+                    val srvSuccess = json.optBoolean("success", true)
+                    if (srvSuccess && okCount > 0) {
+                        fcmOk = true
+                        parts.add(if (failCount > 0) "Push partial ($okCount ok, $failCount fail)" else "Push sent ($okCount)")
+                    } else {
+                        val reason = json.optString("error")
+                            .ifBlank { json.optString("warning") }
+                            .ifBlank { "No devices delivered" }
+                        parts.add("Push failed: $reason")
+                    }
                 }.onFailure { err ->
                     parts.add("Push err: ${err.message}")
                 }
+                chunkSaveError?.let { parts.add("In-app save err: $it") }
 
                 var emailOk = true
                 if (canEmail) {
@@ -2254,7 +2269,7 @@ class AdminViewModel(
                         parts.add("Email err: ${err.message}")
                     }
                 }
-                val ok = fcmRes.isSuccess && emailOk
+                val ok = fcmOk && emailOk && chunkSaveError == null
                 val summary = parts.joinToString(" • ").ifBlank { "Notification sent to ${user.effectiveName}" }
                 _uiState.update { it.copy(isSendingUserPush = false) }
                 showToast(summary)
@@ -4241,13 +4256,14 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingContentPush = true) }
             try {
+                val cleanAudience = targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
                 val notif = AppNotification(
                     title = finalTitle,
                     body = finalBody,
                     contentId = content.id,
                     posterUrl = content.posterUrl.ifBlank { null },
                     type = content.type,
-                    targetAudience = targetAudience,
+                    targetAudience = cleanAudience,
                     buttonLabel = "Watch Now",
                     buttonUrl = buttonUrl,
                     createdBy = adminEmail,
@@ -4255,8 +4271,11 @@ class AdminViewModel(
                     sendEmail = willSendEmail,
                     isFcmDisabled = false
                 )
+                var chunkSaveError: String? = null
                 val saved = runCatching {
                     repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = willSendEmail)
+                }.onFailure { err ->
+                    chunkSaveError = err.message ?: "In-app save failed"
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { st ->
@@ -4269,7 +4288,7 @@ class AdminViewModel(
                 val fcmRes = ApiClient.sendNotification(
                     title = finalTitle,
                     body = finalBody,
-                    targetAudience = targetAudience,
+                    targetAudience = cleanAudience,
                     targetUserIds = emptyList(),
                     posterUrl = content.posterUrl.ifBlank { null },
                     contentId = content.id,
@@ -4281,16 +4300,36 @@ class AdminViewModel(
                 )
 
                 val summaryParts = mutableListOf<String>()
-                var allOk = fcmRes.isSuccess
+                var allOk = chunkSaveError == null
                 fcmRes.onSuccess { json ->
                     val okCount = json.optInt("successCount", 0)
-                    summaryParts.add(if (okCount > 0) "Push sent ($okCount)" else "Push broadcast sent")
+                    val failCount = json.optInt("failureCount", 0)
+                    val srvSuccess = json.optBoolean("success", true)
+                    if (srvSuccess && okCount > 0) {
+                        val audienceTag = when (cleanAudience) {
+                            "registered" -> "Registered"
+                            "guests" -> "Guests"
+                            else -> "All Users"
+                        }
+                        summaryParts.add(
+                            if (failCount > 0) "Push partial to $audienceTag ($okCount ok, $failCount fail)"
+                            else "Push broadcast sent to $audienceTag"
+                        )
+                    } else {
+                        allOk = false
+                        val reason = json.optString("error")
+                            .ifBlank { json.optString("warning") }
+                            .ifBlank { "Backend returned 0 deliveries" }
+                        summaryParts.add("Push failed: $reason")
+                    }
                 }.onFailure { err ->
+                    allOk = false
                     summaryParts.add("Push error: ${err.message}")
                 }
+                chunkSaveError?.let { summaryParts.add("In-app save err: $it") }
 
                 if (alsoSendEmail) {
-                    if (targetAudience == "guests") {
+                    if (cleanAudience == "guests") {
                         summaryParts.add("Email skipped (Guests have no email)")
                     } else {
                         val recipients = ChunkCodec.selectLeastActiveEmailUsers(
@@ -5994,9 +6033,10 @@ class AdminViewModel(
                 sendEmail = false,
                 isFcmDisabled = false
             )
-            val saved = runCatching {
+            val chunkSaveRes = runCatching {
                 repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = false)
-            }.getOrNull()
+            }
+            val saved = chunkSaveRes.getOrNull()
             if (saved != null) {
                 _uiState.update { st ->
                     val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
@@ -6015,8 +6055,14 @@ class AdminViewModel(
                 buttonUrl = route,
                 sendFcm = true,
                 sendEmail = false
-            ).onSuccess {
-                showToast("Notified ${report.userName} that link is fixed")
+            ).onSuccess { json ->
+                val okCount = json.optInt("successCount", 0)
+                if (json.optBoolean("success", true) && okCount > 0) {
+                    showToast("Notified ${report.userName} that link is fixed")
+                } else {
+                    val reason = json.optString("error").ifBlank { "No devices reached" }
+                    showToast("Resolved report, push failed: $reason")
+                }
             }.onFailure { err ->
                 showToast("Resolved report, push failed: ${err.message}")
             }
@@ -6539,7 +6585,9 @@ class AdminViewModel(
             onComplete?.invoke(false, msg)
             return
         }
-        if (targetAudience == "specific" && targetUserIds.isEmpty()) {
+        val cleanAudience = targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
+        val effectiveTargetIds = if (cleanAudience == "specific") targetUserIds else emptyList()
+        if (cleanAudience == "specific" && effectiveTargetIds.isEmpty()) {
             val msg = "Select at least one target user"
             showToast(msg)
             onComplete?.invoke(false, msg)
@@ -6550,13 +6598,13 @@ class AdminViewModel(
         val st = _uiState.value
         val adminEmail = st.currentAdmin?.email ?: "Admin"
         val userMap = st.users.associateBy { it.uid }
-        val targetNames = if (targetAudience == "specific") {
-            targetUserIds.mapNotNull { uid -> userMap[uid]?.effectiveName }
+        val targetNames = if (cleanAudience == "specific") {
+            effectiveTargetIds.mapNotNull { uid -> userMap[uid]?.effectiveName }
         } else emptyList()
         val cleanContentId = contentId?.takeIf { it.isNotBlank() }
         val linkedContent = cleanContentId?.let { cid -> st.contentList.find { it.id == cid } }
         val resolvedType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() } ?: "custom"
-        val effectiveSendEmail = sendEmail && targetAudience != "guests"
+        val effectiveSendEmail = sendEmail && cleanAudience != "guests"
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingNotification = true) }
@@ -6567,8 +6615,8 @@ class AdminViewModel(
                     contentId = cleanContentId,
                     posterUrl = posterUrl?.takeIf { it.isNotBlank() },
                     type = resolvedType,
-                    targetAudience = targetAudience,
-                    targetUserIds = if (targetAudience == "specific") targetUserIds else emptyList(),
+                    targetAudience = cleanAudience,
+                    targetUserIds = effectiveTargetIds,
                     targetUserNames = targetNames,
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
@@ -6577,8 +6625,11 @@ class AdminViewModel(
                     sendEmail = effectiveSendEmail,
                     isFcmDisabled = !sendFcm
                 )
+                var chunkSaveError: String? = null
                 val saved = runCatching {
                     repo.saveNotificationToChunks(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
+                }.onFailure { err ->
+                    chunkSaveError = err.message ?: "In-app notification save failed"
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { state ->
@@ -6589,14 +6640,14 @@ class AdminViewModel(
                 }
 
                 val parts = mutableListOf<String>()
-                var allOk = true
+                var allOk = chunkSaveError == null
 
                 if (sendFcm) {
                     ApiClient.sendNotification(
                         title = title.trim(),
                         body = body.trim(),
-                        targetAudience = targetAudience,
-                        targetUserIds = if (targetAudience == "specific") targetUserIds else emptyList(),
+                        targetAudience = cleanAudience,
+                        targetUserIds = effectiveTargetIds,
                         posterUrl = posterUrl?.takeIf { it.isNotBlank() },
                         contentId = cleanContentId,
                         contentType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() },
@@ -6606,7 +6657,26 @@ class AdminViewModel(
                         sendEmail = effectiveSendEmail
                     ).onSuccess { json ->
                         val okCount = json.optInt("successCount", 0)
-                        parts.add(if (okCount > 0) "Push sent ($okCount)" else "Push sent")
+                        val failCount = json.optInt("failureCount", 0)
+                        val srvSuccess = json.optBoolean("success", true)
+                        if (srvSuccess && okCount > 0) {
+                            val audienceLabel = when (cleanAudience) {
+                                "specific" -> "$okCount/${effectiveTargetIds.size} user(s)"
+                                "registered" -> "Registered Users"
+                                "guests" -> "Guests"
+                                else -> "All Users"
+                            }
+                            parts.add(
+                                if (failCount > 0) "Push partial to $audienceLabel ($okCount ok, $failCount fail)"
+                                else "Push sent to $audienceLabel"
+                            )
+                        } else {
+                            allOk = false
+                            val reason = json.optString("error")
+                                .ifBlank { json.optString("warning") }
+                                .ifBlank { "Backend returned 0 deliveries" }
+                            parts.add("Push failed: $reason")
+                        }
                     }.onFailure { err ->
                         allOk = false
                         parts.add("Push failed: ${err.message}")
@@ -6614,14 +6684,15 @@ class AdminViewModel(
                 } else {
                     parts.add("Saved in-app")
                 }
+                chunkSaveError?.let { parts.add("In-app save err: $it") }
 
                 if (sendEmail) {
-                    if (targetAudience == "guests") {
+                    if (cleanAudience == "guests") {
                         parts.add("Email skipped (Guests have no email addresses)")
                     } else {
                         val requireNewContent = cleanContentId != null
-                        val targetUsersForEmail = if (targetAudience == "specific") {
-                            targetUserIds.mapNotNull { userMap[it] }
+                        val targetUsersForEmail = if (cleanAudience == "specific") {
+                            effectiveTargetIds.mapNotNull { userMap[it] }
                                 .filter { ChunkCodec.isEligibleEmailSubscriber(it, requireNewContentPref = requireNewContent) }
                                 .distinctBy { it.email.trim().lowercase(Locale.US) }
                         } else {

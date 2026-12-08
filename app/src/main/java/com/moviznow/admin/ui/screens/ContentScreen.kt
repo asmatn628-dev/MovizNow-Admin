@@ -2178,7 +2178,14 @@ private fun ContentScreenModals(
                                 Text(notifBody, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusBadge(text = "WATCH NOW", color = MovizColors.Emerald)
-                                    StatusBadge(text = targetAudience.uppercase(), color = MovizColors.Sky)
+                                    StatusBadge(
+                                        text = when (targetAudience) {
+                                            "registered" -> "REGISTERED"
+                                            "guests" -> "GUESTS"
+                                            else -> "ALL USERS"
+                                        },
+                                        color = MovizColors.Sky
+                                    )
                                 }
                             }
                         }

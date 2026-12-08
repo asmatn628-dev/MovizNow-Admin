@@ -81,8 +81,9 @@ object ApiClient {
     private var baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
 
     fun setBaseUrl(url: String) {
-        if (url.isNotBlank()) {
-            baseUrl = url.trim().trimEnd('/')
+        val trimmed = url.trim().trimEnd('/')
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            baseUrl = trimmed
         }
     }
 
@@ -332,26 +333,43 @@ object ApiClient {
         sendFcm: Boolean = true,
         sendEmail: Boolean = false
     ): Result<JSONObject> {
-        val resolvedUrl = buttonUrl?.takeIf { it.isNotBlank() }
+        val cleanAudience = targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
+        val rawBtnUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() }
+        val normalizedBtnUrl = rawBtnUrl?.let { raw ->
+            when {
+                raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> raw
+                raw.startsWith("/") -> raw
+                else -> "/$raw"
+            }
+        }
+        val resolvedUrl = normalizedBtnUrl
             ?: if (!contentId.isNullOrBlank()) {
                 val pathPrefix = if (contentType.equals("series", ignoreCase = true)) "/series/" else "/movie/"
                 "$pathPrefix$contentId"
             } else "/"
+
+        val rawPoster = posterUrl?.trim()?.takeIf { it.isNotBlank() }?.let { p ->
+            if (p.startsWith("//")) "https:$p" else p
+        }
+        val cleanPoster = rawPoster?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+
         val payload = JSONObject().apply {
-            put("title", title)
-            put("body", body)
-            put("targetAudience", targetAudience)
-            if (targetUserIds.isNotEmpty()) {
+            put("title", title.trim())
+            put("body", body.trim())
+            put("targetAudience", cleanAudience)
+            if (cleanAudience == "specific" && targetUserIds.isNotEmpty()) {
                 put("targetUserIds", JSONArray(targetUserIds))
             }
-            if (!posterUrl.isNullOrBlank()) {
-                put("posterUrl", posterUrl)
-                put("imageUrl", posterUrl)
+            if (!cleanPoster.isNullOrBlank()) {
+                put("posterUrl", cleanPoster)
+                put("imageUrl", cleanPoster)
             }
-            if (!contentId.isNullOrBlank()) put("contentId", contentId)
-            if (!contentType.isNullOrBlank()) put("contentType", contentType)
-            if (!buttonLabel.isNullOrBlank()) put("buttonLabel", buttonLabel)
-            if (!buttonUrl.isNullOrBlank()) put("buttonUrl", buttonUrl)
+            if (!contentId.isNullOrBlank()) put("contentId", contentId.trim())
+            if (!contentType.isNullOrBlank()) put("contentType", contentType.trim())
+            if (!buttonLabel.isNullOrBlank()) put("buttonLabel", buttonLabel.trim())
+            if (!normalizedBtnUrl.isNullOrBlank()) put("buttonUrl", normalizedBtnUrl)
             put("url", resolvedUrl)
             put("sendFcm", sendFcm)
             put("sendEmail", sendEmail)

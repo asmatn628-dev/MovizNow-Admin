@@ -6,6 +6,7 @@ import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.messaging.FirebaseMessaging
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.MovizNowFirebase
@@ -2517,11 +2518,13 @@ class AdminRepository {
         sendFcm: Boolean,
         sendEmail: Boolean
     ): AppNotification = withContext(Dispatchers.IO) {
-        val chunkLimit = 500
+        val chunkLimit = 1000
         val id = notification.id.ifBlank { "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}" }
         val createdAt = notification.createdAt.ifBlank { ChunkCodec.getNowUtcIso() }
+        val cleanAudience = notification.targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
         val finalNotif = notification.copy(
             id = id,
+            targetAudience = cleanAudience,
             createdAt = createdAt,
             sendFcm = sendFcm,
             sendEmail = sendEmail,
@@ -2555,8 +2558,8 @@ class AdminRepository {
         }
 
         val versionsRef = db.collection("chunk_meta").document("versions")
-        val versionsSnap = runCatching { versionsRef.get().await() }.getOrNull()
-        val notifMeta = ((versionsSnap?.data?.get("notifications") as? Map<*, *>)
+        val versionsSnap = versionsRef.get(Source.SERVER).await()
+        val notifMeta = ((versionsSnap.data?.get("notifications") as? Map<*, *>)
             ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
             ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
 
@@ -2574,15 +2577,18 @@ class AdminRepository {
                 else -> "latestEmailChunkId"
             }
             var cid = notifMeta[metaKey]?.toString()?.takeIf { it.isNotBlank() } ?: "${prefix}0"
-            val chunkDoc = runCatching { db.collection("notification_chunks").document(cid).get().await() }.getOrNull()
-            val existingItems = ((chunkDoc?.data?.get("items") as? Map<*, *>)
+            var chunkDoc = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
+            var existingItems = ((chunkDoc.data?.get("items") as? Map<*, *>)
                 ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
                 ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
 
             if (existingItems.size >= chunkLimit) {
                 val nextIdx = (Regex("(\\d+)$").find(cid)?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
                 cid = "$prefix$nextIdx"
-                existingItems.clear()
+                chunkDoc = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
+                existingItems = ((chunkDoc.data?.get("items") as? Map<*, *>)
+                    ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
+                    ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
             }
 
             val nextItems = linkedMapOf<String, Any?>()
@@ -2616,8 +2622,8 @@ class AdminRepository {
     @Suppress("UNCHECKED_CAST")
     suspend fun deleteNotificationFromChunks(id: String) = withContext(Dispatchers.IO) {
         val versionsRef = db.collection("chunk_meta").document("versions")
-        val versionsSnap = runCatching { versionsRef.get().await() }.getOrNull()
-        val notifMeta = ((versionsSnap?.data?.get("notifications") as? Map<*, *>)
+        val versionsSnap = versionsRef.get(Source.SERVER).await()
+        val notifMeta = ((versionsSnap.data?.get("notifications") as? Map<*, *>)
             ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
             ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
 
@@ -2636,8 +2642,8 @@ class AdminRepository {
             val latestIdx = Regex("(\\d+)$").find(latestId)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             for (i in latestIdx downTo 0) {
                 val cid = "$prefix$i"
-                val docSnap = runCatching { db.collection("notification_chunks").document(cid).get().await() }.getOrNull()
-                if (docSnap != null && docSnap.exists()) {
+                val docSnap = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
+                if (docSnap.exists()) {
                     val items = ((docSnap.data?.get("items") as? Map<*, *>)
                         ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
                         ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
