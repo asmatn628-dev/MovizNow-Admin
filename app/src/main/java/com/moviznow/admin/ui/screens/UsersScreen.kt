@@ -1,7 +1,10 @@
 package com.moviznow.admin.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -224,6 +227,37 @@ fun UsersScreen(
     var activeSort by remember { mutableStateOf(UserSort.CREATED) }
     var langFilter by remember { mutableStateOf("all") } // all | en | ur | ur-roman | not_set
     var hideAnonymousInvalid by remember { mutableStateOf(true) }
+    var pendingSyncContactUser by remember { mutableStateOf<UserProfile?>(null) }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = (grants[Manifest.permission.READ_CONTACTS] == true &&
+            grants[Manifest.permission.WRITE_CONTACTS] == true) ||
+            com.moviznow.admin.data.local.LocalContactsManager.hasContactsPermission(context)
+        onRefreshContactsPermission()
+        val queued = pendingSyncContactUser
+        pendingSyncContactUser = null
+        if (granted && queued != null) {
+            onSyncSingleUserContact(queued)
+        } else if (!granted) {
+            onShowToast("Contacts permission is required to sync contacts")
+        }
+    }
+
+    val handleSyncSingleUserContact: (UserProfile) -> Unit = { targetUser ->
+        if (com.moviznow.admin.data.local.LocalContactsManager.hasContactsPermission(context)) {
+            onSyncSingleUserContact(targetUser)
+        } else {
+            pendingSyncContactUser = targetUser
+            contactsPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_CONTACTS,
+                    Manifest.permission.WRITE_CONTACTS
+                )
+            )
+        }
+    }
 
     // Modal state holder isolated from UsersScreen list composition
     val modals = remember { UsersModalHolder() }
@@ -739,7 +773,7 @@ fun UsersScreen(
                         modals.editingUser = user
                     },
                     onFilterManager = { mgrUid -> onSetManagedByFilter(mgrUid) },
-                    onSyncSingleContact = { onSyncSingleUserContact(user) },
+                    onSyncSingleContact = { handleSyncSingleUserContact(user) },
                     onWhatsApp = {
                         val digits = ChunkCodec.standardizePhone(user.phone).removePrefix("+")
                         if (digits.isNotBlank()) {
@@ -902,7 +936,7 @@ private fun UsersScreenModals(
             onUpdateMovieRequestStatus = onUpdateMovieRequestStatus,
             onDeleteMovieRequest = onDeleteMovieRequest,
             onRunExpiryCheck = onRunExpiryCheck,
-            onSyncSingleContact = onSyncSingleUserContact,
+            onSyncSingleContact = handleSyncSingleUserContact,
             onFilterByManager = onSetManagedByFilter,
             onShowToast = onShowToast,
             isSavingNotifPrefs = state.isSavingNotifPrefs,

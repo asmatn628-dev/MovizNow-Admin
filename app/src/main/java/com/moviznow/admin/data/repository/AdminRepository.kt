@@ -380,7 +380,12 @@ class AdminRepository {
         if (!forceNetwork && (cacheOnly || LocalAdminCache.hasWhitelistCache())) {
             return@withContext LocalAdminCache.loadWhitelistPhones()
         }
-        val snap = db.collection("settings").document("whitelisted_phones").get().await()
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val snap = runCatching {
+            db.collection("settings").document("whitelisted_phones").get(source).await()
+        }.getOrElse {
+            db.collection("settings").document("whitelisted_phones").get().await()
+        }
         val data = snap.data ?: run {
             LocalAdminCache.saveWhitelistPhones(emptyList())
             return@withContext emptyList()
@@ -417,7 +422,8 @@ class AdminRepository {
         val users: List<UserProfile>,
         val fromCache: Boolean,
         val updatedCount: Int,
-        val deletedCount: Int
+        val deletedCount: Int,
+        val updatedUsers: List<UserProfile> = emptyList()
     )
 
     @Suppress("UNCHECKED_CAST")
@@ -437,14 +443,26 @@ class AdminRepository {
                 .toSet()
         }
         val cachedRaw = LocalAdminCache.loadUsersRawCache()
+        val previousRaw = cachedRaw.mapValues { it.value.toMap() }
         val now = System.currentTimeMillis()
         if (cacheOnly || (!manual && !forceFull && cachedRaw.isNotEmpty())) {
             val cachedUsers = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones) }
                 .sortedByDescending { it.lastActive ?: it.createdAt }
-            return@withContext DeltaUsersResult(cachedUsers, fromCache = true, updatedCount = 0, deletedCount = 0)
+            return@withContext DeltaUsersResult(
+                users = cachedUsers,
+                fromCache = true,
+                updatedCount = 0,
+                deletedCount = 0,
+                updatedUsers = emptyList()
+            )
         }
 
-        val metaSnap = runCatching { db.collection("chunk_meta").document("versions").get().await() }.getOrNull()
+        val serverSource = if (manual || forceFull) Source.SERVER else Source.DEFAULT
+        val metaSnap = runCatching {
+            db.collection("chunk_meta").document("versions").get(serverSource).await()
+        }.getOrElse {
+            runCatching { db.collection("chunk_meta").document("versions").get().await() }.getOrNull()
+        }
         val metaData = metaSnap?.data ?: emptyMap()
         val serverUsersMeta = mutableMapOf<String, Any?>()
         (metaData["users"] as? Map<*, *>)?.forEach { (k, v) ->
@@ -482,10 +500,18 @@ class AdminRepository {
             }
         }
 
-        val needFullFetch = forceFull || cachedRaw.isEmpty() || serverUsersMeta.isEmpty() || dirtyUids.size > 60
+        // If users_version bumped on server without granular UID entries (or first sync), fetch all users from server
+        val versionBumpedWithoutUidDiff = serverUsersVer > localUsersVer && dirtyUids.isEmpty()
+        val needFullFetch = forceFull || cachedRaw.isEmpty() || serverUsersMeta.isEmpty() || dirtyUids.size > 60 || versionBumpedWithoutUidDiff
         var updatedCount = 0
+        val changedUids = linkedSetOf<String>()
+
         if (needFullFetch) {
-            val snap = db.collection("users").get().await()
+            val snap = runCatching {
+                db.collection("users").get(serverSource).await()
+            }.getOrElse {
+                db.collection("users").get().await()
+            }
             val freshMap = mutableMapOf<String, Map<String, Any?>>()
             val freshMtimes = mutableMapOf<String, String>()
             for (doc in snap.documents) {
@@ -493,12 +519,20 @@ class AdminRepository {
                 freshMap[doc.id] = d
                 val srvVal = serverUsersMeta[doc.id] ?: d["updatedAt"] ?: ChunkCodec.getNowPktIso()
                 freshMtimes[doc.id] = srvVal.toString()
+                val prevDoc = previousRaw[doc.id]
+                if (prevDoc == null || prevDoc != d) {
+                    changedUids.add(doc.id)
+                }
             }
+            val deletedOnServer = previousRaw.keys.count { !freshMap.containsKey(it) }
             cachedRaw.clear()
             cachedRaw.putAll(freshMap)
             localMtimes.clear()
             localMtimes.putAll(freshMtimes)
-            updatedCount = freshMap.size
+            updatedCount = if (previousRaw.isEmpty() || forceFull) freshMap.size else changedUids.size
+            if (deletedOnServer > 0 && deletedUids.isEmpty()) {
+                previousRaw.keys.filterNot { freshMap.containsKey(it) }.forEach { deletedUids.add(it) }
+            }
         } else {
             deletedUids.forEach { uid ->
                 cachedRaw.remove(uid)
@@ -506,7 +540,11 @@ class AdminRepository {
             }
             if (dirtyUids.isNotEmpty()) {
                 for (batchIds in dirtyUids.toList().chunked(30)) {
-                    val qSnap = db.collection("users").whereIn(FieldPath.documentId(), batchIds).get().await()
+                    val qSnap = runCatching {
+                        db.collection("users").whereIn(FieldPath.documentId(), batchIds).get(serverSource).await()
+                    }.getOrElse {
+                        db.collection("users").whereIn(FieldPath.documentId(), batchIds).get().await()
+                    }
                     val foundIds = mutableSetOf<String>()
                     for (doc in qSnap.documents) {
                         foundIds.add(doc.id)
@@ -514,6 +552,7 @@ class AdminRepository {
                         if (d != null) {
                             cachedRaw[doc.id] = d
                             localMtimes[doc.id] = (serverUsersMeta[doc.id] ?: ChunkCodec.getNowPktIso()).toString()
+                            changedUids.add(doc.id)
                             updatedCount++
                         }
                     }
@@ -524,8 +563,6 @@ class AdminRepository {
                         }
                     }
                 }
-            } else if (serverUsersVer > localUsersVer) {
-                // Version bumped without tracked UID diff - re-save metadata
             }
         }
 
@@ -540,7 +577,14 @@ class AdminRepository {
 
         val usersList = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones) }
             .sortedByDescending { it.lastActive ?: it.createdAt }
-        DeltaUsersResult(usersList, fromCache = false, updatedCount = updatedCount, deletedCount = deletedUids.size)
+        val changedUsersList = usersList.filter { it.uid in changedUids }
+        DeltaUsersResult(
+            users = usersList,
+            fromCache = false,
+            updatedCount = updatedCount,
+            deletedCount = deletedUids.size,
+            updatedUsers = changedUsersList
+        )
     }
 
     suspend fun fetchAllUsers(): List<UserProfile> {
@@ -1497,7 +1541,12 @@ class AdminRepository {
             )
         }
 
-        val serverMeta = runCatching { db.collection("chunk_meta").document("versions").get().await().data }.getOrNull() ?: emptyMap()
+        val serverSource = if (manual || forceFull) Source.SERVER else Source.DEFAULT
+        val serverMeta = runCatching {
+            db.collection("chunk_meta").document("versions").get(serverSource).await().data
+        }.getOrElse {
+            runCatching { db.collection("chunk_meta").document("versions").get().await().data }.getOrNull()
+        } ?: emptyMap()
         var fetchedCount = 0
 
         // 1. Check Metadata (genres, languages, qualities) in content_chunks/metadata + legacy fallback
@@ -1510,7 +1559,7 @@ class AdminRepository {
         val finalLangs: List<Language>
         val finalQuals: List<Quality>
         if (needMeta) {
-            val metaTuple = fetchTaxonomyFromMetadataOrLegacy()
+            val metaTuple = fetchTaxonomyFromMetadataOrLegacy(forceNetwork = manual || forceFull)
             finalGenres = metaTuple.first
             finalLangs = metaTuple.second
             finalQuals = metaTuple.third
@@ -1536,7 +1585,7 @@ class AdminRepository {
         val needCols = forceFull || cachedCols.isEmpty() || srvColVer == 0L || srvColVer > locColVer
         val finalCols = if (needCols) {
             fetchedCount++
-            fetchCollections().also { LocalAdminCache.saveCollections(it) }
+            fetchCollections(forceNetwork = manual || forceFull).also { LocalAdminCache.saveCollections(it) }
         } else {
             cachedCols
         }
@@ -1544,7 +1593,11 @@ class AdminRepository {
         // 3. Check Content Chunks (canonical movie_chunk_* and series_chunk_*)
         val serverChunkKeys = serverMeta.keys.filter { it.startsWith("movie_chunk_") || it.startsWith("series_chunk_") }
         if (forceFull || cachedChunks.isEmpty() || serverChunkKeys.isEmpty()) {
-            val snap = db.collection("content_chunks").get().await()
+            val snap = runCatching {
+                db.collection("content_chunks").get(serverSource).await()
+            }.getOrElse {
+                db.collection("content_chunks").get().await()
+            }
             cachedChunks.clear()
             for (doc in snap.documents) {
                 if (doc.id == "metadata") continue
@@ -1564,12 +1617,16 @@ class AdminRepository {
             val removedKeys = cachedChunks.keys.filterNot { serverSet.contains(it) }
             removedKeys.forEach { cachedChunks.remove(it) }
 
-            // Fetch ONLY dirty/missing chunks
+            // Fetch ONLY dirty/missing chunks from server
             for (cid in serverChunkKeys) {
                 val srvTime = ChunkCodec.parseVersionTime(serverMeta[cid])
                 val locTime = ChunkCodec.parseVersionTime(localMeta[cid])
                 if (!cachedChunks.containsKey(cid) || srvTime == 0L || srvTime > locTime) {
-                    val docSnap = db.collection("content_chunks").document(cid).get().await()
+                    val docSnap = runCatching {
+                        db.collection("content_chunks").document(cid).get(serverSource).await()
+                    }.getOrElse {
+                        db.collection("content_chunks").document(cid).get().await()
+                    }
                     val itemsMap = docSnap.data?.get("items") as? Map<String, Any?> ?: emptyMap()
                     val typedMap = mutableMapOf<String, Map<String, Any?>>()
                     itemsMap.forEach { (itemId, rawVal) ->
@@ -1778,8 +1835,10 @@ class AdminRepository {
     // ==================== TAXONOMY (content_chunks/metadata + legacy fallback) & COLLECTIONS ====================
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchTaxonomyFromMetadataOrLegacy(): Triple<List<Genre>, List<Language>, List<Quality>> {
-        val metaDoc = runCatching { db.collection("content_chunks").document("metadata").get().await() }.getOrNull()
+    suspend fun fetchTaxonomyFromMetadataOrLegacy(forceNetwork: Boolean = false): Triple<List<Genre>, List<Language>, List<Quality>> {
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val metaDoc = runCatching { db.collection("content_chunks").document("metadata").get(source).await() }
+            .getOrElse { runCatching { db.collection("content_chunks").document("metadata").get().await() }.getOrNull() }
         val metaData = metaDoc?.data
         var genresList = (metaData?.get("genres") as? List<*>)?.mapIndexedNotNull { idx, raw ->
             val m = raw as? Map<*, *> ?: return@mapIndexedNotNull null
@@ -1809,14 +1868,16 @@ class AdminRepository {
             )
         }?.sortedBy { it.order }.orEmpty()
 
-        if (genresList.isEmpty()) genresList = fetchGenres()
-        if (langsList.isEmpty()) langsList = fetchLanguages()
-        if (qualsList.isEmpty()) qualsList = fetchQualities()
+        if (genresList.isEmpty()) genresList = fetchGenres(forceNetwork)
+        if (langsList.isEmpty()) langsList = fetchLanguages(forceNetwork)
+        if (qualsList.isEmpty()) qualsList = fetchQualities(forceNetwork)
         return Triple(genresList, langsList, qualsList)
     }
 
-    suspend fun fetchGenres(): List<Genre> {
-        val snap = db.collection("genres").get().await()
+    suspend fun fetchGenres(forceNetwork: Boolean = false): List<Genre> {
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val snap = runCatching { db.collection("genres").get(source).await() }
+            .getOrElse { db.collection("genres").get().await() }
         return snap.documents.map { doc ->
             Genre(
                 id = doc.id,
@@ -1835,8 +1896,10 @@ class AdminRepository {
         db.collection("genres").document(id).delete().await()
     }
 
-    suspend fun fetchLanguages(): List<Language> {
-        val snap = db.collection("languages").get().await()
+    suspend fun fetchLanguages(forceNetwork: Boolean = false): List<Language> {
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val snap = runCatching { db.collection("languages").get(source).await() }
+            .getOrElse { db.collection("languages").get().await() }
         return snap.documents.map { doc ->
             Language(
                 id = doc.id,
@@ -1855,8 +1918,10 @@ class AdminRepository {
         db.collection("languages").document(id).delete().await()
     }
 
-    suspend fun fetchQualities(): List<Quality> {
-        val snap = db.collection("qualities").get().await()
+    suspend fun fetchQualities(forceNetwork: Boolean = false): List<Quality> {
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val snap = runCatching { db.collection("qualities").get(source).await() }
+            .getOrElse { db.collection("qualities").get().await() }
         return snap.documents.map { doc ->
             Quality(
                 id = doc.id,
@@ -1879,8 +1944,10 @@ class AdminRepository {
     }
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun fetchCollections(): List<AppCollection> {
-        val snap = db.collection("collection_chunks").get().await()
+    suspend fun fetchCollections(forceNetwork: Boolean = false): List<AppCollection> {
+        val source = if (forceNetwork) Source.SERVER else Source.DEFAULT
+        val snap = runCatching { db.collection("collection_chunks").get(source).await() }
+            .getOrElse { db.collection("collection_chunks").get().await() }
         val list = mutableListOf<AppCollection>()
         for (doc in snap.documents) {
             val items = doc.data?.get("items") as? Map<String, Any?> ?: continue
