@@ -1028,6 +1028,65 @@ class AdminRepository {
                     writeMap[k] = FieldValue.delete()
                 }
             }
+
+            // Refresh latest server user arrays before pushing array updates so concurrent user submissions aren't overwritten
+            val touchesOrders = writeMap["orders"] is List<*>
+            val touchesReports = writeMap["reported_links"] is List<*>
+            val touchesRequests = writeMap["movieRequests"] is List<*>
+            if (touchesOrders || touchesReports || touchesRequests) {
+                val freshSnap = try {
+                    db.collection("users").document(uid).get(Source.SERVER).await()
+                } catch (_: Exception) {
+                    runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+                }
+                if (freshSnap != null && freshSnap.exists()) {
+                    if (touchesOrders) {
+                        val localList = (writeMap["orders"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val serverList = (freshSnap.get("orders") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val localIds = localList.mapNotNull { it["id"]?.toString() }.toSet()
+                        val merged = localList.toMutableList()
+                        serverList.forEach { sItem ->
+                            val sid = sItem["id"]?.toString()
+                            if (sid != null && sid !in localIds) {
+                                merged.add(sItem)
+                            }
+                        }
+                        writeMap["orders"] = merged
+                    }
+                    if (touchesReports) {
+                        val localList = (writeMap["reported_links"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val serverList = (freshSnap.get("reported_links") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val localIds = localList.mapNotNull { it["id"]?.toString() }.toSet()
+                        val merged = localList.toMutableList()
+                        serverList.forEach { sItem ->
+                            val sid = sItem["id"]?.toString()
+                            if (sid != null && sid !in localIds) {
+                                merged.add(sItem)
+                            }
+                        }
+                        writeMap["reported_links"] = merged
+                    }
+                    if (touchesRequests) {
+                        val localList = (writeMap["movieRequests"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val serverList = (freshSnap.get("movieRequests") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                        val localKeys = localList.mapNotNull { m ->
+                            val t = m["title"]?.toString()?.trim()?.lowercase(Locale.US) ?: return@mapNotNull null
+                            val tp = m["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
+                            "$t|$tp"
+                        }.toSet()
+                        val merged = localList.toMutableList()
+                        serverList.forEach { sItem ->
+                            val t = sItem["title"]?.toString()?.trim()?.lowercase(Locale.US)
+                            val tp = sItem["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
+                            if (t != null && "$t|$tp" !in localKeys) {
+                                merged.add(sItem)
+                            }
+                        }
+                        writeMap["movieRequests"] = merged
+                    }
+                }
+            }
+
             batch.set(db.collection("users").document(uid), writeMap, SetOptions.merge())
             metaUsersUpdate[uid] = nowPkt
             opCount++

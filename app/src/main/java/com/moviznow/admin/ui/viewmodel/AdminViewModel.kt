@@ -3,6 +3,7 @@ package com.moviznow.admin.ui.viewmodel
 import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.firestore.Source
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.firebase.MovizNowFirebase
@@ -6539,29 +6540,53 @@ class AdminViewModel(
                 val db = MovizNowFirebase.db
                 val targetTitle = request.title.lowercase(Locale.US).trim()
                 val batch = db.batch()
-                request.requestedBy.forEach { uid ->
-                    val u = _uiState.value.users.find { it.uid == uid } ?: return@forEach
-                    val updatedList = u.movieRequests.map { r ->
+                val refreshedRequestsByUid = mutableMapOf<String, List<MovieRequestRecord>>()
+                for (uid in request.requestedBy) {
+                    val u = _uiState.value.users.find { it.uid == uid } ?: continue
+                    val freshSnap = try {
+                        db.collection("users").document(uid).get(Source.SERVER).await()
+                    } catch (_: Exception) {
+                        runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+                    }
+                    val freshList: List<MovieRequestRecord> = if (freshSnap != null && freshSnap.exists()) {
+                        @Suppress("UNCHECKED_CAST")
+                        val rawReqs = freshSnap.get("movieRequests") as? List<Map<String, Any?>> ?: emptyList()
+                        rawReqs.mapNotNull { m ->
+                            val title = m["title"]?.toString()?.trim().orEmpty()
+                            if (title.isBlank()) return@mapNotNull null
+                            MovieRequestRecord(
+                                title = title,
+                                type = m["type"]?.toString()?.ifBlank { "movie" } ?: "movie",
+                                status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
+                                createdAt = m["createdAt"]?.toString().orEmpty(),
+                                year = m["year"]?.toString()?.takeIf { it.isNotBlank() },
+                                adminComment = m["adminComment"]?.toString()?.takeIf { it.isNotBlank() },
+                                linkedContentId = m["linkedContentId"]?.toString()?.takeIf { it.isNotBlank() },
+                                requestedBy = listOf(uid)
+                            )
+                        }
+                    } else {
+                        u.movieRequests
+                    }
+                    val updatedRecords = freshList.map { r ->
                         if (r.title.lowercase(Locale.US).trim() == targetTitle && r.type == request.type) {
-                            buildMap<String, Any> {
-                                put("title", r.title)
-                                put("type", r.type)
-                                put("status", newStatus)
-                                put("createdAt", r.createdAt)
-                                r.year?.let { put("year", it) }
-                                (adminComment ?: r.adminComment)?.let { put("adminComment", it) }
-                                (linkedContentId ?: r.linkedContentId)?.let { put("linkedContentId", it) }
-                            }
-                        } else {
-                            buildMap<String, Any> {
-                                put("title", r.title)
-                                put("type", r.type)
-                                put("status", r.status)
-                                put("createdAt", r.createdAt)
-                                r.year?.let { put("year", it) }
-                                r.adminComment?.let { put("adminComment", it) }
-                                r.linkedContentId?.let { put("linkedContentId", it) }
-                            }
+                            r.copy(
+                                status = newStatus,
+                                adminComment = adminComment ?: r.adminComment,
+                                linkedContentId = linkedContentId ?: r.linkedContentId
+                            )
+                        } else r
+                    }
+                    refreshedRequestsByUid[uid] = updatedRecords
+                    val updatedList = updatedRecords.map { r ->
+                        buildMap<String, Any> {
+                            put("title", r.title)
+                            put("type", r.type)
+                            put("status", r.status)
+                            put("createdAt", r.createdAt)
+                            r.year?.let { put("year", it) }
+                            r.adminComment?.let { put("adminComment", it) }
+                            r.linkedContentId?.let { put("linkedContentId", it) }
                         }
                     }
                     batch.update(db.collection("users").document(uid), "movieRequests", updatedList)
@@ -6569,18 +6594,8 @@ class AdminViewModel(
                 batch.commit().await()
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid !in request.requestedBy) u
-                        else u.copy(
-                            movieRequests = u.movieRequests.map { r ->
-                                if (r.title.lowercase(Locale.US).trim() == targetTitle && r.type == request.type) {
-                                    r.copy(
-                                        status = newStatus,
-                                        adminComment = adminComment ?: r.adminComment,
-                                        linkedContentId = linkedContentId ?: r.linkedContentId
-                                    )
-                                } else r
-                            }
-                        )
+                        val refreshed = refreshedRequestsByUid[u.uid]
+                        if (refreshed != null) u.copy(movieRequests = refreshed) else u
                     }
                     state.copy(users = updatedUsers, movieRequests = aggregateMovieRequests(updatedUsers))
                 }
@@ -6597,32 +6612,56 @@ class AdminViewModel(
                 val db = MovizNowFirebase.db
                 val targetTitle = request.title.lowercase(Locale.US).trim()
                 val batch = db.batch()
-                request.requestedBy.forEach { uid ->
-                    val u = _uiState.value.users.find { it.uid == uid } ?: return@forEach
-                    val remaining = u.movieRequests
-                        .filterNot { it.title.lowercase(Locale.US).trim() == targetTitle && it.type == request.type }
-                        .map { r ->
-                            buildMap<String, Any> {
-                                put("title", r.title)
-                                put("type", r.type)
-                                put("status", r.status)
-                                put("createdAt", r.createdAt)
-                                r.year?.let { put("year", it) }
-                                r.adminComment?.let { put("adminComment", it) }
-                                r.linkedContentId?.let { put("linkedContentId", it) }
-                            }
+                val refreshedRequestsByUid = mutableMapOf<String, List<MovieRequestRecord>>()
+                for (uid in request.requestedBy) {
+                    val u = _uiState.value.users.find { it.uid == uid } ?: continue
+                    val freshSnap = try {
+                        db.collection("users").document(uid).get(Source.SERVER).await()
+                    } catch (_: Exception) {
+                        runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+                    }
+                    val freshList: List<MovieRequestRecord> = if (freshSnap != null && freshSnap.exists()) {
+                        @Suppress("UNCHECKED_CAST")
+                        val rawReqs = freshSnap.get("movieRequests") as? List<Map<String, Any?>> ?: emptyList()
+                        rawReqs.mapNotNull { m ->
+                            val title = m["title"]?.toString()?.trim().orEmpty()
+                            if (title.isBlank()) return@mapNotNull null
+                            MovieRequestRecord(
+                                title = title,
+                                type = m["type"]?.toString()?.ifBlank { "movie" } ?: "movie",
+                                status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
+                                createdAt = m["createdAt"]?.toString().orEmpty(),
+                                year = m["year"]?.toString()?.takeIf { it.isNotBlank() },
+                                adminComment = m["adminComment"]?.toString()?.takeIf { it.isNotBlank() },
+                                linkedContentId = m["linkedContentId"]?.toString()?.takeIf { it.isNotBlank() },
+                                requestedBy = listOf(uid)
+                            )
                         }
+                    } else {
+                        u.movieRequests
+                    }
+                    val remainingRecords = freshList.filterNot {
+                        it.title.lowercase(Locale.US).trim() == targetTitle && it.type == request.type
+                    }
+                    refreshedRequestsByUid[uid] = remainingRecords
+                    val remaining = remainingRecords.map { r ->
+                        buildMap<String, Any> {
+                            put("title", r.title)
+                            put("type", r.type)
+                            put("status", r.status)
+                            put("createdAt", r.createdAt)
+                            r.year?.let { put("year", it) }
+                            r.adminComment?.let { put("adminComment", it) }
+                            r.linkedContentId?.let { put("linkedContentId", it) }
+                        }
+                    }
                     batch.update(db.collection("users").document(uid), "movieRequests", remaining)
                 }
                 batch.commit().await()
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid !in request.requestedBy) u
-                        else u.copy(
-                            movieRequests = u.movieRequests.filterNot {
-                                it.title.lowercase(Locale.US).trim() == targetTitle && it.type == request.type
-                            }
-                        )
+                        val refreshed = refreshedRequestsByUid[u.uid]
+                        if (refreshed != null) u.copy(movieRequests = refreshed) else u
                     }
                     state.copy(users = updatedUsers, movieRequests = aggregateMovieRequests(updatedUsers))
                 }
@@ -6641,7 +6680,37 @@ class AdminViewModel(
             try {
                 val db = MovizNowFirebase.db
                 val user = _uiState.value.users.find { it.uid == report.userId } ?: return@launch
-                val updated = user.reportedLinks.map { r ->
+                val freshSnap = try {
+                    db.collection("users").document(user.uid).get(Source.SERVER).await()
+                } catch (_: Exception) {
+                    runCatching { db.collection("users").document(user.uid).get().await() }.getOrNull()
+                }
+                val freshLinks: List<ReportedLinkRecord> = if (freshSnap != null && freshSnap.exists()) {
+                    @Suppress("UNCHECKED_CAST")
+                    val rawLinks = freshSnap.get("reported_links") as? List<Map<String, Any?>> ?: emptyList()
+                    rawLinks.map { m ->
+                        ReportedLinkRecord(
+                            id = m["id"]?.toString().orEmpty(),
+                            contentId = m["contentId"]?.toString().orEmpty(),
+                            contentTitle = m["contentTitle"]?.toString().orEmpty(),
+                            contentType = m["contentType"]?.toString().orEmpty(),
+                            linkId = m["linkId"]?.toString().orEmpty(),
+                            linkName = m["linkName"]?.toString().orEmpty(),
+                            linkUrl = m["linkUrl"]?.toString().orEmpty(),
+                            status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
+                            createdAt = m["createdAt"]?.toString().orEmpty(),
+                            userId = user.uid,
+                            userName = user.displayName,
+                            userEmail = user.email
+                        )
+                    }
+                } else {
+                    user.reportedLinks
+                }
+                val updatedRecords = freshLinks.map { r ->
+                    if (r.id == report.id) r.copy(status = "resolved") else r
+                }
+                val updated = updatedRecords.map { r ->
                     buildMap<String, Any> {
                         put("id", r.id)
                         put("contentId", r.contentId)
@@ -6650,15 +6719,14 @@ class AdminViewModel(
                         put("linkId", r.linkId)
                         put("linkName", r.linkName)
                         put("linkUrl", r.linkUrl)
-                        put("status", if (r.id == report.id) "resolved" else r.status)
+                        put("status", r.status)
                         put("createdAt", r.createdAt)
                     }
                 }
                 db.collection("users").document(user.uid).update("reported_links", updated).await()
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid != user.uid) u
-                        else u.copy(reportedLinks = u.reportedLinks.map { r -> if (r.id == report.id) r.copy(status = "resolved") else r })
+                        if (u.uid != user.uid) u else u.copy(reportedLinks = updatedRecords)
                     }
                     state.copy(
                         users = updatedUsers,
@@ -6682,7 +6750,35 @@ class AdminViewModel(
             try {
                 val db = MovizNowFirebase.db
                 val user = _uiState.value.users.find { it.uid == report.userId } ?: return@launch
-                val remaining = user.reportedLinks.filterNot { it.id == report.id }.map { r ->
+                val freshSnap = try {
+                    db.collection("users").document(user.uid).get(Source.SERVER).await()
+                } catch (_: Exception) {
+                    runCatching { db.collection("users").document(user.uid).get().await() }.getOrNull()
+                }
+                val freshLinks: List<ReportedLinkRecord> = if (freshSnap != null && freshSnap.exists()) {
+                    @Suppress("UNCHECKED_CAST")
+                    val rawLinks = freshSnap.get("reported_links") as? List<Map<String, Any?>> ?: emptyList()
+                    rawLinks.map { m ->
+                        ReportedLinkRecord(
+                            id = m["id"]?.toString().orEmpty(),
+                            contentId = m["contentId"]?.toString().orEmpty(),
+                            contentTitle = m["contentTitle"]?.toString().orEmpty(),
+                            contentType = m["contentType"]?.toString().orEmpty(),
+                            linkId = m["linkId"]?.toString().orEmpty(),
+                            linkName = m["linkName"]?.toString().orEmpty(),
+                            linkUrl = m["linkUrl"]?.toString().orEmpty(),
+                            status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
+                            createdAt = m["createdAt"]?.toString().orEmpty(),
+                            userId = user.uid,
+                            userName = user.displayName,
+                            userEmail = user.email
+                        )
+                    }
+                } else {
+                    user.reportedLinks
+                }
+                val remainingRecords = freshLinks.filterNot { it.id == report.id }
+                val remaining = remainingRecords.map { r ->
                     buildMap<String, Any> {
                         put("id", r.id)
                         put("contentId", r.contentId)
@@ -6698,8 +6794,7 @@ class AdminViewModel(
                 db.collection("users").document(user.uid).update("reported_links", remaining).await()
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid != user.uid) u
-                        else u.copy(reportedLinks = u.reportedLinks.filterNot { it.id == report.id })
+                        if (u.uid != user.uid) u else u.copy(reportedLinks = remainingRecords)
                     }
                     state.copy(
                         users = updatedUsers,
