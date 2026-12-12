@@ -2591,7 +2591,7 @@ class AdminRepository {
         directDocRef.set(directUpdates, SetOptions.merge()).await()
 
         // 3. Update users/{uid}:
-        //    - For owner asmatn628@gmail.com: store Android Admin token in androidAdminFcmToken WITHOUT overwriting existing Web fcmToken!
+        //    Store Android Admin token in androidAdminFcmToken WITHOUT overwriting any existing Web/User fcmToken.
         val userUpdates = mutableMapOf<String, Any>(
             "androidAdminFcmToken" to cleanToken,
             "androidAdminFcmTokenUpdatedAt" to nowUtc,
@@ -2599,20 +2599,20 @@ class AdminRepository {
             "isFcmDisabled" to false,
             "updatedAt" to nowUtc
         )
-        if (isOwner) {
-            val existingUserFcmToken = existingUserSnap?.getString("fcmToken")?.trim().orEmpty()
-            val existingWebFcmToken = existingUserSnap?.getString("webFcmToken")?.trim().orEmpty()
-            if (existingUserFcmToken.isBlank()) {
-                // Only populate fcmToken if user doc has no token at all yet
-                userUpdates["fcmToken"] = cleanToken
-            } else if (existingWebFcmToken.isBlank() && existingUserFcmToken != cleanToken) {
-                // Explicitly preserve the existing Web token in webFcmToken too
-                userUpdates["webFcmToken"] = existingUserFcmToken
-            }
-        } else {
+        val existingUserFcmToken = existingUserSnap?.getString("fcmToken")?.trim().orEmpty()
+        val existingWebFcmToken = existingUserSnap?.getString("webFcmToken")?.trim().orEmpty()
+        if (existingUserFcmToken.isBlank()) {
             userUpdates["fcmToken"] = cleanToken
+        } else if (existingWebFcmToken.isBlank() && existingUserFcmToken != cleanToken) {
+            userUpdates["webFcmToken"] = existingUserFcmToken
         }
         userDocRef.set(userUpdates, SetOptions.merge()).await()
+
+        runCatching {
+            val messaging = FirebaseMessaging.getInstance()
+            messaging.subscribeToTopic("admin_alerts").await()
+            messaging.subscribeToTopic("user_$uid").await()
+        }
 
         db.collection("chunk_meta").document("versions").set(
             mapOf("users" to mapOf(uid to nowPkt), "users_version" to System.currentTimeMillis()),
