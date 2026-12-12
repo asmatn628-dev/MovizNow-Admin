@@ -1025,9 +1025,69 @@ class AdminRepository {
         }
     }
 
+    private fun extractFcmTokenFromDatedSlot(raw: Any?): String {
+        val s = raw?.toString()?.trim().orEmpty()
+        if (s.isBlank()) return ""
+        val commaIdx = s.indexOf(',')
+        return if (commaIdx > 0) s.substring(commaIdx + 1).trim() else s
+    }
+
     suspend fun checkFcmRegistryToken(uid: String): FcmRegistryInfo {
-        val snap = db.collection("fcm_tokens").document(uid).get().await()
-        if (snap.exists()) {
+        // Primary: inspect UID-keyed entries in fcm_tokens/registry* chunks (with legacy token-keyed fallback)
+        var overflowIdx = 1
+        while (overflowIdx <= 10) {
+            val docId = if (overflowIdx == 1) "registry" else "registry_$overflowIdx"
+            val regSnap = runCatching { db.collection("fcm_tokens").document(docId).get().await() }.getOrNull()
+                ?: break
+            if (!regSnap.exists()) break
+
+            val tokensMap = (regSnap.get("tokens") as? Map<*, *>) ?: emptyMap<Any, Any>()
+            val directEntry = tokensMap[uid] as? Map<*, *>
+            var adTok = extractFcmTokenFromDatedSlot(directEntry?.get("ad"))
+            var aTok = extractFcmTokenFromDatedSlot(directEntry?.get("a"))
+            var wTok = extractFcmTokenFromDatedSlot(directEntry?.get("w"))
+
+            if (adTok.isBlank() && aTok.isBlank() && wTok.isBlank()) {
+                for ((k, v) in tokensMap) {
+                    val tKey = k?.toString().orEmpty()
+                    val entry = v as? Map<*, *> ?: continue
+                    if (entry["u"]?.toString() == uid) {
+                        val p = entry["p"]?.toString()?.lowercase().orEmpty()
+                        val did = entry["did"]?.toString()?.lowercase().orEmpty()
+                        when {
+                            p == "android_admin" || did == "android_admin" -> adTok = tKey
+                            p == "android_user" || p == "android" || did.startsWith("android_user") -> aTok = tKey
+                            else -> if (wTok.isBlank()) wTok = tKey
+                        }
+                    }
+                }
+            }
+
+            val matchedToken = adTok.ifBlank { aTok }.ifBlank { wTok }
+            if (matchedToken.isNotBlank()) {
+                val preview = if (matchedToken.length > 24) "${matchedToken.take(12)}...${matchedToken.takeLast(8)}" else matchedToken
+                val labels = buildList {
+                    if (adTok.isNotBlank()) add("Android Admin")
+                    if (aTok.isNotBlank()) add("Android")
+                    if (wTok.isNotBlank()) add("Web")
+                }
+                return FcmRegistryInfo(
+                    tokenFound = true,
+                    tokenPreview = preview,
+                    updatedAt = regSnap.getString("updatedAt"),
+                    deviceInfo = labels.joinToString(" + ").ifBlank { null }
+                )
+            }
+
+            val regCount = (regSnap.get("count") as? Number)?.toInt() ?: tokensMap.size
+            val hasOverflow = (regSnap.getBoolean("hasOverflowChunks") == true) || regCount >= 1450
+            if (!hasOverflow) break
+            overflowIdx++
+        }
+
+        // Legacy standalone fcm_tokens/{uid} fallback (prior to full deduplication)
+        val snap = runCatching { db.collection("fcm_tokens").document(uid).get().await() }.getOrNull()
+        if (snap != null && snap.exists()) {
             val data = snap.data ?: emptyMap()
             val androidToken = (data["androidAdminFcmToken"] ?: data["androidFcmToken"] ?: data["token"] ?: data["fcmToken"])?.toString().orEmpty()
             val webToken = data["webFcmToken"]?.toString().orEmpty()
@@ -1045,42 +1105,6 @@ class AdminRepository {
                     deviceInfo = label
                 )
             }
-        }
-
-        // Fallback: inspect fcm_tokens/registry for this uid
-        val regSnap = runCatching { db.collection("fcm_tokens").document("registry").get().await() }.getOrNull()
-        val tokensMap = (regSnap?.get("tokens") as? Map<*, *>) ?: emptyMap<Any, Any>()
-        var matchedToken = ""
-        var hasAndroid = false
-        var hasWeb = false
-        for ((k, v) in tokensMap) {
-            val tKey = k?.toString().orEmpty()
-            val entry = v as? Map<*, *> ?: continue
-            if (entry["u"]?.toString() == uid) {
-                val p = entry["p"]?.toString()?.lowercase().orEmpty()
-                val did = entry["did"]?.toString()?.lowercase().orEmpty()
-                if (p == "android_admin" || did == "android_admin") {
-                    hasAndroid = true
-                    matchedToken = tKey
-                } else {
-                    hasWeb = true
-                    if (matchedToken.isBlank()) matchedToken = tKey
-                }
-            }
-        }
-        if (matchedToken.isNotBlank()) {
-            val preview = if (matchedToken.length > 24) "${matchedToken.take(12)}...${matchedToken.takeLast(8)}" else matchedToken
-            val label = when {
-                hasAndroid && hasWeb -> "Android Admin + Web"
-                hasAndroid -> "Android Admin"
-                else -> "Web"
-            }
-            return FcmRegistryInfo(
-                tokenFound = true,
-                tokenPreview = preview,
-                updatedAt = regSnap?.getString("updatedAt"),
-                deviceInfo = label
-            )
         }
         return FcmRegistryInfo(tokenFound = false)
     }
@@ -2465,21 +2489,43 @@ class AdminRepository {
         }
         val isOwner = resolvedEmail.equals(MovizNowFirebase.OWNER_EMAIL, ignoreCase = true)
 
-        // 1. Update fcm_tokens/registry* chunks using targeted doc reads (avoids full collection scan):
-        //    - For owner asmatn628@gmail.com: NEVER remove existing Web tokens; ONLY replace previous Android Admin token(s).
-        //    - Keeps Web token and Android Admin token separately in fcm_tokens/registry.
-        val tokenEntry = mapOf(
-            "u" to uid,
-            "e" to resolvedEmail.ifBlank { "n" },
-            "d" to nowPktDate,
-            "did" to "android_admin",
-            "p" to "android_admin",
-            "deviceInfo" to deviceLabel
-        )
+        // 1. Read any legacy standalone fcm_tokens/{uid} doc only to rescue unmigrated slots before deleting it
+        val directDocRef = db.collection("fcm_tokens").document(uid)
+        val existingDirectSnap = runCatching { directDocRef.get().await() }.getOrNull()
+        var rescuedW: String? = null
+        var rescuedA: String? = null
+        if (existingDirectSnap != null && existingDirectSnap.exists()) {
+            val prevDirectPlatform = existingDirectSnap.getString("platform")?.lowercase().orEmpty()
+            val prevDirectDevice = existingDirectSnap.getString("deviceInfo")?.lowercase().orEmpty()
+            val directWeb = existingDirectSnap.getString("webFcmToken")?.trim().orEmpty()
+            val directAnd = existingDirectSnap.getString("androidFcmToken")?.trim().orEmpty()
+            val prevDirectToken = (existingDirectSnap.getString("token")
+                ?: existingDirectSnap.getString("fcmToken")).orEmpty().trim()
+
+            if (directWeb.isNotBlank()) {
+                rescuedW = "$nowPktDate, $directWeb"
+            } else if (prevDirectToken.isNotBlank() && prevDirectToken != cleanToken &&
+                prevDirectPlatform != "android_admin" && prevDirectDevice != "android admin" &&
+                prevDirectPlatform != "android_user" && prevDirectPlatform != "android"
+            ) {
+                rescuedW = "$nowPktDate, $prevDirectToken"
+            }
+            if (directAnd.isNotBlank() && directAnd != cleanToken && prevDirectPlatform != "android_admin") {
+                rescuedA = "$nowPktDate, $directAnd"
+            }
+        }
+
+        // 2. Update fcm_tokens/registry* chunks under UID-keyed map:
+        //    tokens[uid] = { e, ad: "yyyy-MM-dd, <token>", w?, a? }
+        //    Removes legacy fields (u, d, did, p, deviceInfo, platform) & legacy token-keyed entries.
+        val datedAdToken = "$nowPktDate, $cleanToken"
+        val maxEntriesPerChunk = 1500
+        val overflowThreshold = 1450
 
         runCatching {
+            val fcmCollection = db.collection("fcm_tokens")
             val registryDocs = mutableListOf<com.google.firebase.firestore.DocumentSnapshot>()
-            val primaryRegSnap = db.collection("fcm_tokens").document("registry").get().await()
+            val primaryRegSnap = fcmCollection.document("registry").get().await()
             if (primaryRegSnap.exists()) {
                 registryDocs.add(primaryRegSnap)
                 var regCheckSnap = primaryRegSnap
@@ -2487,20 +2533,20 @@ class AdminRepository {
                 while (overflowIdx <= 10) {
                     val regTokensSize = (regCheckSnap.get("tokens") as? Map<*, *>)?.size ?: 0
                     val regCount = (regCheckSnap.get("count") as? Number)?.toInt() ?: regTokensSize
-                    val hasOverflow = (regCheckSnap.getBoolean("hasOverflowChunks") == true) || regCount >= 2950
+                    val hasOverflow = (regCheckSnap.getBoolean("hasOverflowChunks") == true) || regCount >= overflowThreshold
                     if (!hasOverflow) break
-                    val nextSnap = db.collection("fcm_tokens").document("registry_$overflowIdx").get().await()
+                    val nextSnap = fcmCollection.document("registry_$overflowIdx").get().await()
                     if (!nextSnap.exists()) break
                     registryDocs.add(nextSnap)
                     regCheckSnap = nextSnap
                     overflowIdx++
                 }
             }
-            var targetRegistryRef = registryDocs.firstOrNull { it.id == "registry" }?.reference
-                ?: registryDocs.firstOrNull()?.reference
-                ?: db.collection("fcm_tokens").document("registry")
-            var targetDocExistingCount = 0
-            var tokenAlreadyInTargetDoc = false
+
+            var targetRegistryRef = fcmCollection.document("registry")
+            var targetHadUidKey = false
+            val updatedCounts = mutableMapOf<String, Int>()
+            val pendingDeletesByDoc = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, MutableMap<String, Any>>>()
 
             for (regDoc in registryDocs) {
                 val rawTokens = (regDoc.get("tokens") as? Map<*, *>) ?: emptyMap<Any, Any>()
@@ -2508,87 +2554,117 @@ class AdminRepository {
                 val deletes = mutableMapOf<String, Any>()
                 var deletedCount = 0
 
+                if (rawTokens.containsKey(uid)) {
+                    targetRegistryRef = regDoc.reference
+                    targetHadUidKey = true
+                    val existingUidEntry = rawTokens[uid] as? Map<*, *>
+                    existingUidEntry?.get("w")?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { rescuedW = it }
+                    existingUidEntry?.get("a")?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { rescuedA = it }
+                }
+
                 for ((k, v) in rawTokens) {
                     val tKey = k?.toString().orEmpty()
-                    if (tKey.isBlank()) continue
+                    if (tKey.isBlank() || tKey == uid) continue
                     val entry = v as? Map<*, *> ?: continue
-
-                    if (tKey == cleanToken) {
-                        targetRegistryRef = regDoc.reference
-                        targetDocExistingCount = docCount
-                        tokenAlreadyInTargetDoc = true
-                        continue
-                    }
 
                     val entryUid = entry["u"]?.toString()?.trim().orEmpty()
                     val entryEmail = entry["e"]?.toString()?.trim()?.lowercase().orEmpty()
-                    val entryPlatform = entry["p"]?.toString()?.trim()?.lowercase().orEmpty()
-                    val entryDid = entry["did"]?.toString()?.trim()?.lowercase().orEmpty()
-                    val entryDeviceInfo = entry["deviceInfo"]?.toString()?.trim()?.lowercase().orEmpty()
+                    val matchesThisAdmin = tKey == cleanToken || entryUid == uid || (isOwner && entryEmail == MovizNowFirebase.OWNER_EMAIL)
 
-                    val matchesThisAdmin = entryUid == uid || (isOwner && entryEmail == MovizNowFirebase.OWNER_EMAIL)
-                    val isExistingAndroidAdmin = entryPlatform == "android_admin" ||
-                        entryDid == "android_admin" ||
-                        entryDeviceInfo == "android admin"
+                    if (matchesThisAdmin) {
+                        val existingW = entry["w"]?.toString()?.trim().orEmpty()
+                        val existingA = entry["a"]?.toString()?.trim().orEmpty()
+                        val entryPlatform = entry["p"]?.toString()?.trim()?.lowercase().orEmpty()
+                        val entryDid = entry["did"]?.toString()?.trim()?.lowercase().orEmpty()
+                        val entryDate = entry["d"]?.toString()?.trim()
+                            ?.takeIf { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) } ?: nowPktDate
 
-                    // Replace ONLY previous Android Admin token; preserve Web tokens untouched!
-                    if (matchesThisAdmin && isExistingAndroidAdmin) {
-                        deletes["tokens.$tKey"] = FieldValue.delete()
+                        if (existingW.isNotBlank() && rescuedW.isNullOrBlank()) rescuedW = existingW
+                        if (existingA.isNotBlank() && rescuedA.isNullOrBlank()) rescuedA = existingA
+
+                        if (entry.containsKey("u") && !tKey.startsWith("guest_") && tKey != cleanToken) {
+                            if (entryPlatform == "android_user" || entryPlatform == "android" || entryDid.startsWith("android_user")) {
+                                if (rescuedA.isNullOrBlank()) rescuedA = "$entryDate, $tKey"
+                            } else if (entryPlatform != "android_admin" && entryDid != "android_admin") {
+                                if (rescuedW.isNullOrBlank()) rescuedW = "$entryDate, $tKey"
+                            }
+                        }
+
+                        deletes[tKey] = FieldValue.delete()
                         deletedCount++
                     }
                 }
 
-                if (deletedCount > 0) {
-                    val updatedCount = (docCount - deletedCount).coerceAtLeast(0)
-                    deletes["count"] = updatedCount
-                    deletes["updatedAt"] = nowUtc
-                    regDoc.reference.update(deletes).await()
-                    if (regDoc.reference.id == targetRegistryRef.id) {
-                        targetDocExistingCount = updatedCount
-                    }
-                } else if (regDoc.reference.id == targetRegistryRef.id && !tokenAlreadyInTargetDoc) {
-                    targetDocExistingCount = docCount
+                val remaining = (docCount - deletedCount).coerceAtLeast(0)
+                updatedCounts[regDoc.reference.id] = remaining
+                if (deletes.isNotEmpty()) {
+                    pendingDeletesByDoc.add(regDoc.reference to deletes)
                 }
             }
 
-            val newCount = if (tokenAlreadyInTargetDoc) targetDocExistingCount else (targetDocExistingCount + 1)
+            if (!targetHadUidKey) {
+                val roomDoc = registryDocs.firstOrNull { (updatedCounts[it.id] ?: 0) < overflowThreshold }
+                if (roomDoc != null) {
+                    targetRegistryRef = roomDoc.reference
+                } else if (registryDocs.isNotEmpty()) {
+                    val nextIdx = registryDocs.size + 1
+                    if (nextIdx <= 10) {
+                        registryDocs.last().reference.set(
+                            mapOf("hasOverflowChunks" to true),
+                            SetOptions.merge()
+                        ).await()
+                        targetRegistryRef = fcmCollection.document("registry_$nextIdx")
+                    } else {
+                        targetRegistryRef = registryDocs.last().reference
+                    }
+                }
+            }
+
+            val uidEntryMap = mutableMapOf<String, Any>(
+                "e" to resolvedEmail.ifBlank { "n" },
+                "ad" to datedAdToken,
+                "u" to FieldValue.delete(),
+                "d" to FieldValue.delete(),
+                "did" to FieldValue.delete(),
+                "p" to FieldValue.delete(),
+                "deviceInfo" to FieldValue.delete(),
+                "platform" to FieldValue.delete()
+            )
+            if (!rescuedW.isNullOrBlank()) uidEntryMap["w"] = rescuedW!!
+            if (!rescuedA.isNullOrBlank()) uidEntryMap["a"] = rescuedA!!
+
+            val targetTokensPatch = mutableMapOf<String, Any>(uid to uidEntryMap)
+            for ((ref, deletes) in pendingDeletesByDoc) {
+                if (ref.id == targetRegistryRef.id) {
+                    targetTokensPatch.putAll(deletes)
+                } else {
+                    ref.set(
+                        mapOf(
+                            "tokens" to deletes,
+                            "count" to (updatedCounts[ref.id] ?: 0),
+                            "updatedAt" to nowUtc
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }
+
+            val countBefore = updatedCounts[targetRegistryRef.id] ?: 0
+            val finalTargetCount = if (targetHadUidKey) maxOf(countBefore, 1) else (countBefore + 1)
             targetRegistryRef.set(
                 mapOf(
-                    "tokens" to mapOf(cleanToken to tokenEntry),
-                    "count" to newCount,
+                    "tokens" to targetTokensPatch,
+                    "count" to finalTargetCount,
                     "updatedAt" to nowUtc
                 ),
                 SetOptions.merge()
             ).await()
         }
 
-        // 2. Update direct fcm_tokens/{uid} doc (replaces Android Admin token while preserving any webFcmToken)
-        val directDocRef = db.collection("fcm_tokens").document(uid)
-        val existingDirectSnap = runCatching { directDocRef.get().await() }.getOrNull()
-        val directUpdates = mutableMapOf<String, Any>(
-            "uid" to uid,
-            "email" to resolvedEmail,
-            "token" to cleanToken,
-            "fcmToken" to cleanToken,
-            "androidFcmToken" to cleanToken,
-            "androidAdminFcmToken" to cleanToken,
-            "platform" to "android_admin",
-            "deviceInfo" to deviceLabel,
-            "updatedAt" to nowUtc
-        )
-        if (isOwner) {
-            val prevDirectPlatform = existingDirectSnap?.getString("platform")?.lowercase().orEmpty()
-            val prevDirectDevice = existingDirectSnap?.getString("deviceInfo")?.lowercase().orEmpty()
-            val prevDirectToken = (existingDirectSnap?.getString("webFcmToken")
-                ?: existingDirectSnap?.getString("token")
-                ?: existingDirectSnap?.getString("fcmToken")).orEmpty().trim()
-            val prevWasWeb = existingDirectSnap?.getString("webFcmToken")?.isNotBlank() == true ||
-                (prevDirectToken.isNotBlank() && prevDirectToken != cleanToken && prevDirectPlatform != "android_admin" && prevDirectDevice != "android admin")
-            if (prevWasWeb && prevDirectToken.isNotBlank()) {
-                directUpdates["webFcmToken"] = prevDirectToken
-            }
+        // Deprecate standalone fcm_tokens/{uid} document (clean up if it existed)
+        if (existingDirectSnap != null && existingDirectSnap.exists()) {
+            runCatching { directDocRef.delete().await() }
         }
-        directDocRef.set(directUpdates, SetOptions.merge()).await()
 
         // 3. Update users/{uid}:
         //    - For owner asmatn628@gmail.com: store Android Admin token in androidAdminFcmToken WITHOUT overwriting existing Web fcmToken!
