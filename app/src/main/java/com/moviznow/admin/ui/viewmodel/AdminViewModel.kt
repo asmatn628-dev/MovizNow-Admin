@@ -17,6 +17,7 @@ import com.moviznow.admin.data.model.BatchReviewItem
 import com.moviznow.admin.data.model.CatalogErrorLink
 import com.moviznow.admin.data.model.CatalogPostItem
 import com.moviznow.admin.data.model.ChunkMetaEntry
+import com.moviznow.admin.data.model.ClickHistoryEntry
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Episode
@@ -6860,8 +6861,7 @@ class AdminViewModel(
                             status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
                             createdAt = m["createdAt"]?.toString().orEmpty(),
                             userId = user.uid,
-                            userName = user.displayName,
-                            userEmail = user.email
+                            userName = user.displayName
                         )
                     }
                 } else {
@@ -6930,8 +6930,7 @@ class AdminViewModel(
                             status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
                             createdAt = m["createdAt"]?.toString().orEmpty(),
                             userId = user.uid,
-                            userName = user.displayName,
-                            userEmail = user.email
+                            userName = user.displayName
                         )
                     }
                 } else {
