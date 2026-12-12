@@ -355,10 +355,6 @@ object ApiClient {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }
 
-        val resolvedType = contentType?.trim()?.takeIf { it.isNotBlank() }
-            ?: if (!contentId.isNullOrBlank()) "content" else "custom"
-        val resolvedSyncScope = if (!contentId.isNullOrBlank()) "notifications,catalog" else "notifications"
-
         val payload = JSONObject().apply {
             put("title", title.trim())
             put("body", body.trim())
@@ -372,8 +368,6 @@ object ApiClient {
             }
             if (!contentId.isNullOrBlank()) put("contentId", contentId.trim())
             if (!contentType.isNullOrBlank()) put("contentType", contentType.trim())
-            put("type", resolvedType)
-            put("syncScope", resolvedSyncScope)
             if (!buttonLabel.isNullOrBlank()) put("buttonLabel", buttonLabel.trim())
             if (!normalizedBtnUrl.isNullOrBlank()) put("buttonUrl", normalizedBtnUrl)
             put("url", resolvedUrl)

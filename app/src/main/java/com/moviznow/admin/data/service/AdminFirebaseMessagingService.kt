@@ -5,15 +5,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -99,39 +94,18 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             notificationIdSeq.incrementAndGet() and 0x7FFFFFFF
         }
 
-        val posterUrl = listOf(
-            dataMap["posterUrl"],
-            dataMap["imageUrl"],
-            dataMap["image"],
-            dataMap["poster"],
-            remoteMessage.notification?.imageUrl?.toString()
-        ).firstOrNull { !it.isNullOrBlank() }?.trim()
-        val posterBitmap = if (!posterUrl.isNullOrBlank()) fetchPosterBitmapSafely(posterUrl) else null
-
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setSound(defaultSoundUri)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-        if (posterBitmap != null) {
-            builder.setLargeIcon(posterBitmap)
-                .setStyle(
-                    NotificationCompat.BigPictureStyle()
-                        .bigPicture(posterBitmap)
-                        .bigLargeIcon(null as Bitmap?)
-                        .setBigContentTitle(title)
-                        .setSummaryText(body)
-                )
-        } else {
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
-        }
 
         if (isOrderAlert && orderId.isNotBlank()) {
             val reviewIntent = buildOrderActionPendingIntent(
@@ -226,43 +200,5 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-    }
-
-    private fun fetchPosterBitmapSafely(url: String): Bitmap? {
-        return try {
-            if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-                return null
-            }
-            val client = OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "MovizNow-Admin/1.0")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bytes = response.body?.bytes() ?: return null
-                if (bytes.isEmpty()) return null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sampleSize = 1
-                val maxDim = 900
-                while ((bounds.outWidth / sampleSize) > maxDim || (bounds.outHeight / sampleSize) > maxDim) {
-                    sampleSize *= 2
-                }
-                BitmapFactory.decodeByteArray(
-                    bytes,
-                    0,
-                    bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load admin notification poster: ${e.message}")
-            null
-        }
     }
 }
