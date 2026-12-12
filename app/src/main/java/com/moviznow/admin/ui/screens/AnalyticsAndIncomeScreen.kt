@@ -34,6 +34,7 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,10 +68,15 @@ import kotlin.math.roundToInt
 fun AnalyticsAndIncomeScreen(
     state: AdminUiState,
     onAddIncome: (Double, String, String, String) -> Unit,
-    onDeleteIncome: (String) -> Unit
+    onDeleteIncome: (String) -> Unit,
+    onRefreshAnalytics: (() -> Unit)? = null
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var isAddDialogOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onRefreshAnalytics?.invoke()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(
@@ -141,9 +147,78 @@ fun AnalyticsAndIncomeScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(stat.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("ID: ${stat.id}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                    Text(
+                                        buildString {
+                                            append("ID: ${stat.id}")
+                                            append(" • Web: ${stat.webClicks} • Android: ${stat.androidClicks}")
+                                            if (stat.linkOpens > 0) append(" • ${stat.linkOpens} link open${if (stat.linkOpens == 1) "" else "s"}")
+                                        },
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
                                 }
                                 StatusBadge(text = "${stat.clicks} clicks", color = MovizColors.Emerald)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Text(
+                        "Most Opened Links",
+                        color = MovizColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                if (state.topOpenedLinks.isEmpty()) {
+                    item {
+                        Text("No link open analytics recorded yet.", color = MovizColors.TextMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    itemsIndexed(state.topOpenedLinks, key = { idx, s -> "lnk_${idx}_${s.key}" }) { idx, linkStat ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MovizColors.BgSurface,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "#${idx + 1}",
+                                    color = if (idx < 3) MovizColors.Sky else MovizColors.TextMuted,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        linkStat.linkName,
+                                        color = MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        buildString {
+                                            append(linkStat.contentTitle)
+                                            if (linkStat.contentId.isNotBlank() && linkStat.contentId != "unknown") {
+                                                append(" • ID: ${linkStat.contentId}")
+                                            }
+                                            append(" • Web: ${linkStat.webOpens} • Android: ${linkStat.androidOpens}")
+                                        },
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                StatusBadge(text = "${linkStat.opens} opens", color = MovizColors.Sky)
                             }
                         }
                     }

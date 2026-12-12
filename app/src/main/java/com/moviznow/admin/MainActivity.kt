@@ -701,7 +701,7 @@ fun MovizNowAdminRoot(
                                     AdminNavDestination.CONTENT,
                                     AdminNavDestination.TAXONOMY,
                                     AdminNavDestination.ERROR_LINKS -> vm.refreshCatalogDelta()
-                                    AdminNavDestination.ANALYTICS_INCOME -> vm.refreshIncomeOnly()
+                                    AdminNavDestination.ANALYTICS_INCOME -> vm.refreshAnalyticsData()
                                     AdminNavDestination.NOTIFICATIONS -> vm.refreshNotificationsOnly()
                                     AdminNavDestination.SETTINGS_SYNC -> vm.refreshSettingsAndSyncMetaOnly()
                                     AdminNavDestination.DASHBOARD -> vm.loadAllAdminData(isManualRefresh = true)
@@ -1060,7 +1060,8 @@ fun MovizNowAdminRoot(
                         AdminNavDestination.ANALYTICS_INCOME -> AnalyticsAndIncomeScreen(
                             state = state,
                             onAddIncome = vm::addIncomeRecord,
-                            onDeleteIncome = vm::deleteIncomeRecord
+                            onDeleteIncome = vm::deleteIncomeRecord,
+                            onRefreshAnalytics = { vm.refreshAnalyticsData(silent = true) }
                         )
                         AdminNavDestination.SETTINGS_SYNC -> SyncAndSettingsScreen(
                             state = state,

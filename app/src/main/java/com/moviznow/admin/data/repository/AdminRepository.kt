@@ -687,12 +687,15 @@ class AdminRepository {
         } ?: emptyList()
 
         val clickList = (data["clickHistory"] as? List<*>)?.mapNotNull { item ->
-            when (item) {
-                is String -> parseClickEntry("unknown", item)
-                is Map<*, *> -> parseClickEntry(item["id"]?.toString() ?: "unknown", item["label"]?.toString().orEmpty())
-                else -> null
-            }
+            parseClickEntry(item, defaultPlatform = "android")
         } ?: emptyList()
+
+        val webPrimaryRaw = (data["web_clickHistory"] as? List<*>)?.takeIf { it.isNotEmpty() }
+            ?: (data["web_link_clicked"] as? List<*>)
+            ?: emptyList<Any?>()
+        val webClickList = webPrimaryRaw.mapNotNull { item ->
+            parseClickEntry(item, defaultPlatform = "web")
+        }
 
         val npMap = data["notificationPreferences"] as? Map<*, *>
         val npFcm = npMap?.get("fcm") as? Map<*, *>
@@ -732,6 +735,7 @@ class AdminRepository {
             watchLater = (data["watchLater"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             favorites = (data["favorites"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             clickHistory = clickList,
+            webClickHistory = webClickList,
             createdAt = data["createdAt"]?.toString().orEmpty(),
             updatedAt = data["updatedAt"]?.toString(),
             lastActive = data["lastActive"]?.toString(),
@@ -771,12 +775,93 @@ class AdminRepository {
         return ChunkCodec.normalizeUser(rawUser)
     }
 
-    private fun parseClickEntry(id: String, label: String): ClickHistoryEntry? {
-        if (label.isBlank()) return null
-        val title = label.substringBefore(" - ").ifBlank { "Unknown" }
-        val match = Regex("(\\d+)\\s*time").find(label)
-        val count = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-        return ClickHistoryEntry(id = id, label = label, title = title, clicks = count)
+    private fun parseClickEntry(raw: Any?, defaultPlatform: String = ""): ClickHistoryEntry? {
+        if (raw == null) return null
+
+        var id = "unknown"
+        var label = ""
+        var explicitTitle = ""
+        var explicitClicks: Int? = null
+        val links = linkedMapOf<String, Int>()
+        var lastClickedAt: String? = null
+        var rawPlatform = ""
+
+        when (raw) {
+            is String -> {
+                label = raw.trim()
+            }
+            is Map<*, *> -> {
+                id = raw["id"]?.toString()?.trim()?.ifBlank { "unknown" } ?: "unknown"
+                label = raw["label"]?.toString()?.trim().orEmpty()
+                explicitTitle = raw["title"]?.toString()?.trim().orEmpty()
+                val rawClicks = (raw["clicks"] as? Number)?.toInt()
+                if (rawClicks != null && rawClicks > 0) {
+                    explicitClicks = rawClicks
+                }
+                val rawLinks = raw["links"] as? Map<*, *>
+                rawLinks?.forEach { (k, v) ->
+                    val name = k?.toString()?.trim().orEmpty()
+                    val cnt = (v as? Number)?.toInt() ?: 0
+                    if (name.isNotBlank() && cnt > 0) {
+                        links[name] = cnt
+                    }
+                }
+                lastClickedAt = raw["lastClickedAt"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                rawPlatform = raw["platform"]?.toString()?.trim()?.takeIf { it != "null" }.orEmpty()
+            }
+            else -> return null
+        }
+
+        var title = explicitTitle
+        var clicks = explicitClicks ?: 0
+
+        if (label.isNotBlank()) {
+            val parts = label.split(" - ")
+            if (title.isBlank()) {
+                title = parts.firstOrNull()?.trim().orEmpty()
+            }
+
+            val tail = if (parts.size > 1) parts.last().trim() else ""
+            val timeMatch = Regex("^(\\d+)\\s+times?$", RegexOption.IGNORE_CASE).find(tail)
+            if (clicks == 0) {
+                clicks = timeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            }
+
+            if (links.isEmpty() && parts.size >= 2) {
+                val linkSegments = if (timeMatch != null) parts.drop(1).dropLast(1) else parts.drop(1)
+                val joinedLinks = linkSegments.joinToString(" - ").trim()
+                if (joinedLinks.isNotBlank() && !Regex("^\\d+\\s+times?$", RegexOption.IGNORE_CASE).matches(joinedLinks)) {
+                    joinedLinks.split(",").forEach { rawName ->
+                        val trimmed = rawName.trim()
+                        if (trimmed.isBlank()) return@forEach
+                        val countMatch = Regex("^(.*?)\\s*\\((\\d+)\\)$").find(trimmed)
+                        if (countMatch != null) {
+                            val name = countMatch.groupValues[1].trim()
+                            val cnt = countMatch.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+                            if (name.isNotBlank()) {
+                                links[name] = (links[name] ?: 0) + cnt
+                            }
+                        } else {
+                            links[trimmed] = (links[trimmed] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+        }
+
+        if (title.isBlank()) return null
+        if (clicks <= 0) clicks = 1
+        val resolvedPlatform = rawPlatform.lowercase(Locale.ROOT).ifBlank { defaultPlatform.lowercase(Locale.ROOT) }
+
+        return ClickHistoryEntry(
+            id = id,
+            label = label.ifBlank { "$title - $clicks time${if (clicks != 1) "s" else ""}" },
+            title = title,
+            clicks = clicks,
+            links = links,
+            lastClickedAt = lastClickedAt,
+            platform = resolvedPlatform
+        )
     }
 
     suspend fun createManualUser(

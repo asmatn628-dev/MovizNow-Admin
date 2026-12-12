@@ -687,16 +687,68 @@ fun UserViewModal(
                             }
 
                             item("clicks") {
-                                Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Click History (${user.clickHistory.size})", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        if (user.clickHistory.isEmpty()) {
-                                            Text("No clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
-                                        } else {
-                                            user.clickHistory.take(25).forEach { ch ->
-                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                    Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    StatusBadge(text = "${ch.clicks}x", color = MovizColors.Sky)
+                                val legacyWebFromClickHistory = user.clickHistory.filter { legacy ->
+                                    legacy.platform.equals("web", ignoreCase = true) && user.webClickHistory.none { w ->
+                                        (legacy.id.isNotBlank() && legacy.id != "unknown" && w.id == legacy.id) ||
+                                            w.title.trim().equals(legacy.title.trim(), ignoreCase = true)
+                                    }
+                                }
+                                val webList = (user.webClickHistory + legacyWebFromClickHistory).take(5)
+                                val androidList = user.clickHistory.filter { !it.platform.equals("web", ignoreCase = true) }.take(5)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Web Click History (Last 5)", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                StatusBadge(text = "WEB • ${webList.size}", color = MovizColors.Sky)
+                                            }
+                                            if (webList.isEmpty()) {
+                                                Text("No web clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                            } else {
+                                                webList.forEach { ch ->
+                                                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                            Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            StatusBadge(text = "${ch.clicks}x", color = MovizColors.Sky)
+                                                        }
+                                                        if (ch.links.isNotEmpty()) {
+                                                            val linksText = ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
+                                                            Text(
+                                                                "   Links: $linksText",
+                                                                color = MovizColors.TextMuted,
+                                                                fontSize = 10.sp
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Surface(shape = RoundedCornerShape(12.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Android Click History (Last 5)", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                StatusBadge(text = "ANDROID • ${androidList.size}", color = MovizColors.Emerald)
+                                            }
+                                            if (androidList.isEmpty()) {
+                                                Text("No Android clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                            } else {
+                                                androidList.forEach { ch ->
+                                                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                            Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            StatusBadge(text = "${ch.clicks}x", color = MovizColors.Emerald)
+                                                        }
+                                                        if (ch.links.isNotEmpty()) {
+                                                            val linksText = ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
+                                                            Text(
+                                                                "   Links: $linksText",
+                                                                color = MovizColors.TextMuted,
+                                                                fontSize = 10.sp
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1702,11 +1754,47 @@ fun UserDataFieldsViewModal(
                                     Text("Created: ${user.createdAt.take(19).replace("T", " ")}", color = MovizColors.TextMuted, fontSize = 11.sp)
                                 }
                             }
+                            val modalLegacyWeb = user.clickHistory.filter { legacy ->
+                                legacy.platform.equals("web", ignoreCase = true) && user.webClickHistory.none { w ->
+                                    (legacy.id.isNotBlank() && legacy.id != "unknown" && w.id == legacy.id) ||
+                                        w.title.trim().equals(legacy.title.trim(), ignoreCase = true)
+                                }
+                            }
+                            val modalWebList = (user.webClickHistory + modalLegacyWeb).take(5)
+                            val modalAndroidList = user.clickHistory.filter { !it.platform.equals("web", ignoreCase = true) }.take(5)
                             Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Click History (${user.clickHistory.size})", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    user.clickHistory.take(15).forEach { ch ->
-                                        Text("• ${ch.title} (${ch.clicks}x)", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Web Click History (Last 5)", color = MovizColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        StatusBadge(text = "WEB • ${modalWebList.size}", color = MovizColors.Sky)
+                                    }
+                                    if (modalWebList.isEmpty()) {
+                                        Text("No web clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                    } else {
+                                        modalWebList.forEach { ch ->
+                                            val linksSuffix = if (ch.links.isNotEmpty()) {
+                                                " — " + ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
+                                            } else ""
+                                            Text("• ${ch.title} (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Android Click History (Last 5)", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        StatusBadge(text = "ANDROID • ${modalAndroidList.size}", color = MovizColors.Emerald)
+                                    }
+                                    if (modalAndroidList.isEmpty()) {
+                                        Text("No Android clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                    } else {
+                                        modalAndroidList.forEach { ch ->
+                                            val linksSuffix = if (ch.links.isNotEmpty()) {
+                                                " — " + ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
+                                            } else ""
+                                            Text("• ${ch.title} (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                        }
                                     }
                                 }
                             }

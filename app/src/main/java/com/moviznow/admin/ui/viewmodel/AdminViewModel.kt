@@ -75,7 +75,20 @@ import java.util.concurrent.ConcurrentHashMap
 data class AnalyticsClickStat(
     val id: String,
     val title: String,
-    val clicks: Int
+    val clicks: Int,
+    val webClicks: Int = 0,
+    val androidClicks: Int = 0,
+    val linkOpens: Int = 0
+)
+
+data class AnalyticsLinkStat(
+    val key: String,
+    val contentId: String,
+    val contentTitle: String,
+    val linkName: String,
+    val opens: Int,
+    val webOpens: Int = 0,
+    val androidOpens: Int = 0
 )
 
 enum class WhatsAppAuthStep {
@@ -283,21 +296,113 @@ data class AdminUiState(
 
     val topClickedContent: List<AnalyticsClickStat>
         get() {
-            val counts = mutableMapOf<String, AnalyticsClickStat>()
-            users.forEach { u ->
-                u.clickHistory.forEach { entry ->
-                    val existing = counts[entry.title]
+            val counts = linkedMapOf<String, AnalyticsClickStat>()
+            val titleToKey = mutableMapOf<String, String>()
+
+            fun accumulate(entries: List<ClickHistoryEntry>, defaultPlatform: String) {
+                entries.forEach { entry ->
+                    val cleanTitle = entry.title.trim()
+                    if (cleanTitle.isBlank()) return@forEach
+                    val normTitle = cleanTitle.lowercase(Locale.ROOT)
+                    val cleanId = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
+                    val existingKey = cleanId?.let { id -> "id:$id".takeIf { counts.containsKey(it) } }
+                        ?: titleToKey[normTitle]
+                    val targetKey = existingKey ?: (cleanId?.let { "id:$it" } ?: "title:$normTitle")
+                    val linksCount = entry.links.values.sum()
+                    val isWeb = (entry.platform.ifBlank { defaultPlatform }).equals("web", ignoreCase = true)
+                    val existing = counts[targetKey]
                     if (existing == null) {
-                        counts[entry.title] = AnalyticsClickStat(entry.id, entry.title, entry.clicks)
-                    } else {
-                        counts[entry.title] = existing.copy(
-                            id = if (existing.id == "unknown" && entry.id != "unknown") entry.id else existing.id,
-                            clicks = existing.clicks + entry.clicks
+                        counts[targetKey] = AnalyticsClickStat(
+                            id = cleanId ?: "unknown",
+                            title = cleanTitle,
+                            clicks = entry.clicks,
+                            webClicks = if (isWeb) entry.clicks else 0,
+                            androidClicks = if (isWeb) 0 else entry.clicks,
+                            linkOpens = linksCount
                         )
+                        titleToKey[normTitle] = targetKey
+                    } else {
+                        val merged = existing.copy(
+                            id = if (existing.id == "unknown" && cleanId != null) cleanId else existing.id,
+                            clicks = existing.clicks + entry.clicks,
+                            webClicks = existing.webClicks + (if (isWeb) entry.clicks else 0),
+                            androidClicks = existing.androidClicks + (if (isWeb) 0 else entry.clicks),
+                            linkOpens = existing.linkOpens + linksCount
+                        )
+                        if (existing.id == "unknown" && cleanId != null && !targetKey.startsWith("id:")) {
+                            val newKey = "id:$cleanId"
+                            counts.remove(targetKey)
+                            counts[newKey] = merged
+                            titleToKey[normTitle] = newKey
+                        } else {
+                            counts[targetKey] = merged
+                        }
                     }
                 }
             }
-            return counts.values.sortedByDescending { it.clicks }.take(15)
+
+            users.forEach { u ->
+                accumulate(u.webClickHistory, "web")
+                accumulate(u.clickHistory, "android")
+            }
+            return counts.values.sortedWith(compareByDescending<AnalyticsClickStat> { it.clicks }.thenByDescending { it.linkOpens }).take(15)
+        }
+
+    val topOpenedLinks: List<AnalyticsLinkStat>
+        get() {
+            val counts = linkedMapOf<String, AnalyticsLinkStat>()
+            val titleToId = mutableMapOf<String, String>()
+            users.forEach { u ->
+                (u.webClickHistory + u.clickHistory).forEach { entry ->
+                    val cid = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
+                    val normTitle = entry.title.trim().lowercase(Locale.ROOT)
+                    if (cid != null && normTitle.isNotBlank()) {
+                        titleToId[normTitle] = cid
+                    }
+                }
+            }
+
+            fun accumulateLinks(entries: List<ClickHistoryEntry>, defaultPlatform: String) {
+                entries.forEach { entry ->
+                    val cleanTitle = entry.title.trim()
+                    if (cleanTitle.isBlank()) return@forEach
+                    val normTitle = cleanTitle.lowercase(Locale.ROOT)
+                    val resolvedId = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
+                        ?: titleToId[normTitle]
+                        ?: "unknown"
+                    val isWeb = (entry.platform.ifBlank { defaultPlatform }).equals("web", ignoreCase = true)
+                    val contentKey = if (resolvedId != "unknown") "id:$resolvedId" else "title:$normTitle"
+                    entry.links.forEach { (rawLinkName, rawCount) ->
+                        val cleanLink = rawLinkName.trim()
+                        if (cleanLink.isBlank() || rawCount <= 0) return@forEach
+                        val fullKey = "$contentKey|${cleanLink.lowercase(Locale.ROOT)}"
+                        val existing = counts[fullKey]
+                        if (existing == null) {
+                            counts[fullKey] = AnalyticsLinkStat(
+                                key = fullKey,
+                                contentId = resolvedId,
+                                contentTitle = cleanTitle,
+                                linkName = cleanLink,
+                                opens = rawCount,
+                                webOpens = if (isWeb) rawCount else 0,
+                                androidOpens = if (isWeb) 0 else rawCount
+                            )
+                        } else {
+                            counts[fullKey] = existing.copy(
+                                opens = existing.opens + rawCount,
+                                webOpens = existing.webOpens + (if (isWeb) rawCount else 0),
+                                androidOpens = existing.androidOpens + (if (isWeb) 0 else rawCount)
+                            )
+                        }
+                    }
+                }
+            }
+
+            users.forEach { u ->
+                accumulateLinks(u.webClickHistory, "web")
+                accumulateLinks(u.clickHistory, "android")
+            }
+            return counts.values.sortedByDescending { it.opens }.take(15)
         }
 
     val topUsersBySessions: List<UserProfile>
@@ -1091,6 +1196,61 @@ class AdminViewModel(
                     _uiState.update { it.copy(isRefreshing = false) }
                     showToast("Income refresh failed: ${err.message}")
                 }
+        }
+    }
+
+    fun refreshAnalyticsData(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isRefreshing = true) }
+            }
+            runCatching {
+                coroutineScope {
+                    val usersDef = async { repo.deltaRefreshUsers(manual = true, forceFull = false) }
+                    val incomeDef = async { repo.fetchIncomeRecords(forceNetwork = true) }
+                    usersDef.await() to incomeDef.await()
+                }
+            }.onSuccess { (delta, incomes) ->
+                val cachedPending = withContext(Dispatchers.IO) { LocalAdminCache.loadPendingUserUpdates() }
+                val pending = if (cachedPending.isNotEmpty()) {
+                    val merged = cachedPending.toMutableMap()
+                    _uiState.value.pendingUserUpdates.forEach { (uid, fields) ->
+                        val existing = (merged[uid] ?: emptyMap()).toMutableMap()
+                        existing.putAll(fields)
+                        merged[uid] = existing
+                    }
+                    merged
+                } else {
+                    _uiState.value.pendingUserUpdates
+                }
+                val mergedUsers = applyPendingUsersOverlay(delta.users, pending)
+                val catalogContent = _uiState.value.contentList
+                val derivedReports = mergedUsers.flatMap { u ->
+                    u.reportedLinks.map { r ->
+                        val matchedContent = catalogContent.find { c -> c.id == r.contentId }
+                        if (matchedContent != null) r.copy(contentTitle = matchedContent.title) else r
+                    }
+                }.sortedByDescending { it.createdAt }
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        users = mergedUsers,
+                        pendingUserUpdates = pending,
+                        orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        movieRequests = aggregateMovieRequests(mergedUsers),
+                        reportedLinks = derivedReports,
+                        incomeRecords = incomes
+                    )
+                }
+                if (!silent) {
+                    showToast("Analytics & income synced (${delta.updatedCount} user update(s))")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isRefreshing = false) }
+                if (!silent) {
+                    showToast("Analytics refresh failed: ${err.message}")
+                }
+            }
         }
     }
 

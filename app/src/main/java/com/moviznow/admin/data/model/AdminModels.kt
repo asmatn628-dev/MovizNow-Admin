@@ -18,6 +18,7 @@ data class UserProfile(
     val watchLater: List<String> = emptyList(),
     val favorites: List<String> = emptyList(),
     val clickHistory: List<ClickHistoryEntry> = emptyList(),
+    val webClickHistory: List<ClickHistoryEntry> = emptyList(),
     val createdAt: String = "",
     val updatedAt: String? = null,
     val lastActive: String? = null,
@@ -112,7 +113,10 @@ data class ClickHistoryEntry(
     val id: String = "unknown",
     val label: String = "",
     val title: String = "",
-    val clicks: Int = 1
+    val clicks: Int = 1,
+    val links: Map<String, Int> = emptyMap(),
+    val lastClickedAt: String? = null,
+    val platform: String = ""
 )
 
 data class CartItem(
