@@ -41,6 +41,9 @@ import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -434,7 +437,7 @@ class AdminRepository {
     ): DeltaUsersResult = withContext(Dispatchers.IO) {
         val whitelistedPhones = try {
             fetchWhitelistedPhones(
-                forceNetwork = !cacheOnly && (manual || forceFull),
+                forceNetwork = !cacheOnly && forceFull,
                 cacheOnly = cacheOnly
             )
         } catch (_: Exception) {
@@ -443,7 +446,7 @@ class AdminRepository {
                 .toSet()
         }
         val fcmRegisteredUids = fetchFcmRegisteredUids(
-            forceNetwork = !cacheOnly && (manual || forceFull),
+            forceNetwork = !cacheOnly && forceFull,
             cacheOnly = cacheOnly
         )
         val cachedRaw = LocalAdminCache.loadUsersRawCache()
@@ -463,23 +466,24 @@ class AdminRepository {
 
         val serverSource = if (manual || forceFull) Source.SERVER else Source.DEFAULT
         val lastSyncUtc = LocalAdminCache.lastUsersSyncUtc.trim()
+        val maxAllowedCursorMs = now + 5 * 60 * 1000L
+        val lastSyncMs = if (lastSyncUtc.isNotBlank()) ChunkCodec.parseVersionTime(lastSyncUtc) else 0L
+        val hasValidCursor = lastSyncUtc.isNotBlank() && lastSyncUtc.endsWith("Z") && lastSyncMs in 1L..maxAllowedCursorMs
         val pendingUserUpdates = LocalAdminCache.loadPendingUserUpdates()
-        val needFullFetch = forceFull || cachedRaw.isEmpty() || lastSyncUtc.isBlank()
+        val needFullFetch = forceFull || cachedRaw.isEmpty() || !hasValidCursor
 
         var updatedCount = 0
         var deletedCount = 0
         val changedUids = linkedSetOf<String>()
-        var maxUpdatedUtc = lastSyncUtc
+        var maxUpdatedUtc = if (hasValidCursor) lastSyncUtc else ""
 
         fun considerUpdatedAt(rawVal: Any?) {
             val ms = ChunkCodec.parseVersionTime(rawVal)
-            if (ms > 0L) {
+            if (ms in 1L..maxAllowedCursorMs) {
                 val utcStr = ChunkCodec.toUtcIso(ms)
                 if (maxUpdatedUtc.isBlank() || utcStr > maxUpdatedUtc) {
                     maxUpdatedUtc = utcStr
                 }
-            } else if (rawVal is String && rawVal.endsWith("Z") && (maxUpdatedUtc.isBlank() || rawVal > maxUpdatedUtc)) {
-                maxUpdatedUtc = rawVal
             }
         }
 
@@ -508,7 +512,7 @@ class AdminRepository {
             cachedRaw.putAll(freshMap)
             updatedCount = if (previousRaw.isEmpty() || forceFull) freshMap.size else changedUids.size
             if (maxUpdatedUtc.isBlank()) {
-                maxUpdatedUtc = ChunkCodec.getNowUtcIso()
+                maxUpdatedUtc = ChunkCodec.toUtcIso(now)
             }
         } else {
             val qSnap = runCatching {
@@ -524,9 +528,12 @@ class AdminRepository {
                         deletedCount++
                     }
                 } else {
+                    val prevDoc = previousRaw[doc.id]
                     cachedRaw[doc.id] = d
-                    changedUids.add(doc.id)
-                    updatedCount++
+                    if (prevDoc == null || prevDoc != d) {
+                        changedUids.add(doc.id)
+                        updatedCount++
+                    }
                 }
             }
             pendingUserUpdates.forEach { (uid, fields) ->
@@ -537,8 +544,12 @@ class AdminRepository {
         }
 
         LocalAdminCache.saveUsersRawCache(cachedRaw)
-        if (maxUpdatedUtc.isNotBlank() && maxUpdatedUtc != lastSyncUtc) {
-            LocalAdminCache.lastUsersSyncUtc = maxUpdatedUtc
+        if (maxUpdatedUtc.isNotBlank()) {
+            val parsedMs = ChunkCodec.parseVersionTime(maxUpdatedUtc)
+            val safeCursor = if (parsedMs > 0L) ChunkCodec.toUtcIso(minOf(parsedMs, maxAllowedCursorMs)) else maxUpdatedUtc
+            if (safeCursor != lastSyncUtc) {
+                LocalAdminCache.lastUsersSyncUtc = safeCursor
+            }
         }
         LocalAdminCache.lastUsersRefreshAt = now
 
@@ -993,6 +1004,26 @@ class AdminRepository {
         )
     }
 
+    private fun mergeUserIntoRawCache(
+        uid: String,
+        fields: Map<String, Any?>,
+        deletions: Set<String> = emptySet(),
+        replaceWhole: Boolean = false
+    ) {
+        val cached = LocalAdminCache.loadUsersRawCache()
+        val entry = if (replaceWhole) mutableMapOf<String, Any?>() else (cached[uid]?.toMutableMap() ?: mutableMapOf())
+        deletions.forEach { entry.remove(it) }
+        fields.forEach { (k, v) ->
+            if (v is FieldValue || v == "__DELETE_FIELD__") {
+                entry.remove(k)
+            } else {
+                entry[k] = v
+            }
+        }
+        cached[uid] = entry
+        LocalAdminCache.saveUsersRawCache(cached)
+    }
+
     suspend fun createManualUser(
         email: String,
         displayName: String,
@@ -1025,6 +1056,7 @@ class AdminRepository {
             if (!normalizedExpiry.isNullOrBlank()) put("expiryDate", normalizedExpiry)
         }
         db.collection("users").document(newUid).set(payload).await()
+        mergeUserIntoRawCache(newUid, payload, replaceWhole = true)
         if (stdPhone.isNotBlank()) {
             toggleWhitelistPhone(stdPhone, newUid, true)
         }
@@ -1054,6 +1086,7 @@ class AdminRepository {
         writeMap["updatedAt"] = nowUtc
         deletions.forEach { k -> writeMap[k] = FieldValue.delete() }
         docRef.set(writeMap, SetOptions.merge()).await()
+        mergeUserIntoRawCache(uid, writeMap, deletions)
     }
 
     suspend fun claimPendingUser(
@@ -1086,8 +1119,10 @@ class AdminRepository {
             toggleWhitelistPhone(stdPhone, pendingUid, true)
         }
         val snap = db.collection("users").document(pendingUid).get().await()
+        val snapData = snap.data ?: emptyMap()
+        mergeUserIntoRawCache(pendingUid, snapData, replaceWhole = true)
         val wl = fetchWhitelistedPhones()
-        return parseUserMap(pendingUid, snap.data ?: emptyMap(), wl)
+        return parseUserMap(pendingUid, snapData, wl)
     }
 
     suspend fun updateUserNotificationPreferences(uid: String, prefs: NotificationPreferences) {
@@ -1131,6 +1166,7 @@ class AdminRepository {
             "unsubscribed" to FieldValue.delete()
         )
         db.collection("users").document(uid).set(payload, SetOptions.merge()).await()
+        mergeUserIntoRawCache(uid, payload)
     }
 
     suspend fun fetchUserReviews(uid: String): List<UserReview> {
@@ -1235,10 +1271,55 @@ class AdminRepository {
         return FcmRegistryInfo(tokenFound = false)
     }
 
+    private fun canonicalizeRawValue(v: Any?): Any? = when (v) {
+        null -> null
+        is Byte, is Short, is Int, is Long -> (v as Number).toLong()
+        is Float, is Double -> {
+            val d = (v as Number).toDouble()
+            if (d % 1.0 == 0.0) d.toLong() else d
+        }
+        is Map<*, *> -> v.entries
+            .filter { it.key != null && it.value != null }
+            .sortedBy { it.key.toString() }
+            .associate { it.key.toString() to canonicalizeRawValue(it.value) }
+        is List<*> -> v.map { canonicalizeRawValue(it) }
+        else -> v
+    }
+
+    @Suppress("UNCHECKED_CAST")
     suspend fun commitPendingUserUpdates(pending: Map<String, Map<String, Any?>>) {
         if (pending.isEmpty()) return
         val nowUtc = ChunkCodec.getNowUtcIso()
+        val cachedRaw = LocalAdminCache.loadUsersRawCache()
         val deletedUids = mutableSetOf<String>()
+        val committedWrites = mutableMapOf<String, Map<String, Any?>>()
+
+        // Pre-fetch all docs needing live array merge concurrently instead of sequentially inside loop
+        val uidsNeedingLiveFetch = pending.entries.mapNotNull { (uid, rawFields) ->
+            if (rawFields["__DELETE_USER__"] == true) return@mapNotNull null
+            val touchesArrays = rawFields["orders"] is List<*> ||
+                rawFields["reported_links"] is List<*> ||
+                rawFields["movieRequests"] is List<*>
+            if (touchesArrays) uid else null
+        }
+
+        val liveDataByUid: Map<String, Map<String, Any?>> = if (uidsNeedingLiveFetch.isNotEmpty()) {
+            coroutineScope {
+                uidsNeedingLiveFetch.map { uid ->
+                    async(Dispatchers.IO) {
+                        val snap = try {
+                            db.collection("users").document(uid).get(Source.SERVER).await()
+                        } catch (_: Exception) {
+                            runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+                        }
+                        if (snap != null && snap.exists()) uid to (snap.data ?: emptyMap()) else null
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+        } else {
+            emptyMap()
+        }
+
         var batch = db.batch()
         var opCount = 0
 
@@ -1254,75 +1335,96 @@ class AdminRepository {
                 opCount++
                 continue
             }
+
             val writeMap = rawFields.toMutableMap()
-            writeMap["uid"] = uid
-            writeMap["updatedAt"] = nowUtc
-            for ((k, v) in rawFields) {
-                if (v == "__DELETE_FIELD__") {
-                    writeMap[k] = FieldValue.delete()
+            val liveData = liveDataByUid[uid]
+            val baseline = liveData ?: cachedRaw[uid]
+
+            // Merge latest server user arrays before pushing array updates so concurrent user submissions aren't overwritten
+            if (liveData != null) {
+                if (writeMap["orders"] is List<*>) {
+                    val localList = (writeMap["orders"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    val serverList = (liveData["orders"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    val localIds = localList.mapNotNull { it["id"]?.toString() }.toSet()
+                    val merged = localList.toMutableList()
+                    serverList.forEach { sItem ->
+                        val sid = sItem["id"]?.toString()
+                        if (sid != null && sid !in localIds) {
+                            merged.add(sItem)
+                        }
+                    }
+                    writeMap["orders"] = merged
+                }
+                if (writeMap["reported_links"] is List<*>) {
+                    val localList = (writeMap["reported_links"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    val serverList = (liveData["reported_links"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    fun reportIdentity(m: Map<String, Any?>): String? {
+                        val clid = (m["clid"] ?: m["CLID"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                        if (clid != null) return clid.lowercase(Locale.US)
+                        return m["id"]?.toString()?.trim()?.takeIf { it.isNotBlank() }?.lowercase(Locale.US)
+                    }
+                    val localKeys = localList.mapNotNull(::reportIdentity).toSet()
+                    val merged = localList.toMutableList()
+                    serverList.forEach { sItem ->
+                        val sid = reportIdentity(sItem)
+                        if (sid != null && sid !in localKeys) {
+                            merged.add(sItem)
+                        }
+                    }
+                    writeMap["reported_links"] = merged
+                }
+                if (writeMap["movieRequests"] is List<*>) {
+                    val localList = (writeMap["movieRequests"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    val serverList = (liveData["movieRequests"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+                    val localKeys = localList.mapNotNull { m ->
+                        val t = m["title"]?.toString()?.trim()?.lowercase(Locale.US) ?: return@mapNotNull null
+                        val tp = m["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
+                        "$t|$tp"
+                    }.toSet()
+                    val merged = localList.toMutableList()
+                    serverList.forEach { sItem ->
+                        val t = sItem["title"]?.toString()?.trim()?.lowercase(Locale.US)
+                        val tp = sItem["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
+                        if (t != null && "$t|$tp" !in localKeys) {
+                            merged.add(sItem)
+                        }
+                    }
+                    writeMap["movieRequests"] = merged
                 }
             }
 
-            // Refresh latest server user arrays before pushing array updates so concurrent user submissions aren't overwritten
-            val touchesOrders = writeMap["orders"] is List<*>
-            val touchesReports = writeMap["reported_links"] is List<*>
-            val touchesRequests = writeMap["movieRequests"] is List<*>
-            if (touchesOrders || touchesReports || touchesRequests) {
-                val freshSnap = try {
-                    db.collection("users").document(uid).get(Source.SERVER).await()
-                } catch (_: Exception) {
-                    runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+            // Strip unchanged fields relative to baseline so we skip no-op Firestore writes
+            if (baseline != null) {
+                val iter = writeMap.entries.iterator()
+                while (iter.hasNext()) {
+                    val (k, v) = iter.next()
+                    if (k == "uid" || k == "updatedAt" || k == "lastActive") {
+                        iter.remove()
+                        continue
+                    }
+                    if (v == "__DELETE_FIELD__") {
+                        if (!baseline.containsKey(k)) {
+                            iter.remove()
+                        }
+                    } else if (baseline.containsKey(k) && canonicalizeRawValue(baseline[k]) == canonicalizeRawValue(v)) {
+                        iter.remove()
+                    }
                 }
-                if (freshSnap != null && freshSnap.exists()) {
-                    if (touchesOrders) {
-                        val localList = (writeMap["orders"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val serverList = (freshSnap.get("orders") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val localIds = localList.mapNotNull { it["id"]?.toString() }.toSet()
-                        val merged = localList.toMutableList()
-                        serverList.forEach { sItem ->
-                            val sid = sItem["id"]?.toString()
-                            if (sid != null && sid !in localIds) {
-                                merged.add(sItem)
-                            }
-                        }
-                        writeMap["orders"] = merged
-                    }
-                    if (touchesReports) {
-                        val localList = (writeMap["reported_links"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val serverList = (freshSnap.get("reported_links") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        fun reportIdentity(m: Map<String, Any?>): String? {
-                            val clid = (m["clid"] ?: m["CLID"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
-                            if (clid != null) return clid.lowercase(Locale.US)
-                            return m["id"]?.toString()?.trim()?.takeIf { it.isNotBlank() }?.lowercase(Locale.US)
-                        }
-                        val localKeys = localList.mapNotNull(::reportIdentity).toSet()
-                        val merged = localList.toMutableList()
-                        serverList.forEach { sItem ->
-                            val sid = reportIdentity(sItem)
-                            if (sid != null && sid !in localKeys) {
-                                merged.add(sItem)
-                            }
-                        }
-                        writeMap["reported_links"] = merged
-                    }
-                    if (touchesRequests) {
-                        val localList = (writeMap["movieRequests"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val serverList = (freshSnap.get("movieRequests") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val localKeys = localList.mapNotNull { m ->
-                            val t = m["title"]?.toString()?.trim()?.lowercase(Locale.US) ?: return@mapNotNull null
-                            val tp = m["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
-                            "$t|$tp"
-                        }.toSet()
-                        val merged = localList.toMutableList()
-                        serverList.forEach { sItem ->
-                            val t = sItem["title"]?.toString()?.trim()?.lowercase(Locale.US)
-                            val tp = sItem["type"]?.toString()?.trim()?.lowercase(Locale.US) ?: "movie"
-                            if (t != null && "$t|$tp" !in localKeys) {
-                                merged.add(sItem)
-                            }
-                        }
-                        writeMap["movieRequests"] = merged
-                    }
+            }
+
+            val hasMeaningfulChange = writeMap.keys.any { it != "uid" && it != "updatedAt" && it != "lastActive" }
+            if (!hasMeaningfulChange && baseline != null) {
+                continue
+            }
+
+            val cacheCopy = writeMap.toMap()
+            committedWrites[uid] = (liveData ?: emptyMap()) + cacheCopy + mapOf("uid" to uid, "updatedAt" to nowUtc)
+
+            writeMap["uid"] = uid
+            writeMap["updatedAt"] = nowUtc
+            for ((k, v) in cacheCopy) {
+                if (v == "__DELETE_FIELD__") {
+                    writeMap[k] = FieldValue.delete()
                 }
             }
 
@@ -1333,11 +1435,27 @@ class AdminRepository {
         if (opCount > 0) {
             batch.commit().await()
         }
-        if (deletedUids.isNotEmpty()) {
-            val cached = LocalAdminCache.loadUsersRawCache()
-            var removed = false
-            deletedUids.forEach { if (cached.remove(it) != null) removed = true }
-            if (removed) LocalAdminCache.saveUsersRawCache(cached)
+
+        if (deletedUids.isNotEmpty() || committedWrites.isNotEmpty()) {
+            var cacheChanged = false
+            deletedUids.forEach {
+                if (cachedRaw.remove(it) != null) cacheChanged = true
+            }
+            committedWrites.forEach { (uid, updates) ->
+                val mergedEntry = (cachedRaw[uid]?.toMutableMap() ?: mutableMapOf())
+                updates.forEach { (k, v) ->
+                    if (v == "__DELETE_FIELD__" || v is FieldValue) {
+                        mergedEntry.remove(k)
+                    } else {
+                        mergedEntry[k] = v
+                    }
+                }
+                cachedRaw[uid] = mergedEntry
+                cacheChanged = true
+            }
+            if (cacheChanged) {
+                LocalAdminCache.saveUsersRawCache(cachedRaw)
+            }
         }
     }
 
@@ -1716,6 +1834,7 @@ class AdminRepository {
         }
 
         userRef.set(updates, SetOptions.merge()).await()
+        mergeUserIntoRawCache(userId, data + updates)
 
         // Delete receipt image from GitHub order branch after leaving pending
         if (normalizedNewStatus != "pending") {
@@ -1814,10 +1933,13 @@ class AdminRepository {
                 toMinimalOrderMap(o)
             } else toMinimalOrderMap(o)
         }
+        val orderEditNowUtc = ChunkCodec.getNowUtcIso()
+        val editUpdates = mapOf("orders" to updatedOrders, "updatedAt" to orderEditNowUtc)
         userRef.set(
-            mapOf("orders" to updatedOrders, "updatedAt" to ChunkCodec.getNowUtcIso()),
+            editUpdates,
             SetOptions.merge()
         ).await()
+        mergeUserIntoRawCache(userId, data + editUpdates)
         if (status != "pending") {
             val idToken = runCatching { auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
             if (!idToken.isNullOrBlank()) {
@@ -1844,10 +1966,13 @@ class AdminRepository {
         val rawOrders = (data["orders"] as? List<*>)?.mapNotNull { (it as? Map<String, Any?>)?.toMutableMap() } ?: emptyList()
         val removedOrder = rawOrders.firstOrNull { it["id"]?.toString() == orderId }
         val filtered = rawOrders.filterNot { it["id"]?.toString() == orderId }.map { toMinimalOrderMap(it) }
+        val orderDeleteNowUtc = ChunkCodec.getNowUtcIso()
+        val deleteOrderUpdates = mapOf("orders" to filtered, "updatedAt" to orderDeleteNowUtc)
         userRef.set(
-            mapOf("orders" to filtered, "updatedAt" to ChunkCodec.getNowUtcIso()),
+            deleteOrderUpdates,
             SetOptions.merge()
         ).await()
+        mergeUserIntoRawCache(userId, data + deleteOrderUpdates)
         if (removedOrder != null && (removedOrder["scrnsht"]?.toString() == "yes" || removedOrder["ps"] != null || removedOrder["paymentScreenshotUrl"] != null)) {
             val idToken = runCatching { auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
             if (!idToken.isNullOrBlank()) {
@@ -2980,65 +3105,18 @@ class AdminRepository {
         LocalAdminCache.saveIncomeRecords(records.sortedByDescending { it.date })
     }
 
-    @Suppress("UNCHECKED_CAST")
     suspend fun fetchNotificationHistory(
         forceNetwork: Boolean = false,
         cacheOnly: Boolean = false
     ): List<AppNotification> = withContext(Dispatchers.IO) {
-        if (!forceNetwork && (cacheOnly || LocalAdminCache.hasNotificationHistoryCache())) {
-            return@withContext LocalAdminCache.loadNotificationHistory()
-        }
-        val snap = db.collection("notification_chunks").get().await()
-        val dedup = linkedMapOf<String, AppNotification>()
-        for (doc in snap.documents) {
-            val items = doc.data?.get("items") as? Map<String, Any?> ?: continue
-            for ((nid, raw) in items) {
-                val m = raw as? Map<String, Any?> ?: continue
-                val resolvedId = m["id"]?.toString()?.ifBlank { nid } ?: nid
-                val parsedTargetIds = ((m["targetUserIds"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()).ifEmpty {
-                    m["targetUserId"]?.toString()?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList()
-                }
-                val resolvedTitle = m["title"]?.toString().orEmpty()
-                val resolvedBody = (m["body"] ?: m["message"])?.toString().orEmpty()
-                val resolvedButtonUrl = (m["buttonUrl"] ?: m["link"])?.toString()
-                val isFcmDisabled = (m["isFcmDisabled"] as? Boolean) ?: false
-                val parsedSendFcm = (m["sendFcm"] as? Boolean) ?: !isFcmDisabled
-                val parsedSendEmail = (m["sendEmail"] as? Boolean) ?: false
-                val parsed = AppNotification(
-                    id = resolvedId,
-                    title = resolvedTitle,
-                    body = resolvedBody,
-                    contentId = m["contentId"]?.toString(),
-                    posterUrl = m["posterUrl"]?.toString(),
-                    type = m["type"]?.toString() ?: "custom",
-                    targetAudience = m["targetAudience"]?.toString() ?: "all",
-                    targetUserIds = parsedTargetIds,
-                    targetUserNames = (m["targetUserNames"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
-                    buttonLabel = m["buttonLabel"]?.toString(),
-                    buttonUrl = resolvedButtonUrl,
-                    createdAt = m["createdAt"]?.toString().orEmpty(),
-                    createdBy = m["createdBy"]?.toString().orEmpty(),
-                    sendFcm = parsedSendFcm,
-                    sendEmail = parsedSendEmail,
-                    isFcmDisabled = isFcmDisabled
-                )
-                if (!dedup.containsKey(resolvedId)) {
-                    dedup[resolvedId] = parsed
-                }
-            }
-        }
-        val sorted = dedup.values.sortedByDescending { it.createdAt }
-        LocalAdminCache.saveNotificationHistory(sorted)
-        sorted
+        LocalAdminCache.loadNotificationHistory()
     }
 
-    @Suppress("UNCHECKED_CAST")
-    suspend fun saveNotificationToChunks(
+    suspend fun saveNotificationLocally(
         notification: AppNotification,
         sendFcm: Boolean,
         sendEmail: Boolean
     ): AppNotification = withContext(Dispatchers.IO) {
-        val chunkLimit = 1000
         val id = notification.id.ifBlank { "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}" }
         val createdAt = notification.createdAt.ifBlank { ChunkCodec.getNowUtcIso() }
         val cleanAudience = notification.targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
@@ -3050,153 +3128,12 @@ class AdminRepository {
             sendEmail = sendEmail,
             isFcmDisabled = !sendFcm
         )
-
-        val serialized = buildMap<String, Any> {
-            put("id", finalNotif.id)
-            put("title", finalNotif.title)
-            put("body", finalNotif.body)
-            put("type", finalNotif.type)
-            put("targetAudience", finalNotif.targetAudience)
-            if (finalNotif.targetAudience == "specific" && finalNotif.targetUserIds.isNotEmpty()) {
-                put("targetUserIds", finalNotif.targetUserIds)
-                if (finalNotif.targetUserIds.size == 1) {
-                    put("targetUserId", finalNotif.targetUserIds.first())
-                }
-            }
-            if (finalNotif.targetAudience == "specific" && finalNotif.targetUserNames.isNotEmpty()) {
-                put("targetUserNames", finalNotif.targetUserNames)
-            }
-            finalNotif.contentId?.takeIf { it.isNotBlank() }?.let { put("contentId", it) }
-            finalNotif.posterUrl?.takeIf { it.isNotBlank() }?.let { put("posterUrl", it) }
-            finalNotif.buttonLabel?.takeIf { it.isNotBlank() }?.let { put("buttonLabel", it) }
-            finalNotif.buttonUrl?.takeIf { it.isNotBlank() }?.let { put("buttonUrl", it) }
-            put("sendFcm", sendFcm)
-            put("sendEmail", sendEmail)
-            put("isFcmDisabled", !sendFcm)
-            put("createdAt", finalNotif.createdAt)
-            put("createdBy", finalNotif.createdBy)
-        }
-
-        val versionsRef = db.collection("chunk_meta").document("versions")
-        val versionsSnap = versionsRef.get(Source.SERVER).await()
-        val notifMeta = ((versionsSnap.data?.get("notifications") as? Map<*, *>)
-            ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
-            ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
-
-        val prefixes = buildList {
-            add("app_chunk_")
-            if (sendFcm) add("push_chunk_")
-            if (sendEmail) add("Email_chunk_")
-        }
-
-        val batch = db.batch()
-        for (prefix in prefixes) {
-            val metaKey = when (prefix) {
-                "app_chunk_" -> "latestAppChunkId"
-                "push_chunk_" -> "latestPushChunkId"
-                else -> "latestEmailChunkId"
-            }
-            var cid = notifMeta[metaKey]?.toString()?.takeIf { it.isNotBlank() } ?: "${prefix}0"
-            var chunkDoc = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
-            var existingItems = ((chunkDoc.data?.get("items") as? Map<*, *>)
-                ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
-                ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
-
-            if (existingItems.size >= chunkLimit) {
-                val nextIdx = (Regex("(\\d+)$").find(cid)?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
-                cid = "$prefix$nextIdx"
-                chunkDoc = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
-                existingItems = ((chunkDoc.data?.get("items") as? Map<*, *>)
-                    ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
-                    ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
-            }
-
-            val nextItems = linkedMapOf<String, Any?>()
-            nextItems[id] = serialized
-            nextItems.putAll(existingItems)
-
-            batch.set(
-                db.collection("notification_chunks").document(cid),
-                mapOf(
-                    "items" to nextItems,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            notifMeta[metaKey] = cid
-            notifMeta["latestChunkId"] = cid
-        }
-
-        notifMeta["updatedAt"] = ChunkCodec.getNowUtcIso()
-        batch.set(
-            versionsRef,
-            mapOf(
-                "notifications" to notifMeta,
-                "lastGlobalUpdate" to FieldValue.serverTimestamp()
-            ),
-            SetOptions.merge()
-        )
-        batch.commit().await()
+        LocalAdminCache.appendNotificationHistory(finalNotif)
         finalNotif
     }
 
-    @Suppress("UNCHECKED_CAST")
-    suspend fun deleteNotificationFromChunks(id: String) = withContext(Dispatchers.IO) {
-        val versionsRef = db.collection("chunk_meta").document("versions")
-        val versionsSnap = versionsRef.get(Source.SERVER).await()
-        val notifMeta = ((versionsSnap.data?.get("notifications") as? Map<*, *>)
-            ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
-            ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
-
-        val prefixes = listOf("app_chunk_", "push_chunk_", "Email_chunk_", "notification_chunk_")
-        val batch = db.batch()
-        var foundAny = false
-
-        for (prefix in prefixes) {
-            val metaKey = when (prefix) {
-                "app_chunk_" -> "latestAppChunkId"
-                "push_chunk_" -> "latestPushChunkId"
-                "Email_chunk_" -> "latestEmailChunkId"
-                else -> "latestChunkId"
-            }
-            val latestId = notifMeta[metaKey]?.toString()?.takeIf { it.isNotBlank() } ?: "${prefix}0"
-            val latestIdx = Regex("(\\d+)$").find(latestId)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            for (i in latestIdx downTo 0) {
-                val cid = "$prefix$i"
-                val docSnap = db.collection("notification_chunks").document(cid).get(Source.SERVER).await()
-                if (docSnap.exists()) {
-                    val items = ((docSnap.data?.get("items") as? Map<*, *>)
-                        ?.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }
-                        ?.toMap() ?: emptyMap()).toMutableMap<String, Any?>()
-                    if (items.containsKey(id)) {
-                        items.remove(id)
-                        batch.set(
-                            db.collection("notification_chunks").document(cid),
-                            mapOf(
-                                "items" to items,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                        foundAny = true
-                        break
-                    }
-                }
-            }
-        }
-
-        if (foundAny) {
-            notifMeta["updatedAt"] = ChunkCodec.getNowUtcIso()
-            batch.set(
-                versionsRef,
-                mapOf(
-                    "notifications" to notifMeta,
-                    "lastGlobalUpdate" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            )
-            batch.commit().await()
-        } else {
-            runCatching { db.collection("notifications").document(id).delete().await() }
-        }
+    suspend fun deleteNotificationLocally(id: String) = withContext(Dispatchers.IO) {
+        LocalAdminCache.deleteNotificationHistoryItem(id)
     }
 
     suspend fun fetchNotificationTemplates(

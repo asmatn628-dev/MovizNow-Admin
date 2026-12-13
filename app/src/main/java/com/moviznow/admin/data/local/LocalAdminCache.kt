@@ -14,9 +14,15 @@ import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.UserProfile
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Persistent disk cache for MovizNow Admin matching the Web Admin localStorage/IndexedDB architecture:
@@ -53,11 +59,18 @@ object LocalAdminCache {
     @Volatile
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
+    private val notifLock = Any()
+    private val _notificationHistoryUpdates = MutableSharedFlow<List<AppNotification>>(extraBufferCapacity = 8)
+    val notificationHistoryUpdates: SharedFlow<List<AppNotification>> = _notificationHistoryUpdates.asSharedFlow()
 
     fun init(context: Context) {
         if (appContext == null) {
-            appContext = context.applicationContext
-            prefs = appContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            synchronized(this) {
+                if (appContext == null) {
+                    appContext = context.applicationContext
+                    prefs = appContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                }
+            }
         }
     }
 
@@ -537,57 +550,142 @@ object LocalAdminCache {
 
     fun hasNotificationHistoryCache(): Boolean = file(FILE_NOTIF_HISTORY)?.exists() == true
 
+    private fun parseIsoMillis(raw: String): Long {
+        val clean = raw.trim()
+        if (clean.isBlank()) return 0L
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd HH:mm:ss"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(clean)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return 0L
+    }
+
     fun loadNotificationHistory(): List<AppNotification> {
-        val raw = readJsonText(FILE_NOTIF_HISTORY) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                AppNotification(
-                    id = o.optString("id"),
-                    title = o.optString("title"),
-                    body = o.optString("body"),
-                    contentId = o.optString("contentId").takeIf { it.isNotBlank() && it != "null" },
-                    posterUrl = o.optString("posterUrl").takeIf { it.isNotBlank() && it != "null" },
-                    type = o.optString("type").ifBlank { "custom" },
-                    targetAudience = o.optString("targetAudience").ifBlank { "all" },
-                    targetUserIds = jsonArrToList(o.optJSONArray("targetUserIds")),
-                    targetUserNames = jsonArrToList(o.optJSONArray("targetUserNames")),
-                    buttonLabel = o.optString("buttonLabel").takeIf { it.isNotBlank() && it != "null" },
-                    buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
-                    sendFcm = o.optBoolean("sendFcm", !o.optBoolean("isFcmDisabled", false)),
-                    sendEmail = o.optBoolean("sendEmail", false),
-                    isFcmDisabled = o.optBoolean("isFcmDisabled", false),
-                    createdAt = o.optString("createdAt"),
-                    createdBy = o.optString("createdBy")
-                )
-            }.sortedByDescending { it.createdAt }
-        }.getOrDefault(emptyList())
+        synchronized(notifLock) {
+            val raw = readJsonText(FILE_NOTIF_HISTORY) ?: return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    AppNotification(
+                        id = o.optString("id"),
+                        title = o.optString("title"),
+                        body = o.optString("body"),
+                        contentId = o.optString("contentId").takeIf { it.isNotBlank() && it != "null" },
+                        posterUrl = o.optString("posterUrl").takeIf { it.isNotBlank() && it != "null" },
+                        type = o.optString("type").ifBlank { "custom" },
+                        targetAudience = o.optString("targetAudience").ifBlank { "all" },
+                        targetUserIds = jsonArrToList(o.optJSONArray("targetUserIds")),
+                        targetUserNames = jsonArrToList(o.optJSONArray("targetUserNames")),
+                        buttonLabel = o.optString("buttonLabel").takeIf { it.isNotBlank() && it != "null" },
+                        buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
+                        sendFcm = o.optBoolean("sendFcm", !o.optBoolean("isFcmDisabled", false)),
+                        sendEmail = o.optBoolean("sendEmail", false),
+                        isFcmDisabled = o.optBoolean("isFcmDisabled", false),
+                        createdAt = o.optString("createdAt"),
+                        createdBy = o.optString("createdBy")
+                    )
+                }.sortedByDescending { it.createdAt }
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun saveNotificationHistory(list: List<AppNotification>) {
-        val arr = JSONArray()
-        list.forEach { n ->
-            arr.put(JSONObject().apply {
-                put("id", n.id)
-                put("title", n.title)
-                put("body", n.body)
-                if (!n.contentId.isNullOrBlank()) put("contentId", n.contentId)
-                if (!n.posterUrl.isNullOrBlank()) put("posterUrl", n.posterUrl)
-                put("type", n.type)
-                put("targetAudience", n.targetAudience)
-                put("targetUserIds", JSONArray(n.targetUserIds))
-                put("targetUserNames", JSONArray(n.targetUserNames))
-                if (!n.buttonLabel.isNullOrBlank()) put("buttonLabel", n.buttonLabel)
-                if (!n.buttonUrl.isNullOrBlank()) put("buttonUrl", n.buttonUrl)
-                put("sendFcm", n.sendFcm)
-                put("sendEmail", n.sendEmail)
-                put("isFcmDisabled", n.isFcmDisabled)
-                put("createdAt", n.createdAt)
-                put("createdBy", n.createdBy)
-            })
+        synchronized(notifLock) {
+            val sorted = list
+                .sortedByDescending { it.createdAt }
+                .take(100)
+            val arr = JSONArray()
+            sorted.forEach { n ->
+                arr.put(JSONObject().apply {
+                    put("id", n.id)
+                    put("title", n.title)
+                    put("body", n.body)
+                    if (!n.contentId.isNullOrBlank()) put("contentId", n.contentId)
+                    if (!n.posterUrl.isNullOrBlank()) put("posterUrl", n.posterUrl)
+                    put("type", n.type)
+                    put("targetAudience", n.targetAudience)
+                    put("targetUserIds", JSONArray(n.targetUserIds))
+                    put("targetUserNames", JSONArray(n.targetUserNames))
+                    if (!n.buttonLabel.isNullOrBlank()) put("buttonLabel", n.buttonLabel)
+                    if (!n.buttonUrl.isNullOrBlank()) put("buttonUrl", n.buttonUrl)
+                    put("sendFcm", n.sendFcm)
+                    put("sendEmail", n.sendEmail)
+                    put("isFcmDisabled", n.isFcmDisabled)
+                    put("createdAt", n.createdAt)
+                    put("createdBy", n.createdBy)
+                })
+            }
+            writeJsonText(FILE_NOTIF_HISTORY, arr.toString())
+            _notificationHistoryUpdates.tryEmit(sorted)
         }
-        writeJsonText(FILE_NOTIF_HISTORY, arr.toString())
+    }
+
+    fun appendNotificationHistory(notification: AppNotification, maxItems: Int = 100): List<AppNotification> {
+        synchronized(notifLock) {
+            val cleanId = notification.id.trim().ifBlank {
+                "fcm_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            }
+            val cleanTitle = notification.title.trim()
+            val cleanBody = notification.body.trim()
+            val cleanCreatedAt = notification.createdAt.trim().ifBlank { ChunkCodec.getNowUtcIso() }
+            val incoming = notification.copy(
+                id = cleanId,
+                title = cleanTitle,
+                body = cleanBody,
+                createdAt = cleanCreatedAt
+            )
+            val incomingMs = parseIsoMillis(cleanCreatedAt)
+            val current = loadNotificationHistory().toMutableList()
+            val existingIdx = current.indexOfFirst { existing ->
+                if (existing.id == cleanId) return@indexOfFirst true
+                if (!existing.title.trim().equals(cleanTitle, ignoreCase = true) ||
+                    !existing.body.trim().equals(cleanBody, ignoreCase = true)
+                ) {
+                    return@indexOfFirst false
+                }
+                val existingMs = parseIsoMillis(existing.createdAt)
+                incomingMs == 0L || existingMs == 0L || kotlin.math.abs(incomingMs - existingMs) <= 90_000L
+            }
+            if (existingIdx >= 0) {
+                val existing = current[existingIdx]
+                current[existingIdx] = existing.copy(
+                    contentId = existing.contentId ?: incoming.contentId,
+                    posterUrl = existing.posterUrl ?: incoming.posterUrl,
+                    buttonLabel = existing.buttonLabel ?: incoming.buttonLabel,
+                    buttonUrl = existing.buttonUrl ?: incoming.buttonUrl,
+                    targetUserIds = existing.targetUserIds.ifEmpty { incoming.targetUserIds },
+                    targetUserNames = existing.targetUserNames.ifEmpty { incoming.targetUserNames },
+                    createdBy = existing.createdBy.ifBlank { incoming.createdBy }
+                )
+            } else {
+                current.add(0, incoming)
+            }
+            val sorted = current
+                .sortedByDescending { it.createdAt }
+                .take(maxItems)
+            saveNotificationHistory(sorted)
+            return sorted
+        }
+    }
+
+    fun deleteNotificationHistoryItem(id: String): List<AppNotification> {
+        synchronized(notifLock) {
+            val next = loadNotificationHistory().filterNot { it.id == id }
+            saveNotificationHistory(next)
+            return next
+        }
     }
 
     fun hasNotificationTemplatesCache(): Boolean = file(FILE_NOTIF_TEMPLATES)?.exists() == true

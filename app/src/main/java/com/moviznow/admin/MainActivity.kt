@@ -110,8 +110,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.AdminUpdateInfo
+import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.data.security.GitHubAuthSecurity
 import com.moviznow.admin.data.updater.AdminUpdateManager
@@ -351,6 +353,41 @@ fun MovizNowAdminRoot(
             runCatching {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(notifId)
+            }
+        }
+        val extraTitle = incomingIntent?.getStringExtra("title")?.trim().orEmpty()
+        val extraBody = incomingIntent?.getStringExtra("body")?.trim().orEmpty()
+        if (extraTitle.isNotBlank() || extraBody.isNotBlank()) {
+            runCatching {
+                LocalAdminCache.init(context)
+                val targetUser = incomingIntent?.getStringExtra("targetUserId")?.trim()
+                    ?: incomingIntent?.getStringExtra("userId")?.trim()
+                val audience = incomingIntent?.getStringExtra("targetAudience")?.trim()?.takeIf { it.isNotBlank() }
+                    ?: if (!targetUser.isNullOrBlank()) "specific" else "all"
+                LocalAdminCache.appendNotificationHistory(
+                    AppNotification(
+                        id = incomingIntent?.getStringExtra("id")?.trim()?.takeIf { it.isNotBlank() }
+                            ?: incomingIntent?.getStringExtra("notifId")?.trim()?.takeIf { it.isNotBlank() }
+                            ?: "fcm_tap_${System.currentTimeMillis()}_${(1000..9999).random()}",
+                        title = extraTitle.ifBlank { "MovizNow Admin Alert" },
+                        body = extraBody.ifBlank { "Notification opened" },
+                        contentId = incomingIntent?.getStringExtra("contentId")?.trim()?.takeIf { it.isNotBlank() },
+                        posterUrl = (incomingIntent?.getStringExtra("posterUrl")
+                            ?: incomingIntent?.getStringExtra("imageUrl"))?.trim()?.takeIf { it.isNotBlank() },
+                        type = incomingIntent?.getStringExtra("type")?.trim()?.ifBlank { "custom" } ?: "custom",
+                        targetAudience = audience,
+                        targetUserIds = targetUser?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList(),
+                        buttonLabel = incomingIntent?.getStringExtra("buttonLabel")?.trim()?.takeIf { it.isNotBlank() },
+                        buttonUrl = (incomingIntent?.getStringExtra("buttonUrl")
+                            ?: incomingIntent?.getStringExtra("url"))?.trim()?.takeIf { it.isNotBlank() },
+                        sendFcm = true,
+                        sendEmail = false,
+                        isFcmDisabled = false,
+                        createdAt = incomingIntent?.getStringExtra("createdAt")?.trim()?.takeIf { it.isNotBlank() }
+                            ?: ChunkCodec.getNowUtcIso(),
+                        createdBy = "FCM"
+                    )
+                )
             }
         }
         val uri = incomingIntent?.data

@@ -456,6 +456,11 @@ class AdminViewModel(
     private var lastProcessedDeepLinkKey: String? = null
 
     init {
+        viewModelScope.launch {
+            LocalAdminCache.notificationHistoryUpdates.collect { updatedHistory ->
+                _uiState.update { st -> st.copy(notificationHistory = updatedHistory) }
+            }
+        }
         checkExistingSession()
     }
 
@@ -1125,21 +1130,7 @@ class AdminViewModel(
                     showToast(if (forceFull) "Full catalog reloaded" else "Catalog synced (${delta.fetchedChunks} chunk(s))")
                     if (delta.fetchedChunks > 0) {
                         viewModelScope.launch(Dispatchers.IO) {
-                            val uDelta = runCatching { repo.deltaRefreshUsers(manual = true, forceFull = false) }.getOrNull()
-                            if (uDelta != null && uDelta.updatedUsers.isNotEmpty()) {
-                                val cachedPending = LocalAdminCache.loadPendingUserUpdates()
-                                val mergedUsers = applyPendingUsersOverlay(uDelta.users, cachedPending)
-                                _uiState.update { st ->
-                                    st.copy(
-                                        users = mergedUsers,
-                                        orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
-                                        movieRequests = aggregateMovieRequests(mergedUsers)
-                                    )
-                                }
-                                autoSyncUserContactsSilently(uDelta.updatedUsers)
-                            } else {
-                                autoSyncContactsDiffSilently(_uiState.value.users)
-                            }
+                            autoSyncContactsDiffSilently(_uiState.value.users)
                         }
                     }
                 }
@@ -1449,7 +1440,26 @@ class AdminViewModel(
                 repo.commitPendingUserUpdates(pending)
                 LocalAdminCache.savePendingUserUpdates(emptyMap())
                 LocalAdminCache.savePendingAssignedBaseline(emptyMap())
-                _uiState.update { it.copy(isSyncingUsers = false, pendingUserUpdates = emptyMap()) }
+                val deletedUids = pending.filterValues { it["__DELETE_USER__"] == true }.keys
+                _uiState.update { state ->
+                    val nextUsers = if (deletedUids.isEmpty()) {
+                        state.users
+                    } else {
+                        state.users.filterNot { it.uid in deletedUids }
+                    }
+                    val catalogById = state.contentList.associateBy { it.id }
+                    val derivedReports = nextUsers.flatMap { u ->
+                        u.reportedLinks.map { r -> ChunkCodec.hydrateReportedLink(r, catalogById) }
+                    }.sortedByDescending { it.createdAt }
+                    state.copy(
+                        isSyncingUsers = false,
+                        pendingUserUpdates = emptyMap(),
+                        users = nextUsers,
+                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        movieRequests = aggregateMovieRequests(nextUsers),
+                        reportedLinks = derivedReports
+                    )
+                }
                 pending.forEach { (uid, fields) ->
                     val newExp = fields["expiryDate"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
                     if (newExp != null) {
@@ -1513,7 +1523,6 @@ class AdminViewModel(
                 }
                 autoSyncUserContactsSilently(usersToContactSync)
                 showToast("Synced ${pending.size} user update(s) to Firestore")
-                refreshUsersDelta(forceFull = false)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSyncingUsers = false) }
                 showToast("Sync failed: ${e.message}")
@@ -1524,9 +1533,24 @@ class AdminViewModel(
     fun discardPendingUserChanges() {
         LocalAdminCache.savePendingUserUpdates(emptyMap())
         LocalAdminCache.savePendingAssignedBaseline(emptyMap())
-        _uiState.update { it.copy(pendingUserUpdates = emptyMap()) }
-        showToast("Discarded pending user edits; reloading cache")
-        refreshUsersDelta(forceFull = false)
+        viewModelScope.launch {
+            val cached = runCatching { repo.deltaRefreshUsers(cacheOnly = true) }.getOrNull()
+            _uiState.update { state ->
+                val baseUsers = cached?.users ?: state.users
+                val catalogById = state.contentList.associateBy { it.id }
+                val derivedReports = baseUsers.flatMap { u ->
+                    u.reportedLinks.map { r -> ChunkCodec.hydrateReportedLink(r, catalogById) }
+                }.sortedByDescending { it.createdAt }
+                state.copy(
+                    pendingUserUpdates = emptyMap(),
+                    users = baseUsers,
+                    orders = baseUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                    movieRequests = aggregateMovieRequests(baseUsers),
+                    reportedLinks = derivedReports
+                )
+            }
+            showToast("Discarded pending user edits; reloaded cache")
+        }
     }
 
     private fun setBusyKey(key: String, busy: Boolean) {
@@ -1679,7 +1703,6 @@ class AdminViewModel(
                     state.copy(users = nextUsers)
                 }
                 updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Updated field '$key'")
             } catch (e: Exception) {
                 showToast("Field update failed: ${e.message}")
@@ -1703,7 +1726,6 @@ class AdminViewModel(
                     state.copy(users = nextUsers)
                 }
                 updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Saved ${updates.size + deletions.size} field change(s)")
             } catch (e: Exception) {
                 showToast("Batch field save failed: ${e.message}")
@@ -1731,7 +1753,6 @@ class AdminViewModel(
                     state.copy(users = nextUsers)
                 }
                 updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Applied raw JSON to user profile")
             } catch (e: Exception) {
                 showToast("Invalid JSON or save error: ${e.message}")
@@ -1769,7 +1790,6 @@ class AdminViewModel(
                     state.copy(users = nextUsers)
                 }
                 updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Removed field '$key'")
             } catch (e: Exception) {
                 showToast("Remove failed: ${e.message}")
@@ -1839,8 +1859,17 @@ class AdminViewModel(
                 repo.saveUserRawFields(u1.uid, updates)
                 repo.deleteUsersImmediate(listOf(u2.uid), adminUid)
                 val updatedPrimary = applyLocalFields(u1, updates)
+                _uiState.update { state ->
+                    val nextUsers = state.users
+                        .filterNot { it.uid == u2.uid }
+                        .map { if (it.uid == u1.uid) updatedPrimary else it }
+                    state.copy(
+                        users = nextUsers,
+                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        movieRequests = aggregateMovieRequests(nextUsers)
+                    )
+                }
                 autoSyncUserContactsSilently(listOf(updatedPrimary))
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Merged ${u2.effectiveName} into ${u1.effectiveName}")
             } catch (e: Exception) {
                 showToast("Merge users failed: ${e.message}")
@@ -2554,7 +2583,10 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingUserPush = true) }
             try {
+                val notifId = "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                val createdAt = ChunkCodec.getNowUtcIso()
                 val notif = AppNotification(
+                    id = notifId,
                     title = title.trim(),
                     body = body.trim(),
                     type = "custom",
@@ -2563,21 +2595,18 @@ class AdminViewModel(
                     targetUserNames = listOf(user.effectiveName),
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    createdAt = createdAt,
                     createdBy = adminEmail,
                     sendFcm = true,
                     sendEmail = canEmail,
                     isFcmDisabled = false
                 )
-                var chunkSaveError: String? = null
-                val saved = runCatching {
-                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = canEmail)
-                }.onFailure { err ->
-                    chunkSaveError = err.message ?: "In-app notification save failed"
+                val savedHistory = runCatching {
+                    repo.saveNotificationLocally(notif, sendFcm = true, sendEmail = canEmail)
                 }.getOrNull()
-                if (saved != null) {
+                if (savedHistory != null) {
                     _uiState.update { st ->
-                        val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
-                        LocalAdminCache.saveNotificationHistory(nextHistory)
+                        val nextHistory = listOf(savedHistory) + st.notificationHistory.filterNot { it.id == savedHistory.id }
                         st.copy(notificationHistory = nextHistory)
                     }
                 }
@@ -2590,7 +2619,9 @@ class AdminViewModel(
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
                     sendFcm = true,
-                    sendEmail = canEmail
+                    sendEmail = canEmail,
+                    id = notifId,
+                    createdAt = createdAt
                 )
                 val parts = mutableListOf<String>()
                 var fcmOk = false
@@ -2610,7 +2641,6 @@ class AdminViewModel(
                 }.onFailure { err ->
                     parts.add("Push err: ${err.message}")
                 }
-                chunkSaveError?.let { parts.add("In-app save err: $it") }
 
                 var emailOk = true
                 if (canEmail) {
@@ -2704,7 +2734,6 @@ class AdminViewModel(
                     )
                 }
                 syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} approved")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
@@ -2737,7 +2766,6 @@ class AdminViewModel(
                         orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
                     )
                 }
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${order.id.takeLast(6)} declined")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
@@ -2848,7 +2876,6 @@ class AdminViewModel(
                     syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 }
 
-                refreshUsersDelta(forceFull = false, silent = true)
                 showToast("Order #${req.orderId} $targetStatus!")
             } catch (e: Exception) {
                 refreshUsersDelta(forceFull = false, silent = true)
@@ -3081,7 +3108,19 @@ class AdminViewModel(
                     }
                     state.copy(pendingUserUpdates = nextMap)
                 }
-                refreshUsersDelta(forceFull = false)
+                viewModelScope.launch {
+                    val cached = runCatching { repo.deltaRefreshUsers(cacheOnly = true) }.getOrNull()
+                    if (cached != null) {
+                        val merged = applyPendingUsersOverlay(cached.users, _uiState.value.pendingUserUpdates)
+                        _uiState.update { st ->
+                            st.copy(
+                                users = merged,
+                                orders = merged.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                                movieRequests = aggregateMovieRequests(merged)
+                            )
+                        }
+                    }
+                }
             }
             else -> {
                 updatePendingBundle { b ->
@@ -4615,7 +4654,10 @@ class AdminViewModel(
             _uiState.update { it.copy(isSendingContentPush = true) }
             try {
                 val cleanAudience = targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
+                val notifId = "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                val createdAt = ChunkCodec.getNowUtcIso()
                 val notif = AppNotification(
+                    id = notifId,
                     title = finalTitle,
                     body = finalBody,
                     contentId = content.id,
@@ -4624,21 +4666,18 @@ class AdminViewModel(
                     targetAudience = cleanAudience,
                     buttonLabel = "Watch Now",
                     buttonUrl = buttonUrl,
+                    createdAt = createdAt,
                     createdBy = adminEmail,
                     sendFcm = true,
                     sendEmail = willSendEmail,
                     isFcmDisabled = false
                 )
-                var chunkSaveError: String? = null
                 val saved = runCatching {
-                    repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = willSendEmail)
-                }.onFailure { err ->
-                    chunkSaveError = err.message ?: "In-app save failed"
+                    repo.saveNotificationLocally(notif, sendFcm = true, sendEmail = willSendEmail)
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { st ->
                         val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
-                        LocalAdminCache.saveNotificationHistory(nextHistory)
                         st.copy(notificationHistory = nextHistory)
                     }
                 }
@@ -4654,11 +4693,13 @@ class AdminViewModel(
                     buttonLabel = "Watch Now",
                     buttonUrl = buttonUrl,
                     sendFcm = true,
-                    sendEmail = willSendEmail
+                    sendEmail = willSendEmail,
+                    id = notifId,
+                    createdAt = createdAt
                 )
 
                 val summaryParts = mutableListOf<String>()
-                var allOk = chunkSaveError == null
+                var allOk = true
                 fcmRes.onSuccess { json ->
                     val okCount = json.optInt("successCount", 0)
                     val failCount = json.optInt("failureCount", 0)
@@ -4684,7 +4725,6 @@ class AdminViewModel(
                     allOk = false
                     summaryParts.add("Push error: ${err.message}")
                 }
-                chunkSaveError?.let { summaryParts.add("In-app save err: $it") }
 
                 if (alsoSendEmail) {
                     if (cleanAudience == "guests") {
@@ -6411,7 +6451,10 @@ class AdminViewModel(
             val body = "The link you reported for ${report.contentTitle} (${report.linkName}) has been fixed and updated. Enjoy watching!"
             val route = "/${if (report.contentType == "series") "series" else "movie"}/${report.contentId}"
             val adminEmail = _uiState.value.currentAdmin?.email ?: "Admin"
+            val notifId = "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val createdAt = ChunkCodec.getNowUtcIso()
             val notif = AppNotification(
+                id = notifId,
                 title = title,
                 body = body,
                 contentId = report.contentId.takeIf { it.isNotBlank() },
@@ -6421,19 +6464,18 @@ class AdminViewModel(
                 targetUserNames = listOf(report.userName),
                 buttonLabel = "Watch Now",
                 buttonUrl = route,
+                createdAt = createdAt,
                 createdBy = adminEmail,
                 sendFcm = true,
                 sendEmail = false,
                 isFcmDisabled = false
             )
-            val chunkSaveRes = runCatching {
-                repo.saveNotificationToChunks(notif, sendFcm = true, sendEmail = false)
-            }
-            val saved = chunkSaveRes.getOrNull()
+            val saved = runCatching {
+                repo.saveNotificationLocally(notif, sendFcm = true, sendEmail = false)
+            }.getOrNull()
             if (saved != null) {
                 _uiState.update { st ->
                     val nextHistory = listOf(saved) + st.notificationHistory.filterNot { it.id == saved.id }
-                    LocalAdminCache.saveNotificationHistory(nextHistory)
                     st.copy(notificationHistory = nextHistory)
                 }
             }
@@ -6447,7 +6489,9 @@ class AdminViewModel(
                 buttonLabel = "Watch Now",
                 buttonUrl = route,
                 sendFcm = true,
-                sendEmail = false
+                sendEmail = false,
+                id = notifId,
+                createdAt = createdAt
             ).onSuccess { json ->
                 val okCount = json.optInt("successCount", 0)
                 if (json.optBoolean("success", true) && okCount > 0) {
@@ -7082,7 +7126,10 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingNotification = true) }
             try {
+                val notifId = "ntf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                val createdAt = ChunkCodec.getNowUtcIso()
                 val notif = AppNotification(
+                    id = notifId,
                     title = title.trim(),
                     body = body.trim(),
                     contentId = cleanContentId,
@@ -7093,27 +7140,24 @@ class AdminViewModel(
                     targetUserNames = targetNames,
                     buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                     buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    createdAt = createdAt,
                     createdBy = adminEmail,
                     sendFcm = sendFcm,
                     sendEmail = effectiveSendEmail,
                     isFcmDisabled = !sendFcm
                 )
-                var chunkSaveError: String? = null
                 val saved = runCatching {
-                    repo.saveNotificationToChunks(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
-                }.onFailure { err ->
-                    chunkSaveError = err.message ?: "In-app notification save failed"
+                    repo.saveNotificationLocally(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
                 }.getOrNull()
                 if (saved != null) {
                     _uiState.update { state ->
                         val nextHistory = listOf(saved) + state.notificationHistory.filterNot { it.id == saved.id }
-                        LocalAdminCache.saveNotificationHistory(nextHistory)
                         state.copy(notificationHistory = nextHistory)
                     }
                 }
 
                 val parts = mutableListOf<String>()
-                var allOk = chunkSaveError == null
+                var allOk = true
 
                 if (sendFcm) {
                     ApiClient.sendNotification(
@@ -7127,7 +7171,9 @@ class AdminViewModel(
                         buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
                         buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
                         sendFcm = true,
-                        sendEmail = effectiveSendEmail
+                        sendEmail = effectiveSendEmail,
+                        id = notifId,
+                        createdAt = createdAt
                     ).onSuccess { json ->
                         val okCount = json.optInt("successCount", 0)
                         val failCount = json.optInt("failureCount", 0)
@@ -7155,9 +7201,8 @@ class AdminViewModel(
                         parts.add("Push failed: ${err.message}")
                     }
                 } else {
-                    parts.add("Saved in-app")
+                    parts.add("Saved locally")
                 }
-                chunkSaveError?.let { parts.add("In-app save err: $it") }
 
                 if (sendEmail) {
                     if (cleanAudience == "guests") {
@@ -7225,10 +7270,9 @@ class AdminViewModel(
         viewModelScope.launch {
             setBusyKey(key, true)
             try {
-                repo.deleteNotificationFromChunks(id)
+                repo.deleteNotificationLocally(id)
                 _uiState.update { state ->
                     val updated = state.notificationHistory.filterNot { it.id == id }
-                    LocalAdminCache.saveNotificationHistory(updated)
                     state.copy(notificationHistory = updated)
                 }
                 showToast("Notification deleted")

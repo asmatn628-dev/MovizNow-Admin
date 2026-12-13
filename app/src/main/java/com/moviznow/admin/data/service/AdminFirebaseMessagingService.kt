@@ -14,7 +14,10 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.moviznow.admin.MainActivity
 import com.moviznow.admin.R
+import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.MovizNowFirebase
+import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.repository.AdminRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +99,40 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
         val orderId = dataMap["orderId"].orEmpty().trim()
         val userId = dataMap["userId"].orEmpty().trim()
         val isOrderAlert = type == "new_order" || orderId.isNotBlank()
+
+        runCatching {
+            LocalAdminCache.init(applicationContext)
+            val resolvedId = dataMap["id"]?.takeIf { it.isNotBlank() }
+                ?: dataMap["notifId"]?.takeIf { it.isNotBlank() }
+                ?: remoteMessage.messageId?.takeIf { it.isNotBlank() }
+                ?: "fcm_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val targetAudience = dataMap["targetAudience"]?.takeIf { it.isNotBlank() }
+                ?: if (userId.isNotBlank() || !dataMap["targetUserId"].isNullOrBlank()) "specific" else "all"
+            val targetUids = (dataMap["targetUserId"]?.takeIf { it.isNotBlank() } ?: userId.takeIf { it.isNotBlank() })
+                ?.let { listOf(it) } ?: emptyList()
+            LocalAdminCache.appendNotificationHistory(
+                AppNotification(
+                    id = resolvedId,
+                    title = title,
+                    body = body,
+                    contentId = dataMap["contentId"]?.takeIf { it.isNotBlank() },
+                    posterUrl = (dataMap["posterUrl"] ?: dataMap["imageUrl"] ?: remoteMessage.notification?.imageUrl?.toString())
+                        ?.takeIf { it.isNotBlank() },
+                    type = type.ifBlank { "custom" },
+                    targetAudience = targetAudience,
+                    targetUserIds = targetUids,
+                    buttonLabel = dataMap["buttonLabel"]?.takeIf { it.isNotBlank() },
+                    buttonUrl = (dataMap["buttonUrl"] ?: dataMap["url"])?.takeIf { it.isNotBlank() },
+                    sendFcm = true,
+                    sendEmail = false,
+                    isFcmDisabled = false,
+                    createdAt = dataMap["createdAt"]?.takeIf { it.isNotBlank() } ?: ChunkCodec.getNowUtcIso(),
+                    createdBy = "FCM"
+                )
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "Failed saving incoming FCM notification locally: ${err.message}")
+        }
 
         val notificationId = if (isOrderAlert && orderId.isNotBlank()) {
             (orderId.hashCode() and 0x00FFFFFF) + 1000

@@ -331,7 +331,9 @@ object ApiClient {
         buttonLabel: String? = null,
         buttonUrl: String? = null,
         sendFcm: Boolean = true,
-        sendEmail: Boolean = false
+        sendEmail: Boolean = false,
+        id: String? = null,
+        createdAt: String? = null
     ): Result<JSONObject> {
         val cleanAudience = targetAudience.trim().lowercase(Locale.US).ifBlank { "all" }
         val rawBtnUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() }
@@ -356,6 +358,8 @@ object ApiClient {
         }
 
         val payload = JSONObject().apply {
+            if (!id.isNullOrBlank()) put("id", id.trim())
+            if (!createdAt.isNullOrBlank()) put("createdAt", createdAt.trim())
             put("title", title.trim())
             put("body", body.trim())
             put("targetAudience", cleanAudience)
