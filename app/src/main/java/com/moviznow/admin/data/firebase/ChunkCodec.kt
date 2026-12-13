@@ -132,6 +132,8 @@ object ChunkCodec {
 
     fun getNowUtcIso(): String = isoUtcFormat.format(Date())
 
+    fun toUtcIso(ms: Long): String = isoUtcFormat.format(Date(ms))
+
     fun getNowPktIso(): String = pktOffsetFormat.format(Date())
 
     fun parseVersionTime(v: Any?): Long {

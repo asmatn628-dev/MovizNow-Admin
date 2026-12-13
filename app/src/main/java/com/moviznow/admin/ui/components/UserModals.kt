@@ -420,7 +420,14 @@ fun UserViewModal(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) { Text("Check fcm_tokens", fontSize = 10.sp, color = MovizColors.Emerald) }
                                     }
-                                    Text("FCM Status: ${user.fcmStatus.name} (${user.fcmToken?.take(18) ?: "No Token"})", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text(
+                                        text = "FCM Status: ${user.fcmStatus.name}" +
+                                            (fcmRegistryInfo?.tokenPreview?.let { " ($it)" }
+                                                ?: user.fcmToken?.take(18)?.let { " ($it)" }
+                                                ?: if (user.hasRegistryFcm) " (In fcm_tokens)" else ""),
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
                                     if (fcmRegistryInfo != null) {
                                         Text(
                                             if (fcmRegistryInfo.tokenFound) "fcm_tokens: FOUND (${fcmRegistryInfo.tokenPreview})" else "fcm_tokens: NOT FOUND",
@@ -1338,7 +1345,8 @@ fun UserEditModal(
                                 "managedBy" to (managedBy.trim().ifBlank { "__DELETE_FIELD__" })
                             )
                             if ((normalizedExpiry ?: "") != ChunkCodec.normalizeExpiryForSave(user.expiryDate).orEmpty()) {
-                                map["expiryNoticeSent"] = false
+                                map["exN"] = "__DELETE_FIELD__"
+                                map["expiryNoticeSent"] = "__DELETE_FIELD__"
                                 map["expiryNoticeSentDate"] = "__DELETE_FIELD__"
                                 map["lastExpiryNoticeFor"] = "__DELETE_FIELD__"
                                 map["lastExpiryNoticeSentAt"] = "__DELETE_FIELD__"
@@ -1735,7 +1743,11 @@ fun UserDataFieldsViewModal(
                                             Text(" Check fcm_tokens", fontSize = 11.sp)
                                         }
                                     }
-                                    Text("Profile Token: ${user.fcmToken?.take(28) ?: "None"}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text(
+                                        text = "Registry Status: ${if (user.hasRegistryFcm || !user.fcmToken.isNullOrBlank()) "Registered in fcm_tokens" else "Not yet synced"}",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
                                     if (fcmRegistryInfo != null) {
                                         Text(
                                             text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Updated: ${fcmRegistryInfo.updatedAt ?: "N/A"}"

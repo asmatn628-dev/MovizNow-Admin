@@ -53,6 +53,7 @@ data class UserProfile(
     val referredBy: String? = null,
     val permissions: List<String> = emptyList(),
     val notificationPreferences: NotificationPreferences = NotificationPreferences(),
+    val hasRegistryFcm: Boolean = false,
     val rawFields: Map<String, Any?> = emptyMap()
 ) {
     val effectiveName: String
@@ -65,11 +66,15 @@ data class UserProfile(
         get() = android || deviceOs.equals("android", ignoreCase = true)
 
     val fcmStatus: FcmStatus
-        get() = when {
-            !fcmToken.isNullOrBlank() && notification != "no" && !isFcmDisabled -> FcmStatus.ACTIVE
-            !fcmToken.isNullOrBlank() -> FcmStatus.DISABLED_IN_SETTINGS
-            notification == "no" -> FcmStatus.OPTED_OUT
-            else -> FcmStatus.NOT_REGISTERED
+        get() {
+            val hasToken = hasRegistryFcm || !fcmToken.isNullOrBlank()
+            val fcmEnabled = notificationPreferences.fcm.enabled && notification != "no" && !isFcmDisabled
+            return when {
+                hasToken && fcmEnabled -> FcmStatus.ACTIVE
+                hasToken -> FcmStatus.DISABLED_IN_SETTINGS
+                !fcmEnabled -> FcmStatus.OPTED_OUT
+                else -> FcmStatus.NOT_REGISTERED
+            }
         }
 }
 
@@ -97,7 +102,8 @@ data class EmailChannelPrefs(
 
 data class NotificationPreferences(
     val fcm: FcmChannelPrefs = FcmChannelPrefs(),
-    val email: EmailChannelPrefs = EmailChannelPrefs()
+    val email: EmailChannelPrefs = EmailChannelPrefs(),
+    val androidChannels: Map<String, Boolean> = emptyMap()
 )
 
 data class UserReview(
@@ -143,14 +149,13 @@ data class OrderRecord(
     val planRole: String? = null,
     val items: List<CartItem> = emptyList(),
     val trxId: String? = null,
-    val accountTitle: String? = null,
-    val accountNumberLast4: String? = null,
-    val paymentDateTime: String? = null,
-    val paymentScreenshotUrl: String? = null,
     val senderBank: String? = null,
-    val paymentMethodId: String? = null,
-    val paymentMethodName: String? = null
-)
+    val scrnsht: String = "no",
+    val paymentScreenshotUrl: String? = null
+) {
+    val hasScreenshot: Boolean
+        get() = scrnsht.equals("yes", ignoreCase = true) || !paymentScreenshotUrl.isNullOrBlank()
+}
 
 data class MovieRequestRecord(
     val id: String = "",

@@ -875,8 +875,8 @@ class AdminViewModel(
                         role = fields["role"]?.toString() ?: "user",
                         status = fields["status"]?.toString() ?: "pending",
                         expiryDate = fields["expiryDate"]?.toString()?.takeIf { it != "__DELETE_FIELD__" },
-                        createdAt = fields["createdAt"]?.toString() ?: ChunkCodec.getNowPktIso(),
-                        updatedAt = fields["updatedAt"]?.toString() ?: ChunkCodec.getNowPktIso(),
+                        createdAt = fields["createdAt"]?.toString() ?: ChunkCodec.getNowUtcIso(),
+                        updatedAt = fields["updatedAt"]?.toString() ?: ChunkCodec.getNowUtcIso(),
                         rawFields = fields.filterValues { it != "__DELETE_FIELD__" }
                     )
                     overlaid.add(0, applyLocalFields(base, fields))
@@ -894,10 +894,16 @@ class AdminViewModel(
         cacheOnly: Boolean = !isManualRefresh
     ) {
         val signedInAdmin = _uiState.value.currentAdmin
-        if (signedInAdmin != null && autoRegisteredFcmUid != signedInAdmin.uid) {
+        if (signedInAdmin != null && (autoRegisteredFcmUid != signedInAdmin.uid || isManualRefresh || forceFull)) {
             autoRegisteredFcmUid = signedInAdmin.uid
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { repo.registerAdminFcmToken(signedInAdmin.uid, signedInAdmin.email) }
+                runCatching {
+                    repo.registerAdminFcmToken(
+                        uid = signedInAdmin.uid,
+                        email = signedInAdmin.email,
+                        force = isManualRefresh || forceFull
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -1414,7 +1420,11 @@ class AdminViewModel(
             permissions = (fields["permissions"] as? List<String>) ?: u.permissions,
             isUserManager = (fields["isUserManager"] as? Boolean) ?: u.isUserManager,
             managedBy = if (fields.containsKey("managedBy")) fields["managedBy"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.managedBy,
-            expiryNoticeSent = (fields["expiryNoticeSent"] as? Boolean) ?: u.expiryNoticeSent,
+            expiryNoticeSent = if (fields.containsKey("exN")) {
+                fields["exN"] != "__DELETE_FIELD__"
+            } else {
+                (fields["expiryNoticeSent"] as? Boolean) ?: u.expiryNoticeSent
+            },
             rawFields = updatedRaw
         )
         return ChunkCodec.normalizeUser(updated)
@@ -1786,14 +1796,29 @@ class AdminViewModel(
                 val mergedOrders = (u1.orders + u2.orders).distinctBy { it.id }.map { o ->
                     buildMap<String, Any> {
                         put("id", o.id)
-                        put("type", o.type)
-                        put("amount", o.amount)
-                        put("status", o.status)
-                        put("createdAt", o.createdAt)
-                        put("months", o.months)
-                        o.planName?.let { put("planName", it) }
-                        o.trxId?.let { put("trxId", it) }
-                        o.senderBank?.let { put("senderBank", it) }
+                        put("st", o.status)
+                        put("cr", o.createdAt.ifBlank { ChunkCodec.getNowUtcIso() })
+                        val odVal: Any = if (o.type == "content") {
+                            o.items.mapNotNull { itm ->
+                                val cid = itm.contentId.trim()
+                                if (cid.isBlank()) null else if (!itm.seasonId.isNullOrBlank()) "$cid:${itm.seasonId}" else cid
+                            }
+                        } else {
+                            val rp = if (o.planRole.equals("basic", ignoreCase = true)) "basic" else "vip"
+                            if (o.months >= 120) "${rp}L" else "$rp${o.months}"
+                        }
+                        put("od", odVal)
+                        put("amnt", o.amount)
+                        val b = o.senderBank?.trim().orEmpty()
+                        val t = o.trxId?.trim().orEmpty()
+                        val bnkid = when {
+                            b.isNotBlank() && t.isNotBlank() -> "$b: $t"
+                            b.isNotBlank() -> b
+                            t.isNotBlank() -> ": $t"
+                            else -> ""
+                        }
+                        if (bnkid.isNotBlank()) put("bnkid", bnkid)
+                        put("scrnsht", if (o.status == "pending" && o.scrnsht == "yes") "yes" else "no")
                     }
                 }
                 val updates = mutableMapOf<String, Any?>(
@@ -2660,7 +2685,7 @@ class AdminViewModel(
                                 phone = nextPhone,
                                 assignedContent = newAssigned,
                                 orders = u.orders.map { o ->
-                                    if (o.id == order.id) o.copy(status = "approved", paymentScreenshotUrl = null) else o
+                                    if (o.id == order.id) o.copy(status = "approved", scrnsht = "no", paymentScreenshotUrl = null) else o
                                 }
                             ).also { syncedTargetUser = it }
                         }
@@ -2696,7 +2721,7 @@ class AdminViewModel(
                         if (u.uid != order.userId) u
                         else u.copy(
                             orders = u.orders.map { o ->
-                                if (o.id == order.id) o.copy(status = "declined", paymentScreenshotUrl = null) else o
+                                if (o.id == order.id) o.copy(status = "declined", scrnsht = "no", paymentScreenshotUrl = null) else o
                             }
                         )
                     }
@@ -2803,7 +2828,7 @@ class AdminViewModel(
                             expiryDate = res.updatedExpiryDate ?: u.expiryDate,
                             phone = res.updatedPhone ?: u.phone,
                             orders = u.orders.map { o ->
-                                if (o.id == req.orderId) o.copy(status = targetStatus, paymentScreenshotUrl = null) else o
+                                if (o.id == req.orderId) o.copy(status = targetStatus, scrnsht = "no", paymentScreenshotUrl = null) else o
                             }
                         ).also { syncedTargetUser = it }
                     }
@@ -2831,9 +2856,6 @@ class AdminViewModel(
         amount: Double,
         trxId: String?,
         senderBank: String?,
-        accountTitle: String?,
-        accountLast4: String?,
-        paymentDateTime: String?,
         months: Int,
         status: String,
         onComplete: ((Boolean) -> Unit)? = null
@@ -2848,9 +2870,6 @@ class AdminViewModel(
                     amount = amount,
                     trxId = trxId,
                     senderBank = senderBank,
-                    accountTitle = accountTitle,
-                    accountNumberLast4 = accountLast4,
-                    paymentDateTime = paymentDateTime,
                     months = months,
                     status = status
                 )
@@ -2864,11 +2883,9 @@ class AdminViewModel(
                                     amount = amount,
                                     trxId = trxId?.trim()?.takeIf { it.isNotBlank() },
                                     senderBank = senderBank?.trim()?.takeIf { it.isNotBlank() },
-                                    accountTitle = accountTitle?.trim()?.takeIf { it.isNotBlank() },
-                                    accountNumberLast4 = accountLast4?.trim()?.takeLast(4)?.takeIf { it.isNotBlank() },
-                                    paymentDateTime = paymentDateTime?.trim()?.takeIf { it.isNotBlank() },
                                     months = months,
                                     status = status,
+                                    scrnsht = if (status == "pending") o.scrnsht else "no",
                                     paymentScreenshotUrl = if (status == "pending") o.paymentScreenshotUrl else null
                                 )
                             }

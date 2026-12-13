@@ -878,13 +878,13 @@ fun MovizNowAdminRoot(
                             state = state,
                             onApproveOrder = { o, p, e -> vm.approveOrder(o, p, e) },
                             onDeclineOrder = { o -> vm.declineOrder(o) },
-                            onEditOrder = { o, a, t, sb, at, l4, pd, m, s -> vm.editOrder(o, a, t, sb, at, l4, pd, m, s) },
+                            onEditOrder = { o, a, t, sb, m, s -> vm.editOrder(o, a, t, sb, m, s) },
                             onDeleteOrder = { o -> vm.deleteOrder(o) },
                             onClearReviewOrder = vm::clearReviewOrderId,
                             onApproveOrderRich = { o, p, e, cb -> vm.approveOrder(o, p, e, cb) },
                             onDeclineOrderRich = { o, cb -> vm.declineOrder(o, cb) },
-                            onEditOrderRich = { o, a, t, sb, at, l4, pd, m, s, cb ->
-                                vm.editOrder(o, a, t, sb, at, l4, pd, m, s, cb)
+                            onEditOrderRich = { o, a, t, sb, m, s, cb ->
+                                vm.editOrder(o, a, t, sb, m, s, cb)
                             },
                             onDeleteOrderRich = { o, cb -> vm.deleteOrder(o, cb) }
                         )

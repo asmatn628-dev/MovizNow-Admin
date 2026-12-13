@@ -2036,4 +2036,49 @@ object ApiClient {
         }
         return postJson("/api/sync/pull", payload)
     }
+
+    // ==================== ORDER SCREENSHOTS (GITHUB BRANCH) ====================
+
+    suspend fun fetchOrderScreenshotBytes(orderId: String, idToken: String): Result<ByteArray> = withContext(Dispatchers.IO) {
+        try {
+            val encodedId = URLEncoder.encode(orderId.trim(), "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/orders/screenshot/$encodedId")
+                .header("Authorization", "Bearer $idToken")
+                .header("Accept", "image/*")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                val bytes = res.body?.bytes()
+                if (!res.isSuccessful || bytes == null || bytes.isEmpty()) {
+                    Result.failure(Exception("Screenshot HTTP ${res.code}"))
+                } else {
+                    Result.success(bytes)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOrderScreenshot(orderId: String, idToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val encodedId = URLEncoder.encode(orderId.trim(), "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/orders/screenshot/$encodedId")
+                .header("Authorization", "Bearer $idToken")
+                .header("Accept", "application/json")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful && res.code != 404) {
+                    Result.failure(Exception("Delete screenshot HTTP ${res.code}"))
+                } else {
+                    Result.success(Unit)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

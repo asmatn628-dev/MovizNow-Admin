@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,7 +78,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.model.OrderRecord
+import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.ui.components.ExpiryDateSettingField
 import com.moviznow.admin.ui.components.LoadingButton
 import com.moviznow.admin.ui.components.LoadingIconButton
@@ -87,6 +91,9 @@ import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private fun decodeReceiptDataUriBitmap(src: String?): Bitmap? {
@@ -106,7 +113,7 @@ fun OrdersScreen(
     state: AdminUiState,
     onApproveOrder: (OrderRecord, String?, String?) -> Unit,
     onDeclineOrder: (OrderRecord) -> Unit,
-    onEditOrder: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String) -> Unit,
+    onEditOrder: (OrderRecord, Double, String?, String?, Int, String) -> Unit,
     onDeleteOrder: (OrderRecord) -> Unit,
     onClearReviewOrder: () -> Unit = {},
     onApproveOrderRich: (OrderRecord, String?, String?, (Boolean) -> Unit) -> Unit = { o, p, e, cb ->
@@ -117,8 +124,8 @@ fun OrdersScreen(
         onDeclineOrder(o)
         cb(true)
     },
-    onEditOrderRich: (OrderRecord, Double, String?, String?, String?, String?, String?, Int, String, (Boolean) -> Unit) -> Unit = { o, a, t, sb, at, l4, pd, m, s, cb ->
-        onEditOrder(o, a, t, sb, at, l4, pd, m, s)
+    onEditOrderRich: (OrderRecord, Double, String?, String?, Int, String, (Boolean) -> Unit) -> Unit = { o, a, t, sb, m, s, cb ->
+        onEditOrder(o, a, t, sb, m, s)
         cb(true)
     },
     onDeleteOrderRich: (OrderRecord, (Boolean) -> Unit) -> Unit = { o, cb ->
@@ -132,7 +139,8 @@ fun OrdersScreen(
     var searchQuery by remember { mutableStateOf("") }
 
     var selectedOrder by remember { mutableStateOf<OrderRecord?>(null) }
-    var previewScreenshotUrl by remember { mutableStateOf<String?>(null) }
+    var previewScreenshotOrder by remember { mutableStateOf<OrderRecord?>(null) }
+    val receiptBitmapCache = remember { mutableStateMapOf<String, Bitmap>() }
     var approvingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var editingOrder by remember { mutableStateOf<OrderRecord?>(null) }
     var deletingOrder by remember { mutableStateOf<OrderRecord?>(null) }
@@ -172,8 +180,6 @@ fun OrdersScreen(
                 o.userName.lowercase().contains(q) ||
                 o.userEmail.lowercase().contains(q) ||
                 o.trxId.orEmpty().lowercase().contains(q) ||
-                o.accountTitle.orEmpty().lowercase().contains(q) ||
-                o.accountNumberLast4.orEmpty().lowercase().contains(q) ||
                 o.senderBank.orEmpty().lowercase().contains(q) ||
                 o.id.lowercase().contains(q)
             matchStatus && matchRole && matchQ
@@ -190,7 +196,7 @@ fun OrdersScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ID, name, email, Trx ID, bank, last 4...", fontSize = 13.sp) },
+                    placeholder = { Text("Search ID, name, email, Trx ID, bank...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = if (searchQuery.isNotEmpty()) {
                         {
@@ -391,12 +397,8 @@ fun OrdersScreen(
                             }
 
                             val metaParts = listOfNotNull(
-                                order.paymentMethodName?.takeIf { it.isNotBlank() },
                                 order.senderBank?.takeIf { it.isNotBlank() }?.let { "Bank: $it" },
-                                order.trxId?.takeIf { it.isNotBlank() }?.let { "Trx: $it" },
-                                order.accountTitle?.takeIf { it.isNotBlank() }?.let { "Sender: $it" },
-                                order.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "•••• $it" },
-                                order.paymentDateTime?.takeIf { it.isNotBlank() }
+                                order.trxId?.takeIf { it.isNotBlank() }?.let { "Trx: $it" }
                             )
                             if (metaParts.isNotEmpty()) {
                                 Surface(
@@ -414,14 +416,14 @@ fun OrdersScreen(
                                 }
                             }
 
-                            if (!order.paymentScreenshotUrl.isNullOrBlank() || userPhone.isNotBlank()) {
+                            if (order.hasScreenshot || userPhone.isNotBlank()) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (!order.paymentScreenshotUrl.isNullOrBlank()) {
+                                    if (order.hasScreenshot) {
                                         OutlinedButton(
-                                            onClick = { previewScreenshotUrl = order.paymentScreenshotUrl },
+                                            onClick = { previewScreenshotOrder = order },
                                             shape = RoundedCornerShape(8.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
@@ -574,47 +576,26 @@ fun OrdersScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("USER PAYMENT PROOF", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                (target.senderBank ?: target.paymentMethodName)?.takeIf { it.isNotBlank() }?.let {
+                                target.senderBank?.takeIf { it.isNotBlank() }?.let {
                                     StatusBadge(text = it, color = MovizColors.Emerald)
                                 }
                             }
+                            Text("Sender Bank: ${target.senderBank?.ifBlank { null } ?: "N/A"}", color = MovizColors.TextPrimary, fontSize = 12.sp)
                             Text("Transaction ID / TID: ${target.trxId?.ifBlank { null } ?: "N/A"}", color = MovizColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            Text("Sender Account Title: ${target.accountTitle?.ifBlank { null } ?: "N/A"}", color = MovizColors.TextPrimary, fontSize = 12.sp)
-                            Text(
-                                "Account Last 4: ${target.accountNumberLast4?.takeIf { it.isNotBlank() }?.let { "•••• $it" } ?: "N/A"}",
-                                color = MovizColors.TextPrimary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp
-                            )
-                            Text("Payment Time: ${target.paymentDateTime?.ifBlank { null } ?: "N/A"}", color = MovizColors.TextSecondary, fontSize = 12.sp)
 
-                            if (!target.paymentScreenshotUrl.isNullOrBlank()) {
-                                val receiptBitmap = remember(target.paymentScreenshotUrl) {
-                                    decodeReceiptDataUriBitmap(target.paymentScreenshotUrl)
-                                }
+                            if (target.hasScreenshot) {
                                 HorizontalDivider(color = MovizColors.Border)
                                 Text("Payment Receipt Screenshot (Tap to zoom)", color = MovizColors.TextMuted, fontSize = 10.sp)
-                                val imgModifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(180.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.Black.copy(alpha = 0.4f))
-                                    .clickable { previewScreenshotUrl = target.paymentScreenshotUrl }
-                                if (receiptBitmap != null) {
-                                    Image(
-                                        bitmap = receiptBitmap.asImageBitmap(),
-                                        contentDescription = "Payment Receipt",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = imgModifier
-                                    )
-                                } else {
-                                    AsyncImage(
-                                        model = target.paymentScreenshotUrl,
-                                        contentDescription = "Payment Receipt",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = imgModifier
-                                    )
-                                }
+                                OrderReceiptImageBox(
+                                    order = target,
+                                    bitmapCache = receiptBitmapCache,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = 0.4f))
+                                        .clickable { previewScreenshotOrder = target }
+                                )
                             }
                         }
                     }
@@ -898,9 +879,6 @@ fun OrdersScreen(
         var amount by remember(target.id) { mutableStateOf(target.amount.roundToInt().toString()) }
         var trxId by remember(target.id) { mutableStateOf(target.trxId.orEmpty()) }
         var senderBank by remember(target.id) { mutableStateOf(target.senderBank.orEmpty()) }
-        var accountTitle by remember(target.id) { mutableStateOf(target.accountTitle.orEmpty()) }
-        var accLast4 by remember(target.id) { mutableStateOf(target.accountNumberLast4.orEmpty()) }
-        var payDt by remember(target.id) { mutableStateOf(target.paymentDateTime.orEmpty()) }
         var months by remember(target.id) { mutableStateOf(target.months.toString()) }
         var st by remember(target.id) { mutableStateOf(target.status) }
         val isEditingBusy = target.id in state.processingOrderIds
@@ -915,11 +893,8 @@ fun OrdersScreen(
                         OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("Amount (Rs)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = months, onValueChange = { months = it }, label = { Text("Months") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                     }
-                    OutlinedTextField(value = trxId, onValueChange = { trxId = it }, label = { Text("Trx ID") }, singleLine = true)
                     OutlinedTextField(value = senderBank, onValueChange = { senderBank = it }, label = { Text("Sender Bank") }, singleLine = true)
-                    OutlinedTextField(value = accountTitle, onValueChange = { accountTitle = it }, label = { Text("Sender Title") }, singleLine = true)
-                    OutlinedTextField(value = accLast4, onValueChange = { accLast4 = it }, label = { Text("Last 4 Digits") }, singleLine = true)
-                    OutlinedTextField(value = payDt, onValueChange = { payDt = it }, label = { Text("Payment Date/Time") }, singleLine = true)
+                    OutlinedTextField(value = trxId, onValueChange = { trxId = it }, label = { Text("Trx ID") }, singleLine = true)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("pending", "approved", "declined", "cancelled").forEach { s ->
                             FilterChip(selected = st == s, onClick = { st = s }, label = { Text(s.uppercase(), fontSize = 10.sp) })
@@ -935,9 +910,6 @@ fun OrdersScreen(
                             amount.toDoubleOrNull() ?: target.amount,
                             trxId.ifBlank { null },
                             senderBank.ifBlank { null },
-                            accountTitle.ifBlank { null },
-                            accLast4.ifBlank { null },
-                            payDt.ifBlank { null },
                             months.toIntOrNull() ?: target.months,
                             st
                         ) { ok ->
@@ -976,40 +948,85 @@ fun OrdersScreen(
         )
     }
 
-    previewScreenshotUrl?.let { url ->
-        val fullBitmap = remember(url) { decodeReceiptDataUriBitmap(url) }
-        SelectableDialog(onDismissRequest = { previewScreenshotUrl = null }) {
+    previewScreenshotOrder?.let { order ->
+        SelectableDialog(onDismissRequest = { previewScreenshotOrder = null }) {
             Surface(shape = RoundedCornerShape(16.dp), color = MovizColors.BgSurface) {
                 Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.End) {
-                    IconButton(onClick = { previewScreenshotUrl = null }) {
+                    IconButton(onClick = { previewScreenshotOrder = null }) {
                         Icon(Icons.Default.Close, contentDescription = null, tint = MovizColors.TextPrimary)
                     }
-                    Box(
+                    OrderReceiptImageBox(
+                        order = order,
+                        bitmapCache = receiptBitmapCache,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(420.dp)
-                    ) {
-                        if (fullBitmap != null) {
-                            Image(
-                                bitmap = fullBitmap.asImageBitmap(),
-                                contentDescription = "Payment Receipt",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                        } else {
-                            AsyncImage(
-                                model = url,
-                                contentDescription = "Payment Receipt",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                        }
-                    }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.4f))
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderReceiptImageBox(
+    order: OrderRecord,
+    bitmapCache: MutableMap<String, Bitmap>,
+    modifier: Modifier = Modifier
+) {
+    val legacyUrl = order.paymentScreenshotUrl
+    val cachedBitmap = bitmapCache[order.id]
+    val dataUriBitmap = remember(legacyUrl) { decodeReceiptDataUriBitmap(legacyUrl) }
+    var isLoading by remember(order.id) { mutableStateOf(false) }
+    var loadError by remember(order.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(order.id, order.scrnsht, legacyUrl) {
+        if (bitmapCache[order.id] == null && dataUriBitmap == null && legacyUrl.isNullOrBlank() && order.scrnsht.equals("yes", ignoreCase = true)) {
+            isLoading = true
+            loadError = null
+            val bmpRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val token = MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                    if (token.isBlank()) throw Exception("Not signed in")
+                    val bytes = ApiClient.fetchOrderScreenshotBytes(order.id, token).getOrThrow()
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw Exception("Invalid image")
+                }
+            }
+            bmpRes.onSuccess { bmp ->
+                bitmapCache[order.id] = bmp
+            }.onFailure { err ->
+                loadError = err.message ?: "Failed to load receipt"
+            }
+            isLoading = false
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        val displayBmp = cachedBitmap ?: dataUriBitmap
+        when {
+            displayBmp != null -> {
+                Image(
+                    bitmap = displayBmp.asImageBitmap(),
+                    contentDescription = "Payment Receipt",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !legacyUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = legacyUrl,
+                    contentDescription = "Payment Receipt",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            isLoading -> {
+                CircularProgressIndicator(color = MovizColors.Sky, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            }
+            else -> {
+                Text(loadError ?: "Receipt unavailable", color = MovizColors.TextMuted, fontSize = 12.sp)
             }
         }
     }

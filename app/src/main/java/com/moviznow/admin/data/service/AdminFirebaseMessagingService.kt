@@ -29,25 +29,34 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
     companion object {
         private const val TAG = "AdminFCMService"
         const val CHANNEL_ID = "moviznow_notifications"
+        const val CHANNEL_ADMIN_ORDERS = "moviznow_admin_orders"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
         private val notificationIdSeq = AtomicInteger(5000)
 
         fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val existing = manager.getNotificationChannel(CHANNEL_ID)
-                if (existing == null) {
-                    val channel = NotificationChannel(
-                        CHANNEL_ID,
-                        "MovizNow Admin Orders & Alerts",
+                val channels = listOf(
+                    NotificationChannel(
+                        CHANNEL_ADMIN_ORDERS,
+                        "New Orders & Approvals",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Order approval requests and admin notifications"
+                        description = "Incoming customer orders and instant approve/decline updates"
+                        enableLights(true)
+                        enableVibration(true)
+                    },
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "Admin Alerts & Reports",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Reported links, movie requests, and general admin alerts"
                         enableLights(true)
                         enableVibration(true)
                     }
-                    manager.createNotificationChannel(channel)
-                }
+                )
+                channels.forEach { manager.createNotificationChannel(it) }
             }
         }
     }
@@ -94,8 +103,9 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             notificationIdSeq.incrementAndGet() and 0x7FFFFFFF
         }
 
+        val targetChannel = if (isOrderAlert) CHANNEL_ADMIN_ORDERS else CHANNEL_ID
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, targetChannel)
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setContentTitle(title)
             .setContentText(body)
@@ -115,17 +125,21 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                 notificationId = notificationId,
                 requestCode = notificationId * 10
             )
-            val approveIntent = buildOrderActionPendingIntent(
+            val approveIntent = buildOrderQuickActionBroadcastIntent(
                 action = "approve",
                 orderId = orderId,
                 userId = userId,
+                actionToken = dataMap["approveToken"].orEmpty(),
+                orderTitle = title,
                 notificationId = notificationId,
                 requestCode = notificationId * 10 + 1
             )
-            val declineIntent = buildOrderActionPendingIntent(
+            val declineIntent = buildOrderQuickActionBroadcastIntent(
                 action = "decline",
                 orderId = orderId,
                 userId = userId,
+                actionToken = dataMap["declineToken"].orEmpty(),
+                orderTitle = title,
                 notificationId = notificationId,
                 requestCode = notificationId * 10 + 2
             )
@@ -156,7 +170,15 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.setContentIntent(pendingIntent)
+            val openLabel = dataMap["buttonLabel"]?.takeIf { it.isNotBlank() } ?: "Open"
+            val dismissIntent = buildDismissBroadcastIntent(
+                notificationId = notificationId,
+                requestCode = notificationId * 10 + 6
+            )
+            builder
+                .setContentIntent(pendingIntent)
+                .addAction(0, openLabel, pendingIntent)
+                .addAction(0, "Dismiss", dismissIntent)
         }
 
         try {
@@ -165,6 +187,48 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
         } catch (se: SecurityException) {
             Log.w(TAG, "Missing POST_NOTIFICATIONS permission; cannot display admin notification", se)
         }
+    }
+
+    private fun buildOrderQuickActionBroadcastIntent(
+        action: String,
+        orderId: String,
+        userId: String,
+        actionToken: String,
+        orderTitle: String,
+        notificationId: Int,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(this, AdminNotificationActionReceiver::class.java).apply {
+            this.action = AdminNotificationActionReceiver.ACTION_ORDER_QUICK_ACTION
+            putExtra(AdminNotificationActionReceiver.EXTRA_ORDER_ID, orderId)
+            if (userId.isNotBlank()) putExtra(AdminNotificationActionReceiver.EXTRA_USER_ID, userId)
+            putExtra(AdminNotificationActionReceiver.EXTRA_ACTION, action)
+            if (actionToken.isNotBlank()) putExtra(AdminNotificationActionReceiver.EXTRA_ACTION_TOKEN, actionToken)
+            if (orderTitle.isNotBlank()) putExtra(AdminNotificationActionReceiver.EXTRA_ORDER_TITLE, orderTitle)
+            putExtra(AdminNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildDismissBroadcastIntent(
+        notificationId: Int,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(this, AdminNotificationActionReceiver::class.java).apply {
+            action = AdminNotificationActionReceiver.ACTION_DISMISS_NOTIFICATION
+            putExtra(AdminNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildOrderActionPendingIntent(

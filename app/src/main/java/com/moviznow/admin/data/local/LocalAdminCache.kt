@@ -89,6 +89,10 @@ object LocalAdminCache {
         get() = prefs?.getLong("last_users_refresh_at", 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong("last_users_refresh_at", value)?.apply() }
 
+    var lastUsersSyncUtc: String
+        get() = prefs?.getString("last_users_sync_utc", "") ?: ""
+        set(value) { prefs?.edit()?.putString("last_users_sync_utc", value)?.apply() }
+
     var lastFullRefreshAt: Long
         get() = prefs?.getLong("last_full_refresh_at", 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong("last_full_refresh_at", value)?.apply() }
@@ -102,12 +106,25 @@ object LocalAdminCache {
         set(value) { prefs?.edit()?.putInt("biometric_lock_timeout_sec", value)?.apply() }
 
     var adminFcmSyncedSig: String?
-        get() = prefs?.getString("admin_fcm_synced_sig", null)
-        set(value) { prefs?.edit()?.putString("admin_fcm_synced_sig", value)?.apply() }
+        get() = prefs?.getString("admin_fcm_synced_sig_v3", null)
+        set(value) { prefs?.edit()?.putString("admin_fcm_synced_sig_v3", value)?.apply() }
 
     var adminFcmSyncedAt: Long
-        get() = prefs?.getLong("admin_fcm_synced_at", 0L) ?: 0L
-        set(value) { prefs?.edit()?.putLong("admin_fcm_synced_at", value)?.apply() }
+        get() = prefs?.getLong("admin_fcm_synced_at_v3", 0L) ?: 0L
+        set(value) { prefs?.edit()?.putLong("admin_fcm_synced_at_v3", value)?.apply() }
+
+    var lastFcmRegistryFetchAt: Long
+        get() = prefs?.getLong("last_fcm_registry_fetch_at", 0L) ?: 0L
+        set(value) { prefs?.edit()?.putLong("last_fcm_registry_fetch_at", value)?.apply() }
+
+    fun saveFcmRegisteredUids(uids: Set<String>) {
+        prefs?.edit()?.putStringSet("cached_fcm_registered_uids", uids.toSet())?.apply()
+        lastFcmRegistryFetchAt = System.currentTimeMillis()
+    }
+
+    fun loadFcmRegisteredUids(): Set<String> {
+        return prefs?.getStringSet("cached_fcm_registered_uids", emptySet())?.toSet() ?: emptySet()
+    }
 
     fun hasStoredAdminData(): Boolean {
         val usersFile = file(FILE_USERS_CACHE)
