@@ -561,7 +561,7 @@ fun TaxonomyScreen(
                     when (sortMode) {
                         "name_asc" -> base.sortedBy { it.title.lowercase() }
                         "name_desc" -> base.sortedByDescending { it.title.lowercase() }
-                        "newest" -> base.sortedByDescending { it.createdAt }
+                        "newest" -> base.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                         else -> base.sortedBy { it.order }
                     }
                 }

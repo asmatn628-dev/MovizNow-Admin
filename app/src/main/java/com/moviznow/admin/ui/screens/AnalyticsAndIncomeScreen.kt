@@ -273,13 +273,11 @@ fun AnalyticsAndIncomeScreen(
                 }
             }
         } else {
-            val currentMonthPrefix = remember {
-                SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
-            }
             val totalIncome = state.incomeRecords.sumOf { it.amount }.roundToInt()
-            val thisMonthIncome = remember(state.incomeRecords, currentMonthPrefix) {
+            val thisMonthIncome = remember(state.incomeRecords) {
+                val nowMs = System.currentTimeMillis()
                 state.incomeRecords
-                    .filter { it.date.startsWith(currentMonthPrefix) }
+                    .filter { ChunkCodec.isSameLocalMonth(it.date, nowMs) }
                     .sumOf { it.amount }
                     .roundToInt()
             }
@@ -357,7 +355,7 @@ fun AnalyticsAndIncomeScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(rec.description, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text("${rec.userName} • ${rec.date.take(10)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
+                                    Text("${rec.userName} • ${ChunkCodec.formatLocalDate(rec.date, rec.date.take(10))}", color = MovizColors.TextSecondary, fontSize = 12.sp)
                                 }
                                 Text("Rs ${rec.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.Bold)
                                 LoadingIconButton(

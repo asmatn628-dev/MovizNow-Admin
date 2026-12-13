@@ -137,6 +137,30 @@ object ChunkCodec {
 
     fun getNowPktIso(): String = pktOffsetFormat.format(Date())
 
+    private val FRACTIONAL_SECONDS_REGEX = Regex("""\.(\d+)(?=Z|[+-]\d{2}:?\d{2}|$)""")
+
+    private fun normalizeIsoForParse(raw: String): String {
+        val trimmed = raw.trim()
+        return FRACTIONAL_SECONDS_REGEX.replace(trimmed) { match ->
+            val digits = match.groupValues[1]
+            val ms = digits.padEnd(3, '0').take(3)
+            ".$ms"
+        }
+    }
+
+    fun normalizeTimestampString(v: Any?): String? {
+        if (v == null) return null
+        if (v is String) {
+            val trimmed = v.trim()
+            if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return null
+            val num = trimmed.toLongOrNull()
+            if (num != null && num > 0L) return toUtcIso(num)
+            return trimmed
+        }
+        val ms = parseVersionTime(v)
+        return if (ms > 0L) toUtcIso(ms) else null
+    }
+
     fun parseVersionTime(v: Any?): Long {
         if (v == null) return 0L
         return when (v) {
@@ -155,13 +179,14 @@ object ChunkCodec {
             }
             is String -> {
                 val trimmed = v.trim()
-                if (trimmed.isEmpty() || trimmed == "null") return 0L
+                if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return 0L
                 val num = trimmed.toLongOrNull()
                 if (num != null) return num
+                val normalized = normalizeIsoForParse(trimmed)
                 val formatters = isoFormattersThreadLocal.get().orEmpty()
                 for (sdf in formatters) {
                     try {
-                        val parsed = sdf.parse(trimmed)
+                        val parsed = sdf.parse(normalized)
                         if (parsed != null) return parsed.time
                     } catch (_: Exception) {
                     }
@@ -172,10 +197,91 @@ object ChunkCodec {
         }
     }
 
+    fun getNewerUtcIso(previousVersion: Any? = null): String {
+        val prevMs = parseVersionTime(previousVersion).coerceAtLeast(0L)
+        val targetMs = maxOf(System.currentTimeMillis(), prevMs + 1000L)
+        return isoUtcFormat.format(Date(targetMs))
+    }
+
     fun getNewerPktIso(previousVersion: Any? = null): String {
         val prevMs = parseVersionTime(previousVersion).coerceAtLeast(0L)
         val targetMs = maxOf(System.currentTimeMillis(), prevMs + 1000L)
         return pktOffsetFormat.format(Date(targetMs))
+    }
+
+    fun getLocalTzLabel(tz: TimeZone = TimeZone.getDefault()): String {
+        val id = tz.id
+        if (id == "Asia/Karachi") return "PKT"
+        val shortName = tz.getDisplayName(tz.inDaylightTime(Date()), TimeZone.SHORT, Locale.US)
+        return if (shortName.isNullOrBlank()) id else shortName
+    }
+
+    fun formatLocalDateTime(
+        v: Any?,
+        pattern: String = "MMM dd, yyyy · hh:mm a",
+        fallback: String = "N/A"
+    ): String {
+        val ms = parseVersionTime(v)
+        if (ms <= 0L) {
+            return v?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: fallback
+        }
+        val sdf = SimpleDateFormat(pattern, Locale.US)
+        sdf.timeZone = TimeZone.getDefault()
+        return sdf.format(Date(ms))
+    }
+
+    fun formatLocalDate(v: Any?, fallback: String = "N/A"): String {
+        if (v is String) {
+            val trimmed = v.trim()
+            if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmed)) {
+                return try {
+                    val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                    val outFmt = SimpleDateFormat("MMM dd, yyyy", Locale.US)
+                    inFmt.parse(trimmed)?.let { outFmt.format(it) } ?: trimmed
+                } catch (_: Exception) {
+                    trimmed
+                }
+            }
+        }
+        return formatLocalDateTime(v, "MMM dd, yyyy", fallback)
+    }
+
+    fun formatExpiryDisplay(raw: String?, fallback: String = "None"): String {
+        if (raw.isNullOrBlank() || raw.equals("null", ignoreCase = true)) return fallback
+        val trimmed = raw.trim()
+        if (trimmed.equals("Lifetime", ignoreCase = true)) return "Lifetime"
+        val ms = parseVersionTime(trimmed)
+        if (ms <= 0L) return trimmed
+        val sdf = SimpleDateFormat("MMM dd, yyyy · hh:mm a", Locale.US)
+        sdf.timeZone = TimeZone.getDefault()
+        return "${sdf.format(Date(ms))} ${getLocalTzLabel()}"
+    }
+
+    fun isSameLocalDay(v: Any?, refMs: Long = System.currentTimeMillis()): Boolean {
+        val ms = parseVersionTime(v)
+        if (ms <= 0L) return false
+        val tz = TimeZone.getDefault()
+        val cal1 = Calendar.getInstance(tz).apply { timeInMillis = ms }
+        val cal2 = Calendar.getInstance(tz).apply { timeInMillis = refMs }
+        return cal1.get(Calendar.YEAR) == cal2.get(Calendar.YEAR) &&
+            cal1.get(Calendar.DAY_OF_YEAR) == cal2.get(Calendar.DAY_OF_YEAR)
+    }
+
+    fun isSameLocalMonth(v: Any?, refMs: Long = System.currentTimeMillis()): Boolean {
+        if (v is String) {
+            val trimmed = v.trim()
+            if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmed)) {
+                val nowYmd = SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(refMs))
+                return trimmed.startsWith(nowYmd)
+            }
+        }
+        val ms = parseVersionTime(v)
+        if (ms <= 0L) return false
+        val tz = TimeZone.getDefault()
+        val cal1 = Calendar.getInstance(tz).apply { timeInMillis = ms }
+        val cal2 = Calendar.getInstance(tz).apply { timeInMillis = refMs }
+        return cal1.get(Calendar.YEAR) == cal2.get(Calendar.YEAR) &&
+            cal1.get(Calendar.MONTH) == cal2.get(Calendar.MONTH)
     }
 
     fun standardizePhone(phone: String?): String {
@@ -352,7 +458,7 @@ object ChunkCodec {
 
     fun normalizeUser(u: UserProfile): UserProfile {
         val emailLower = u.email.lowercase(Locale.US)
-        if (emailLower == MovizNowFirebase.OWNER_EMAIL) {
+        if (MovizNowFirebase.isOwnerEmail(emailLower)) {
             return u.copy(role = "owner", status = "active", expiryDate = "Lifetime")
         }
         if (MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
@@ -916,25 +1022,16 @@ object ChunkCodec {
         }?.id
     }
 
-    fun isUserOnline(lastActive: String?): Boolean {
+    fun isUserOnline(lastActive: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (lastActive.isNullOrBlank()) return false
         val ms = parseIsoMillis(lastActive) ?: return false
-        val diff = System.currentTimeMillis() - ms
-        return diff in 0L..(4 * 60 * 1000L)
+        val diff = nowMs - ms
+        return diff in -60_000L..(4 * 60 * 1000L)
     }
 
     fun parseIsoMillis(iso: String?): Long? {
-        if (iso.isNullOrBlank()) return null
-        val trimmed = iso.trim()
-        val formatters = isoFormattersThreadLocal.get().orEmpty()
-        for (sdf in formatters) {
-            try {
-                val d = sdf.parse(trimmed)
-                if (d != null) return d.time
-            } catch (_: Exception) {
-            }
-        }
-        return null
+        val ms = parseVersionTime(iso)
+        return if (ms > 0L) ms else null
     }
 
     fun formatRelativeTime(iso: String?): String {
@@ -948,7 +1045,7 @@ object ChunkCodec {
             mins < 60 -> "${mins}m ago"
             hours < 24 -> "${hours}h ago"
             days < 30 -> "${days}d ago"
-            else -> iso?.take(10).orEmpty()
+            else -> formatLocalDate(iso, iso?.take(10).orEmpty())
         }
     }
 

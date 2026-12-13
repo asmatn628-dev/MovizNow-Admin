@@ -376,7 +376,7 @@ fun UserViewModal(
                                     if (!user.deviceOs.isNullOrBlank() || !user.deviceModel.isNullOrBlank()) {
                                         Text("Device: ${user.deviceOs ?: ""} ${user.deviceModel ?: ""}".trim(), color = MovizColors.TextSecondary, fontSize = 11.sp)
                                     }
-                                    Text("Joined: ${user.createdAt.take(19).replace("T", " ").ifBlank { "Unknown" }}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text("Joined: ${ChunkCodec.formatLocalDateTime(user.createdAt, fallback = "Unknown")}", color = MovizColors.TextSecondary, fontSize = 11.sp)
 
                                     if (!user.gender.isNullOrBlank() || !user.dob.isNullOrBlank()) {
                                         Text(
@@ -397,7 +397,7 @@ fun UserViewModal(
                                         }
                                     } else {
                                         Text(
-                                            "Expiry: ${user.expiryDate?.take(19)?.replace("T", " ") ?: "None"}",
+                                            "Expiry: ${ChunkCodec.formatExpiryDisplay(user.expiryDate, "None")}",
                                             color = if (user.status == "expired") MovizColors.Red else MovizColors.Emerald,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 12.sp
@@ -1754,7 +1754,7 @@ fun UserDataFieldsViewModal(
                                     )
                                     if (fcmRegistryInfo != null) {
                                         Text(
-                                            text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Updated: ${fcmRegistryInfo.updatedAt ?: "N/A"}"
+                                            text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Updated: ${ChunkCodec.formatLocalDateTime(fcmRegistryInfo.updatedAt, fallback = "N/A")}"
                                             else "Registry: NOT FOUND in fcm_tokens",
                                             color = if (fcmRegistryInfo.tokenFound) MovizColors.Emerald else MovizColors.Amber,
                                             fontSize = 11.sp
@@ -1767,7 +1767,7 @@ fun UserDataFieldsViewModal(
                                     Text("Telemetry", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text("Sessions: ${user.sessionsCount} • Time Spent: ${ChunkCodec.formatTimeSpent(user.timeSpent)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
                                     Text("Device: ${user.deviceOs ?: "-"} ${user.deviceModel ?: ""} • Web=${user.web}, Android=${user.android}", color = MovizColors.TextSecondary, fontSize = 11.sp)
-                                    Text("Created: ${user.createdAt.take(19).replace("T", " ")}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                    Text("Created: ${ChunkCodec.formatLocalDateTime(user.createdAt, fallback = "Unknown")}", color = MovizColors.TextMuted, fontSize = 11.sp)
                                 }
                             }
                             val modalLegacyWeb = user.clickHistory.filter { legacy ->

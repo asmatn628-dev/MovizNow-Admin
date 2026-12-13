@@ -1048,14 +1048,14 @@ class AdminViewModel(
                     )
                 }
 
-                val derivedOrders = users.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                val derivedOrders = users.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                 val derivedRequests = aggregateMovieRequests(users)
                 val contentById = overlayed.content.associateBy { it.id }
                 val derivedReports = users.flatMap { u ->
                     u.reportedLinks.map { r ->
                         ChunkCodec.hydrateReportedLink(r, contentById)
                     }
-                }.sortedByDescending { it.createdAt }
+                }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
 
                 if (isManualRefresh) {
                     LocalAdminCache.lastFullRefreshAt = System.currentTimeMillis()
@@ -1164,13 +1164,13 @@ class AdminViewModel(
                         u.reportedLinks.map { r ->
                             ChunkCodec.hydrateReportedLink(r, catalogById)
                         }
-                    }.sortedByDescending { it.createdAt }
+                    }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
                             users = mergedUsers,
                             pendingUserUpdates = pending,
-                            orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                            orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                             movieRequests = aggregateMovieRequests(mergedUsers),
                             reportedLinks = derivedReports
                         )
@@ -1234,13 +1234,13 @@ class AdminViewModel(
                     u.reportedLinks.map { r ->
                         ChunkCodec.hydrateReportedLink(r, catalogById)
                     }
-                }.sortedByDescending { it.createdAt }
+                }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
                         users = mergedUsers,
                         pendingUserUpdates = pending,
-                        orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                         movieRequests = aggregateMovieRequests(mergedUsers),
                         reportedLinks = derivedReports,
                         incomeRecords = incomes
@@ -1450,12 +1450,12 @@ class AdminViewModel(
                     val catalogById = state.contentList.associateBy { it.id }
                     val derivedReports = nextUsers.flatMap { u ->
                         u.reportedLinks.map { r -> ChunkCodec.hydrateReportedLink(r, catalogById) }
-                    }.sortedByDescending { it.createdAt }
+                    }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     state.copy(
                         isSyncingUsers = false,
                         pendingUserUpdates = emptyMap(),
                         users = nextUsers,
-                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                         movieRequests = aggregateMovieRequests(nextUsers),
                         reportedLinks = derivedReports
                     )
@@ -1540,11 +1540,11 @@ class AdminViewModel(
                 val catalogById = state.contentList.associateBy { it.id }
                 val derivedReports = baseUsers.flatMap { u ->
                     u.reportedLinks.map { r -> ChunkCodec.hydrateReportedLink(r, catalogById) }
-                }.sortedByDescending { it.createdAt }
+                }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                 state.copy(
                     pendingUserUpdates = emptyMap(),
                     users = baseUsers,
-                    orders = baseUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                    orders = baseUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                     movieRequests = aggregateMovieRequests(baseUsers),
                     reportedLinks = derivedReports
                 )
@@ -1865,7 +1865,7 @@ class AdminViewModel(
                         .map { if (it.uid == u1.uid) updatedPrimary else it }
                     state.copy(
                         users = nextUsers,
-                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                         movieRequests = aggregateMovieRequests(nextUsers)
                     )
                 }
@@ -2730,11 +2730,12 @@ class AdminViewModel(
                         processingOrderIds = state.processingOrderIds - order.id,
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     )
                 }
                 syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                showToast("Order #${order.id.takeLast(6)} approved")
+                val warnSuffix = res.notificationWarning?.let { " ($it)" }.orEmpty()
+                showToast("Order #${order.id.takeLast(6)} approved$warnSuffix")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
@@ -2750,7 +2751,7 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
-                repo.updateOrderStatusOnUser(order.userId, order.id, "declined")
+                val res = repo.updateOrderStatusOnUser(order.userId, order.id, "declined")
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
                         if (u.uid != order.userId) u
@@ -2763,10 +2764,11 @@ class AdminViewModel(
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     )
                 }
-                showToast("Order #${order.id.takeLast(6)} declined")
+                val warnSuffix = res.notificationWarning?.let { " ($it)" }.orEmpty()
+                showToast("Order #${order.id.takeLast(6)} declined$warnSuffix")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
@@ -2869,14 +2871,15 @@ class AdminViewModel(
                     state.copy(
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     )
                 }
                 if (targetStatus == "approved") {
                     syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 }
 
-                showToast("Order #${req.orderId} $targetStatus!")
+                val warnSuffix = res.notificationWarning?.let { " ($it)" }.orEmpty()
+                showToast("Order #${req.orderId} $targetStatus$warnSuffix")
             } catch (e: Exception) {
                 refreshUsersDelta(forceFull = false, silent = true)
                 showToast(e.message ?: "Shortcut ${req.action} failed")
@@ -2897,7 +2900,7 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
-                repo.updateOrderEditedOnUser(
+                val notifyWarning = repo.updateOrderEditedOnUser(
                     userId = order.userId,
                     orderId = order.id,
                     amount = amount,
@@ -2927,10 +2930,11 @@ class AdminViewModel(
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     )
                 }
-                showToast("Order updated")
+                val warnSuffix = notifyWarning?.let { " ($it)" }.orEmpty()
+                showToast("Order updated$warnSuffix")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
@@ -2954,7 +2958,7 @@ class AdminViewModel(
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { it.createdAt }
+                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                     )
                 }
                 showToast("Order deleted")
@@ -3115,7 +3119,7 @@ class AdminViewModel(
                         _uiState.update { st ->
                             st.copy(
                                 users = merged,
-                                orders = merged.flatMap { u -> u.orders }.sortedByDescending { o -> o.createdAt },
+                                orders = merged.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                                 movieRequests = aggregateMovieRequests(merged)
                             )
                         }
@@ -3327,7 +3331,9 @@ class AdminViewModel(
             showToast("Select at least 2 items to merge")
             return
         }
-        val sorted = candidates.sortedBy { it.createdAt.ifBlank { "9999" } }
+        val sorted = candidates.sortedBy {
+            ChunkCodec.parseVersionTime(it.createdAt).takeIf { ms -> ms > 0L } ?: Long.MAX_VALUE
+        }
         val primary = sorted.first()
         val others = sorted.drop(1)
         val mergedStatus = if (candidates.any { it.status == "published" }) "published"

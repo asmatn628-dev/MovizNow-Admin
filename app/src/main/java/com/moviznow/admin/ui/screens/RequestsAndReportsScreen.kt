@@ -342,7 +342,7 @@ fun RequestsAndReportsScreen(
                                             fontSize = 12.sp
                                         )
                                         Text(
-                                            text = "${req.userName.ifBlank { "User" }} (${req.userEmail.ifBlank { req.userId }}) • ${req.createdAt.take(10)}",
+                                            text = "${req.userName.ifBlank { "User" }} (${req.userEmail.ifBlank { req.userId }}) • ${ChunkCodec.formatLocalDateTime(req.createdAt, fallback = req.createdAt.take(10))}",
                                             color = MovizColors.TextMuted,
                                             fontSize = 10.sp
                                         )
@@ -528,7 +528,7 @@ fun RequestsAndReportsScreen(
                                     }
                                 }
                                 Text(
-                                    "Link: ${rep.linkName} • By ${rep.userName} • ${rep.createdAt.take(10)}",
+                                    "Link: ${rep.linkName} • By ${rep.userName} • ${ChunkCodec.formatLocalDateTime(rep.createdAt, fallback = rep.createdAt.take(10))}",
                                     color = MovizColors.TextSecondary,
                                     fontSize = 12.sp
                                 )

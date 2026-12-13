@@ -596,7 +596,7 @@ object LocalAdminCache {
                         createdAt = o.optString("createdAt"),
                         createdBy = o.optString("createdBy")
                     )
-                }.sortedByDescending { it.createdAt }
+                }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
             }.getOrDefault(emptyList())
         }
     }
@@ -604,7 +604,7 @@ object LocalAdminCache {
     fun saveNotificationHistory(list: List<AppNotification>) {
         synchronized(notifLock) {
             val sorted = list
-                .sortedByDescending { it.createdAt }
+                .sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                 .take(100)
             val arr = JSONArray()
             sorted.forEach { n ->
@@ -673,7 +673,7 @@ object LocalAdminCache {
                 current.add(0, incoming)
             }
             val sorted = current
-                .sortedByDescending { it.createdAt }
+                .sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
                 .take(maxItems)
             saveNotificationHistory(sorted)
             return sorted
@@ -705,7 +705,7 @@ object LocalAdminCache {
                     buttonUrl = o.optString("buttonUrl").takeIf { it.isNotBlank() && it != "null" },
                     createdAt = o.optString("createdAt")
                 )
-            }.sortedByDescending { it.createdAt }
+            }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
         }.getOrDefault(emptyList())
     }
 

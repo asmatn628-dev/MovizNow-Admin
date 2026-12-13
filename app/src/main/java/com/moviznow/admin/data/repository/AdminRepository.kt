@@ -316,13 +316,13 @@ class AdminRepository {
             }
         }
         val emailLower = email.lowercase(Locale.US)
-        if (emailLower == MovizNowFirebase.OWNER_EMAIL || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
+        if (MovizNowFirebase.isOwnerEmail(emailLower) || MovizNowFirebase.ADMIN_EMAILS.contains(emailLower)) {
             val resolved = ChunkCodec.normalizeUser(
                 UserProfile(
                     uid = uid,
                     email = email,
                     displayName = fallbackName.ifBlank { email.substringBefore("@") },
-                    role = if (emailLower == MovizNowFirebase.OWNER_EMAIL) "owner" else "admin",
+                    role = if (MovizNowFirebase.isOwnerEmail(emailLower)) "owner" else "admin",
                     status = "active",
                     expiryDate = "Lifetime"
                 )
@@ -351,7 +351,7 @@ class AdminRepository {
             email = email,
             displayName = fallbackName.ifBlank { email.substringBefore("@") },
             role = when {
-                emailLower == MovizNowFirebase.OWNER_EMAIL -> "owner"
+                MovizNowFirebase.isOwnerEmail(emailLower) -> "owner"
                 MovizNowFirebase.ADMIN_EMAILS.contains(emailLower) -> "admin"
                 else -> "user"
             },
@@ -454,7 +454,16 @@ class AdminRepository {
         val now = System.currentTimeMillis()
         if (cacheOnly || (!manual && !forceFull && cachedRaw.isNotEmpty())) {
             val cachedUsers = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids) }
-                .sortedByDescending { it.lastActive ?: it.createdAt }
+                .sortedWith(
+                    compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive) }
+                        .thenByDescending {
+                            maxOf(
+                                ChunkCodec.parseVersionTime(it.lastActive),
+                                ChunkCodec.parseVersionTime(it.updatedAt)
+                            ).takeIf { ms -> ms > 0L } ?: ChunkCodec.parseVersionTime(it.createdAt)
+                        }
+                        .thenByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                )
             return@withContext DeltaUsersResult(
                 users = cachedUsers,
                 fromCache = true,
@@ -554,7 +563,16 @@ class AdminRepository {
         LocalAdminCache.lastUsersRefreshAt = now
 
         val usersList = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids) }
-            .sortedByDescending { it.lastActive ?: it.createdAt }
+            .sortedWith(
+                compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive) }
+                    .thenByDescending {
+                        maxOf(
+                            ChunkCodec.parseVersionTime(it.lastActive),
+                            ChunkCodec.parseVersionTime(it.updatedAt)
+                        ).takeIf { ms -> ms > 0L } ?: ChunkCodec.parseVersionTime(it.createdAt)
+                    }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+            )
         val changedUsersList = usersList.filter { it.uid in changedUids }
         DeltaUsersResult(
             users = usersList,
@@ -855,9 +873,9 @@ class AdminRepository {
             favorites = (data["favorites"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             clickHistory = clickList,
             webClickHistory = webClickList,
-            createdAt = data["createdAt"]?.toString().orEmpty(),
-            updatedAt = data["updatedAt"]?.toString(),
-            lastActive = data["lastActive"]?.toString(),
+            createdAt = ChunkCodec.normalizeTimestampString(data["createdAt"]).orEmpty(),
+            updatedAt = ChunkCodec.normalizeTimestampString(data["updatedAt"]),
+            lastActive = ChunkCodec.normalizeTimestampString(data["lastActive"]),
             sessionsCount = (data["sessionsCount"] as? Number)?.toInt() ?: 0,
             timeSpent = (data["timeSpent"] as? Number)?.toLong() ?: 0L,
             fcmToken = data["fcmToken"]?.toString(),
@@ -1181,7 +1199,7 @@ class AdminRepository {
                     comment = d.getString("comment").orEmpty(),
                     createdAt = d.getString("createdAt").orEmpty()
                 )
-            }.sortedByDescending { it.createdAt }
+            }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
         } catch (_: Exception) {
             emptyList()
         }
@@ -1678,8 +1696,27 @@ class AdminRepository {
         val updatedRole: String? = null,
         val updatedStatus: String? = null,
         val updatedExpiryDate: String? = null,
-        val updatedPhone: String? = null
+        val updatedPhone: String? = null,
+        val notificationWarning: String? = null
     )
+
+    private fun extractOrderNotifyWarning(res: Result<org.json.JSONObject>): String? {
+        if (res.isFailure) {
+            return res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "Notification request failed"
+        }
+        val json = res.getOrNull() ?: return null
+        val ok = json.optBoolean("success", true)
+        val fcmErr = json.optString("fcmError").takeIf { it.isNotBlank() && it != "null" }
+        val emailErr = json.optString("emailError").takeIf { it.isNotBlank() && it != "null" }
+        val topErr = json.optString("error").takeIf { it.isNotBlank() && it != "null" }
+        if (!ok && topErr != null) return topErr
+        val parts = mutableListOf<String>()
+        if (fcmErr != null) parts.add("FCM: $fcmErr")
+        if (emailErr != null) parts.add("Email: $emailErr")
+        if (parts.isNotEmpty()) return parts.joinToString(" | ")
+        if (!ok) return "Notification delivery failed"
+        return null
+    }
 
     @Suppress("UNCHECKED_CAST")
     suspend fun updateOrderStatusOnUser(
@@ -1849,20 +1886,37 @@ class AdminRepository {
             runCatching { toggleWhitelistPhone(finalPhone, userId, true) }
         }
 
+        var notifyWarning: String? = null
         if (normalizedNewStatus == "approved" || normalizedNewStatus == "declined") {
             val emailExpiry = if (normalizedNewStatus == "approved" && orderType.equals("membership", ignoreCase = true)) {
                 computedExpiry ?: data["expiryDate"]?.toString()
             } else {
                 null
             }
-            ApiClient.notifyOrderApproved(userId, orderId, orderType, emailExpiry, orderStatus = normalizedNewStatus)
+            val resolvedEmail = data["email"]?.toString()?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com") }
+            val resolvedName = data["displayName"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            val cachedSmtp = runCatching {
+                LocalAdminCache.loadAppSettingsRaw()?.let { parseAppSettingsFromData(it).emailSettings }
+            }.getOrNull()
+            val notifyRes = ApiClient.notifyOrderApproved(
+                userId = userId,
+                orderId = orderId,
+                orderType = orderType,
+                newExpiryDate = emailExpiry,
+                orderStatus = normalizedNewStatus,
+                userEmail = resolvedEmail,
+                userDisplayName = resolvedName,
+                smtpSettings = cachedSmtp
+            )
+            notifyWarning = extractOrderNotifyWarning(notifyRes)
         }
 
         return OrderStatusUpdateResult(
             updatedRole = updates["role"]?.toString() ?: data["role"]?.toString(),
             updatedStatus = updates["status"]?.toString() ?: data["status"]?.toString(),
             updatedExpiryDate = computedExpiry ?: data["expiryDate"]?.toString(),
-            updatedPhone = finalPhone
+            updatedPhone = finalPhone,
+            notificationWarning = notifyWarning
         )
     }
 
@@ -1875,7 +1929,7 @@ class AdminRepository {
         senderBank: String?,
         months: Int,
         status: String
-    ) {
+    ): String? {
         val userRef = db.collection("users").document(userId)
         val snap = userRef.get().await()
         val data = snap.data ?: throw Exception("User not found")
@@ -1947,15 +2001,26 @@ class AdminRepository {
             }
         }
         val normNext = status.trim().lowercase()
+        var notifyWarning: String? = null
         if ((normNext == "approved" || normNext == "declined") && normNext != prevOrderStatus) {
-            ApiClient.notifyOrderApproved(
+            val resolvedEmail = data["email"]?.toString()?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com") }
+            val resolvedName = data["displayName"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            val cachedSmtp = runCatching {
+                LocalAdminCache.loadAppSettingsRaw()?.let { parseAppSettingsFromData(it).emailSettings }
+            }.getOrNull()
+            val notifyRes = ApiClient.notifyOrderApproved(
                 userId = userId,
                 orderId = orderId,
                 orderType = editedOrderType,
                 newExpiryDate = if (normNext == "approved") data["expiryDate"]?.toString() else null,
-                orderStatus = normNext
+                orderStatus = normNext,
+                userEmail = resolvedEmail,
+                userDisplayName = resolvedName,
+                smtpSettings = cachedSmtp
             )
+            notifyWarning = extractOrderNotifyWarning(notifyRes)
         }
+        return notifyWarning
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -2223,7 +2288,7 @@ class AdminRepository {
 
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                resolvedDocId to mapOf("updatedAt" to ChunkCodec.getNowPktIso(), "count" to currentCount)
+                resolvedDocId to mapOf("updatedAt" to ChunkCodec.getNowUtcIso(), "count" to currentCount)
             ),
             SetOptions.merge()
         ).await()
@@ -2256,7 +2321,7 @@ class AdminRepository {
 
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                matchingDoc.id to mapOf("updatedAt" to ChunkCodec.getNowPktIso(), "count" to currentCount)
+                matchingDoc.id to mapOf("updatedAt" to ChunkCodec.getNowUtcIso(), "count" to currentCount)
             ),
             SetOptions.merge()
         ).await()
@@ -2463,10 +2528,10 @@ class AdminRepository {
             mapOf("items" to mapOf(id to payload), "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
-        val pktVer = ChunkCodec.getNewerPktIso()
+        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to pktVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -2491,10 +2556,10 @@ class AdminRepository {
             mapOf("items" to itemsMap, "updatedAt" to ChunkCodec.getNowUtcIso()),
             SetOptions.merge()
         ).await()
-        val pktVer = ChunkCodec.getNewerPktIso()
+        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to pktVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -2509,10 +2574,10 @@ class AdminRepository {
                 db.collection("collection_chunks").document(doc.id).update("items.$id", FieldValue.delete()).await()
             }
         }
-        val pktVer = ChunkCodec.getNewerPktIso()
+        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to pktVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -2597,8 +2662,8 @@ class AdminRepository {
                 batch.set(docRef, mapOf("items" to itemsMap, "updatedAt" to ChunkCodec.getNowUtcIso()))
                 opCount++
 
-                val nextPkt = ChunkCodec.getNewerPktIso(currentMeta[cid])
-                metaUpdates[cid] = mapOf("updatedAt" to nextPkt, "count" to itemsMap.size)
+                val nextUtc = ChunkCodec.getNewerUtcIso(currentMeta[cid])
+                metaUpdates[cid] = mapOf("updatedAt" to nextUtc, "count" to itemsMap.size)
                 nextCachedChunks[cid] = itemsMap.toMutableMap()
             }
 
@@ -2611,7 +2676,7 @@ class AdminRepository {
                     nextCachedChunks.remove(oldCid)
                 }
             }
-            val nextGlobal = ChunkCodec.getNewerPktIso(currentMeta["lastGlobalUpdate"])
+            val nextGlobal = ChunkCodec.getNewerUtcIso(currentMeta["lastGlobalUpdate"])
             metaUpdates["lastGlobalUpdate"] = nextGlobal
         } else {
             finalContentOut.addAll(allContent)
@@ -2680,8 +2745,8 @@ class AdminRepository {
                 opCount++
             }
 
-            val nextMetaPkt = ChunkCodec.getNewerPktIso(currentMeta["metadata"])
-            metaUpdates["metadata"] = mapOf("updatedAt" to nextMetaPkt)
+            val nextMetaUtc = ChunkCodec.getNewerUtcIso(currentMeta["metadata"])
+            metaUpdates["metadata"] = mapOf("updatedAt" to nextMetaUtc)
         }
 
         if (commitCollections) {
@@ -2712,8 +2777,8 @@ class AdminRepository {
             )
             opCount++
 
-            val nextColPkt = ChunkCodec.getNewerPktIso(currentMeta["collections"])
-            metaUpdates["collections"] = mapOf("updatedAt" to nextColPkt, "latestChunkId" to "collection_chunk_0")
+            val nextColUtc = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
+            metaUpdates["collections"] = mapOf("updatedAt" to nextColUtc, "latestChunkId" to "collection_chunk_0")
             metaUpdates["collections_version"] = System.currentTimeMillis()
         }
 
@@ -2798,7 +2863,7 @@ class AdminRepository {
         val resolvedEmail = preResolvedEmail.ifBlank {
             existingUserSnap?.getString("email")?.trim().orEmpty().lowercase()
         }
-        val isOwner = resolvedEmail.equals(MovizNowFirebase.OWNER_EMAIL, ignoreCase = true)
+        val isOwner = MovizNowFirebase.isOwnerEmail(resolvedEmail)
 
         // 1. Read any legacy standalone fcm_tokens/{uid} doc only to rescue unmigrated slots before deleting it
         val directDocRef = db.collection("fcm_tokens").document(uid)
@@ -2895,7 +2960,7 @@ class AdminRepository {
 
                     val entryUid = entry["u"]?.toString()?.trim().orEmpty()
                     val entryEmail = entry["e"]?.toString()?.trim()?.lowercase().orEmpty()
-                    val matchesThisAdmin = tKey == cleanToken || entryUid == uid || (isOwner && entryEmail == MovizNowFirebase.OWNER_EMAIL)
+                    val matchesThisAdmin = tKey == cleanToken || entryUid == uid || (isOwner && entryEmail == resolvedEmail)
 
                     if (matchesThisAdmin) {
                         val existingW = entry["w"]?.toString()?.trim().orEmpty()
@@ -3154,7 +3219,7 @@ class AdminRepository {
                 buttonUrl = doc.getString("buttonUrl"),
                 createdAt = doc.getString("createdAt").orEmpty()
             )
-        }.sortedByDescending { it.createdAt }
+        }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
         LocalAdminCache.saveNotificationTemplates(sorted)
         sorted
     }

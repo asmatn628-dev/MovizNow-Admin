@@ -336,12 +336,12 @@ fun ExpiryDateSettingField(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = normPreview?.take(10) ?: expiryInput,
+                        text = ChunkCodec.formatExpiryDisplay(normPreview, expiryInput),
                         color = MovizColors.TextMuted,
                         fontSize = 11.sp
                     )
                     Text(
-                        text = if (isExp) "EXPIRED" else "ACTIVE UNTIL 23:59 PKT",
+                        text = if (isExp) "EXPIRED" else "ACTIVE",
                         color = if (isExp) MovizColors.Red else MovizColors.Emerald,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold

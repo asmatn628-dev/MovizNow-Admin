@@ -487,7 +487,10 @@ object ApiClient {
         orderId: String,
         orderType: String,
         newExpiryDate: String?,
-        orderStatus: String = "approved"
+        orderStatus: String = "approved",
+        userEmail: String? = null,
+        userDisplayName: String? = null,
+        smtpSettings: EmailSettings? = null
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("userId", userId)
@@ -495,6 +498,24 @@ object ApiClient {
             put("orderType", orderType)
             put("orderStatus", orderStatus)
             if (!newExpiryDate.isNullOrBlank()) put("newExpiryDate", newExpiryDate)
+            if (!userEmail.isNullOrBlank()) put("userEmail", userEmail.trim())
+            if (!userDisplayName.isNullOrBlank()) put("userDisplayName", userDisplayName.trim())
+            if (smtpSettings != null) {
+                put(
+                    "smtpSettings",
+                    JSONObject().apply {
+                        put("resendApiKey", smtpSettings.resendApiKey)
+                        put("emailProvider", smtpSettings.emailProvider)
+                        put("smtpHost", smtpSettings.smtpHost)
+                        put("smtpPort", smtpSettings.smtpPort)
+                        put("smtpUser", smtpSettings.smtpUser)
+                        put("smtpPass", smtpSettings.smtpPass)
+                        put("smtpSecure", smtpSettings.smtpSecure)
+                        put("senderName", smtpSettings.senderName)
+                        put("senderEmail", smtpSettings.senderEmail)
+                    }
+                )
+            }
         }
         return postJson("/api/notifications/notify-order-approved", payload)
     }

@@ -142,6 +142,7 @@ private enum class UserFilter(val label: String) {
 private enum class UserSort(val label: String) {
     CREATED("Created"),
     LAST_ACTIVE("Last Active"),
+    UPDATED("Updated"),
     EXPIRY("Expiry"),
     NAME("Name A-Z")
 }
@@ -228,6 +229,14 @@ fun UsersScreen(
     var langFilter by remember { mutableStateOf("all") } // all | en | ur | ur-roman | not_set
     var hideAnonymousInvalid by remember { mutableStateOf(true) }
     var pendingSyncContactUser by remember { mutableStateOf<UserProfile?>(null) }
+    var nowTickMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000L)
+            nowTickMs = System.currentTimeMillis()
+        }
+    }
 
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -272,7 +281,8 @@ fun UsersScreen(
         activeSort,
         langFilter,
         hideAnonymousInvalid,
-        state.managedByFilterUid
+        state.managedByFilterUid,
+        nowTickMs
     ) {
         val q = searchQuery.trim().lowercase()
         val list = state.users.filter { u ->
@@ -318,9 +328,33 @@ fun UsersScreen(
             matchManager && matchLang && matchesFilter && matchesQuery
         }
         when (activeSort) {
-            UserSort.CREATED -> list.sortedByDescending { it.createdAt }
-            UserSort.LAST_ACTIVE -> list.sortedByDescending { it.lastActive.orEmpty() }
-            UserSort.EXPIRY -> list.sortedBy { it.expiryDate ?: "9999" }
+            UserSort.CREATED -> list.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+            UserSort.LAST_ACTIVE -> list.sortedWith(
+                compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive, nowTickMs) }
+                    .thenByDescending {
+                        ChunkCodec.parseVersionTime(it.lastActive).takeIf { ms -> ms > 0L }
+                            ?: ChunkCodec.parseVersionTime(it.updatedAt)
+                    }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.updatedAt) }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+            )
+            UserSort.UPDATED -> list.sortedWith(
+                compareByDescending<UserProfile> {
+                    maxOf(
+                        ChunkCodec.parseVersionTime(it.updatedAt),
+                        ChunkCodec.parseVersionTime(it.lastActive)
+                    )
+                }
+                    .thenByDescending { ChunkCodec.isUserOnline(it.lastActive, nowTickMs) }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+            )
+            UserSort.EXPIRY -> list.sortedBy { u ->
+                when {
+                    u.role == "owner" || u.expiryDate.equals("Lifetime", ignoreCase = true) -> Long.MAX_VALUE - 1
+                    u.expiryDate.isNullOrBlank() || u.expiryDate == "null" -> Long.MAX_VALUE
+                    else -> ChunkCodec.parseVersionTime(u.expiryDate).takeIf { it > 0L } ?: Long.MAX_VALUE - 2
+                }
+            }
             UserSort.NAME -> list.sortedBy { it.effectiveName.lowercase() }
         }
     }
@@ -337,7 +371,7 @@ fun UsersScreen(
                 // Web-Parity KPI Summary Strip
                 val nonDeleted = remember(state.users) { state.users.filter { it.status != "deleted" } }
                 val activeCount = remember(nonDeleted) { nonDeleted.count { it.status == "active" } }
-                val onlineCount = remember(nonDeleted) { nonDeleted.count { ChunkCodec.isUserOnline(it.lastActive) } }
+                val onlineCount = remember(nonDeleted, nowTickMs) { nonDeleted.count { ChunkCodec.isUserOnline(it.lastActive, nowTickMs) } }
                 val expiredCount = remember(nonDeleted) { nonDeleted.count { it.status == "expired" } }
                 val pendingCount = remember(nonDeleted) { nonDeleted.count { it.status == "pending" } }
                 val fcmReadyCount = remember(nonDeleted) { nonDeleted.count { it.fcmStatus == FcmStatus.ACTIVE } }
@@ -757,6 +791,7 @@ fun UsersScreen(
                 UserAdminCard(
                     user = user,
                     usersById = usersById,
+                    nowTickMs = nowTickMs,
                     hasPending = state.pendingUserUpdates.containsKey(user.uid),
                     selectionMode = selectionMode || selectedUids.isNotEmpty(),
                     isSelected = selectedUids.contains(user.uid),
@@ -1185,6 +1220,7 @@ private fun UsersScreenModals(
 private fun UserAdminCard(
     user: UserProfile,
     usersById: Map<String, UserProfile>,
+    nowTickMs: Long,
     hasPending: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
@@ -1203,8 +1239,8 @@ private fun UserAdminCard(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    val isOnline = remember(user.lastActive) { ChunkCodec.isUserOnline(user.lastActive) }
-    val formattedLastActive = remember(user.lastActive) { ChunkCodec.formatRelativeTime(user.lastActive) }
+    val isOnline = remember(user.lastActive, nowTickMs) { ChunkCodec.isUserOnline(user.lastActive, nowTickMs) }
+    val formattedLastActive = remember(user.lastActive, nowTickMs) { ChunkCodec.formatRelativeTime(user.lastActive) }
     val avatarRequest = remember(user.photoURL, context) {
         user.photoURL?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)

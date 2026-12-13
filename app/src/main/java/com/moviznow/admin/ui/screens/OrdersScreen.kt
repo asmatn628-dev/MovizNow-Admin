@@ -359,7 +359,7 @@ fun OrdersScreen(
                                     )
                                     if (order.createdAt.isNotBlank()) {
                                         Text(
-                                            text = order.createdAt.take(16).replace("T", " "),
+                                            text = ChunkCodec.formatLocalDateTime(order.createdAt),
                                             color = MovizColors.TextMuted,
                                             fontSize = 10.sp
                                         )
@@ -553,7 +553,7 @@ fun OrdersScreen(
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text("CREATED", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     Text(
-                                        target.createdAt.take(16).replace("T", " ").ifBlank { "N/A" },
+                                        ChunkCodec.formatLocalDateTime(target.createdAt, fallback = "N/A"),
                                         color = MovizColors.TextSecondary,
                                         fontSize = 12.sp
                                     )

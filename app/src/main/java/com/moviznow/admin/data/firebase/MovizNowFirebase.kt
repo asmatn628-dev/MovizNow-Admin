@@ -22,6 +22,16 @@ object MovizNowFirebase {
 
     val OWNER_EMAIL = "asmatn628@gmail.com"
 
+    val OWNER_EMAILS = setOf(
+        "asmatn628@gmail.com",
+        "asmatullah9327@gmail.com"
+    )
+
+    fun isOwnerEmail(email: String?): Boolean {
+        val clean = email?.trim()?.lowercase().orEmpty()
+        return clean.isNotEmpty() && OWNER_EMAILS.contains(clean)
+    }
+
     val ADMIN_PHONES = setOf(
         "+923009327327",
         "+923006286280",

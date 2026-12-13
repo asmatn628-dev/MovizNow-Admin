@@ -178,9 +178,9 @@ fun NotificationsScreen(
         if (targetType == "specific") totalEligibleEmailCount else totalEligibleEmailCount.coerceAtMost(50)
     }
 
-    val todayPrefix = remember { ChunkCodec.getNowUtcIso().take(10) }
-    val sentTodayCount = remember(state.notificationHistory, todayPrefix) {
-        state.notificationHistory.count { it.createdAt.startsWith(todayPrefix) }
+    val sentTodayCount = remember(state.notificationHistory) {
+        val nowMs = System.currentTimeMillis()
+        state.notificationHistory.count { ChunkCodec.isSameLocalDay(it.createdAt, nowMs) }
     }
     val filteredHistory = remember(state.notificationHistory, historySearch, historyAudienceFilter) {
         val q = historySearch.trim().lowercase(Locale.US)
@@ -726,7 +726,7 @@ fun NotificationsScreen(
                                     Text(notif.body, color = MovizColors.TextSecondary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         buildString {
-                                            append(notif.createdAt.take(16).replace("T", " "))
+                                            append(ChunkCodec.formatLocalDateTime(notif.createdAt))
                                             if (notif.createdBy.isNotBlank()) append(" • By ${notif.createdBy}")
                                             if (notif.targetUserIds.isNotEmpty()) append(" • ${notif.targetUserIds.size} user(s)")
                                         },
@@ -869,7 +869,7 @@ fun NotificationsScreen(
                         )
                     }
                     Text(
-                        "Sent: ${item.createdAt.take(19).replace("T", " ")}${if (item.createdBy.isNotBlank()) " by ${item.createdBy}" else ""}",
+                        "Sent: ${ChunkCodec.formatLocalDateTime(item.createdAt)}${if (item.createdBy.isNotBlank()) " by ${item.createdBy}" else ""}",
                         color = MovizColors.TextMuted,
                         fontSize = 11.sp
                     )
