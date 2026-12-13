@@ -497,7 +497,10 @@ fun RequestsAndReportsScreen(
                         }
                     }
                 } else {
-                    items(filteredReports, key = { "${it.userId}_${it.id}" }) { rep ->
+                    items(filteredReports, key = { "${it.userId}_${it.clid.ifBlank { it.id }}" }) { rep ->
+                        val reportKeySuffix = rep.clid.ifBlank { rep.id }
+                        val platLabel = if (rep.platform.equals("a", ignoreCase = true) || rep.platform.equals("android", ignoreCase = true)) "ANDROID" else "WEB"
+                        val platColor = if (platLabel == "ANDROID") MovizColors.Emerald else MovizColors.Sky
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MovizColors.BgSurface,
@@ -511,10 +514,12 @@ fun RequestsAndReportsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(rep.contentTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    StatusBadge(text = platLabel, color = platColor)
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     StatusBadge(text = rep.status.uppercase(), color = statusColor(rep.status))
                                     LoadingIconButton(
                                         onClick = { onDeleteReport(rep) },
-                                        isLoading = "rep_del_${rep.id}" in state.busyActionKeys,
+                                        isLoading = "rep_del_$reportKeySuffix" in state.busyActionKeys,
                                         spinnerSize = 14.dp,
                                         spinnerColor = MovizColors.Red,
                                         modifier = Modifier.size(28.dp)
@@ -530,17 +535,21 @@ fun RequestsAndReportsScreen(
                                 if (!rep.reason.isNullOrBlank()) {
                                     Text("Reason: ${rep.reason}", color = MovizColors.Amber, fontSize = 11.sp)
                                 }
-                                Text(rep.linkUrl, color = MovizColors.TextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (rep.linkUrl.isNotBlank()) {
+                                    Text(rep.linkUrl, color = MovizColors.TextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    LoadingOutlinedButton(
-                                        onClick = { onCheckLinkHealth(rep.linkUrl) },
-                                        isLoading = "check_link_${rep.linkUrl}" in state.busyActionKeys,
-                                        loadingText = "Checking..."
-                                    ) {
-                                        Text("Check", fontSize = 11.sp)
+                                    if (rep.linkUrl.isNotBlank()) {
+                                        LoadingOutlinedButton(
+                                            onClick = { onCheckLinkHealth(rep.linkUrl) },
+                                            isLoading = "check_link_${rep.linkUrl}" in state.busyActionKeys,
+                                            loadingText = "Checking..."
+                                        ) {
+                                            Text("Check", fontSize = 11.sp)
+                                        }
                                     }
                                     OutlinedButton(onClick = { fixingReport = rep }) {
                                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(13.dp))
@@ -556,7 +565,7 @@ fun RequestsAndReportsScreen(
                                     if (rep.status == "pending") {
                                         LoadingButton(
                                             onClick = { onResolveReport(rep) },
-                                            isLoading = "rep_res_${rep.id}" in state.busyActionKeys,
+                                            isLoading = "rep_res_$reportKeySuffix" in state.busyActionKeys,
                                             loadingText = "Resolving...",
                                             colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                                         ) {

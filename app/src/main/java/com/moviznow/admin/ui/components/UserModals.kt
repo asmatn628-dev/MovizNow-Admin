@@ -714,9 +714,10 @@ fun UserViewModal(
                                                 Text("No web clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
                                             } else {
                                                 webList.forEach { ch ->
+                                                    val displayTitle = contentById[ch.id]?.title?.takeIf { it.isNotBlank() } ?: ch.title
                                                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                            Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Text("• $displayTitle", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                             StatusBadge(text = "${ch.clicks}x", color = MovizColors.Sky)
                                                         }
                                                         if (ch.links.isNotEmpty()) {
@@ -742,9 +743,10 @@ fun UserViewModal(
                                                 Text("No Android clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
                                             } else {
                                                 androidList.forEach { ch ->
+                                                    val displayTitle = contentById[ch.id]?.title?.takeIf { it.isNotBlank() } ?: ch.title
                                                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                            Text("• ${ch.title}", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Text("• $displayTitle", color = MovizColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                             StatusBadge(text = "${ch.clicks}x", color = MovizColors.Emerald)
                                                         }
                                                         if (ch.links.isNotEmpty()) {
@@ -770,8 +772,10 @@ fun UserViewModal(
                                         if (user.reportedLinks.isEmpty()) {
                                             Text("No reported links", color = MovizColors.TextMuted, fontSize = 11.sp)
                                         } else {
-                                            user.reportedLinks.take(15).forEach { rl ->
-                                                Text("• ${rl.contentTitle} - ${rl.linkName} [${rl.status.uppercase()}]", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                            user.reportedLinks.take(15).forEach { rawRl ->
+                                                val rl = ChunkCodec.hydrateReportedLink(rawRl, contentById)
+                                                val platTag = if (rl.platform.equals("a", ignoreCase = true)) "A" else "W"
+                                                Text("• [${platTag}] ${rl.contentTitle} - ${rl.linkName} [${rl.status.uppercase()}]", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                             }
                                         }
                                     }
@@ -1772,6 +1776,7 @@ fun UserDataFieldsViewModal(
                                         w.title.trim().equals(legacy.title.trim(), ignoreCase = true)
                                 }
                             }
+                            val modalContentById = remember(allContent) { allContent.associateBy { it.id } }
                             val modalWebList = (user.webClickHistory + modalLegacyWeb).take(5)
                             val modalAndroidList = user.clickHistory.filter { !it.platform.equals("web", ignoreCase = true) }.take(5)
                             Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
@@ -1784,10 +1789,11 @@ fun UserDataFieldsViewModal(
                                         Text("No web clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
                                     } else {
                                         modalWebList.forEach { ch ->
+                                            val displayTitle = modalContentById[ch.id]?.title?.takeIf { it.isNotBlank() } ?: ch.title
                                             val linksSuffix = if (ch.links.isNotEmpty()) {
                                                 " — " + ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
                                             } else ""
-                                            Text("• ${ch.title} (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                            Text("• $displayTitle (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                         }
                                     }
                                 }
@@ -1802,10 +1808,11 @@ fun UserDataFieldsViewModal(
                                         Text("No Android clicks recorded", color = MovizColors.TextMuted, fontSize = 11.sp)
                                     } else {
                                         modalAndroidList.forEach { ch ->
+                                            val displayTitle = modalContentById[ch.id]?.title?.takeIf { it.isNotBlank() } ?: ch.title
                                             val linksSuffix = if (ch.links.isNotEmpty()) {
                                                 " — " + ch.links.entries.joinToString(", ") { (k, v) -> "$k ($v)" }
                                             } else ""
-                                            Text("• ${ch.title} (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                            Text("• $displayTitle (${ch.clicks}x)$linksSuffix", color = MovizColors.TextSecondary, fontSize = 11.sp)
                                         }
                                     }
                                 }

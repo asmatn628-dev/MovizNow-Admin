@@ -762,21 +762,13 @@ class AdminRepository {
             )
         } ?: emptyList()
 
+        val userDisplayName = data["displayName"]?.toString() ?: "User"
         val reportedList = (data["reported_links"] as? List<*>)?.mapNotNull { item ->
-            val m = item as? Map<*, *> ?: return@mapNotNull null
-            ReportedLinkRecord(
-                id = m["id"]?.toString() ?: UUID.randomUUID().toString(),
+            ChunkCodec.parseReportedLinkEntry(
+                raw = item,
                 userId = uid,
-                userName = data["displayName"]?.toString() ?: "User",
-                contentId = m["contentId"]?.toString().orEmpty(),
-                contentTitle = m["contentTitle"]?.toString().orEmpty(),
-                contentType = m["contentType"]?.toString() ?: "movie",
-                linkId = m["linkId"]?.toString().orEmpty(),
-                linkName = m["linkName"]?.toString().orEmpty(),
-                linkUrl = m["linkUrl"]?.toString().orEmpty(),
-                reason = m["reason"]?.toString(),
-                status = m["status"]?.toString() ?: "pending",
-                createdAt = m["createdAt"]?.toString().orEmpty()
+                userName = userDisplayName,
+                fallbackPlatform = "w"
             )
         } ?: emptyList()
 
@@ -905,22 +897,39 @@ class AdminRepository {
 
         when (raw) {
             is String -> {
-                label = raw.trim()
+                val compact = ChunkCodec.parseCompactClickString(raw)
+                if (compact != null) {
+                    id = compact.first
+                    explicitClicks = compact.second
+                    links.putAll(compact.third)
+                    explicitTitle = id
+                } else {
+                    label = raw.trim()
+                }
             }
             is Map<*, *> -> {
-                id = raw["id"]?.toString()?.trim()?.ifBlank { "unknown" } ?: "unknown"
-                label = raw["label"]?.toString()?.trim().orEmpty()
-                explicitTitle = (raw["t"] ?: raw["title"])?.toString()?.trim().orEmpty()
-                val rawClicks = ((raw["c"] ?: raw["clicks"]) as? Number)?.toInt()
-                if (rawClicks != null && rawClicks > 0) {
-                    explicitClicks = rawClicks
-                }
-                val rawLinks = (raw["l"] ?: raw["links"]) as? Map<*, *>
-                rawLinks?.forEach { (k, v) ->
-                    val name = k?.toString()?.trim().orEmpty()
-                    val cnt = (v as? Number)?.toInt() ?: 0
-                    if (name.isNotBlank() && cnt > 0) {
-                        links[name] = cnt
+                val compactStr = (raw["Id"] ?: raw["ID"])?.toString()?.trim().orEmpty()
+                val compact = if (compactStr.isNotBlank()) ChunkCodec.parseCompactClickString(compactStr) else null
+                if (compact != null) {
+                    id = compact.first
+                    explicitClicks = compact.second
+                    links.putAll(compact.third)
+                    explicitTitle = (raw["t"] ?: raw["title"])?.toString()?.trim().orEmpty().ifBlank { id }
+                } else {
+                    id = raw["id"]?.toString()?.trim()?.ifBlank { "unknown" } ?: "unknown"
+                    label = raw["label"]?.toString()?.trim().orEmpty()
+                    explicitTitle = (raw["t"] ?: raw["title"])?.toString()?.trim().orEmpty()
+                    val rawClicks = ((raw["c"] ?: raw["clicks"]) as? Number)?.toInt()
+                    if (rawClicks != null && rawClicks > 0) {
+                        explicitClicks = rawClicks
+                    }
+                    val rawLinks = (raw["l"] ?: raw["links"]) as? Map<*, *>
+                    rawLinks?.forEach { (k, v) ->
+                        val name = k?.toString()?.trim().orEmpty()
+                        val cnt = (v as? Number)?.toInt() ?: 0
+                        if (name.isNotBlank() && cnt > 0) {
+                            links[name] = cnt
+                        }
                     }
                 }
                 lastClickedAt = (raw["ts"] ?: raw["lastClickedAt"])?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
@@ -966,6 +975,9 @@ class AdminRepository {
             }
         }
 
+        if (title.isBlank() && id != "unknown") {
+            title = id
+        }
         if (title.isBlank()) return null
         if (clicks <= 0) clicks = 1
         val resolvedPlatform = rawPlatform.lowercase(Locale.ROOT).ifBlank { defaultPlatform.lowercase(Locale.ROOT) }
@@ -1278,11 +1290,16 @@ class AdminRepository {
                     if (touchesReports) {
                         val localList = (writeMap["reported_links"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
                         val serverList = (freshSnap.get("reported_links") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                        val localIds = localList.mapNotNull { it["id"]?.toString() }.toSet()
+                        fun reportIdentity(m: Map<String, Any?>): String? {
+                            val clid = (m["clid"] ?: m["CLID"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                            if (clid != null) return clid.lowercase(Locale.US)
+                            return m["id"]?.toString()?.trim()?.takeIf { it.isNotBlank() }?.lowercase(Locale.US)
+                        }
+                        val localKeys = localList.mapNotNull(::reportIdentity).toSet()
                         val merged = localList.toMutableList()
                         serverList.forEach { sItem ->
-                            val sid = sItem["id"]?.toString()
-                            if (sid != null && sid !in localIds) {
+                            val sid = reportIdentity(sItem)
+                            if (sid != null && sid !in localKeys) {
                                 merged.add(sItem)
                             }
                         }

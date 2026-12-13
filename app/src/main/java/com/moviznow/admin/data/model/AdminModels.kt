@@ -175,6 +175,7 @@ data class MovieRequestRecord(
 
 data class ReportedLinkRecord(
     val id: String = "",
+    val clid: String = "",
     val userId: String = "",
     val userName: String = "",
     val contentId: String = "",
@@ -185,7 +186,9 @@ data class ReportedLinkRecord(
     val linkUrl: String = "",
     val reason: String? = null,
     val status: String = "pending", // pending | resolved
-    val createdAt: String = ""
+    val platform: String = "w", // w | a
+    val createdAt: String = "",
+    val updatedAt: String = ""
 )
 
 data class LinkDef(

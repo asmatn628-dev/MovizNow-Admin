@@ -8,6 +8,7 @@ import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.LinkDef
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.TmdbSearchResult
 import com.moviznow.admin.data.model.TrailerItem
@@ -2565,5 +2566,184 @@ object ChunkCodec {
             }
         }
         return map
+    }
+
+    // ==================== COMPACT CLICK HISTORY & REPORTED LINKS HELPERS ====================
+
+    fun parseCompactClickString(rawStr: String): Triple<String, Int, LinkedHashMap<String, Int>>? {
+        val trimmed = rawStr.trim()
+        if (trimmed.isBlank()) return null
+        val match = Regex("""^([^:\s]+):(\d+)(?::(.*))?$""").find(trimmed) ?: return null
+        val id = match.groupValues[1].trim().ifBlank { "unknown" }
+        val clicks = (match.groupValues[2].toIntOrNull() ?: 1).coerceAtLeast(1)
+        val linksStr = match.groupValues[3].trim()
+        val links = linkedMapOf<String, Int>()
+        if (linksStr.isNotBlank()) {
+            linksStr.split(",").forEach { token ->
+                val part = token.trim()
+                if (part.isBlank()) return@forEach
+                val lastColon = part.lastIndexOf(':')
+                if (lastColon > 0 && lastColon < part.length - 1) {
+                    val linkName = part.substring(0, lastColon).trim()
+                    val cnt = part.substring(lastColon + 1).trim().toIntOrNull()
+                    if (linkName.isNotBlank() && cnt != null && cnt > 0) {
+                        links[linkName] = (links[linkName] ?: 0) + cnt
+                    } else {
+                        links[part] = (links[part] ?: 0) + 1
+                    }
+                } else {
+                    links[part] = (links[part] ?: 0) + 1
+                }
+            }
+        }
+        return Triple(id, clicks, links)
+    }
+
+    fun normalizeReportPlatform(raw: String?, fallback: String = "w"): String {
+        val norm = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        return when (norm) {
+            "w", "web" -> "w"
+            "a", "android" -> "a"
+            else -> if (fallback.equals("a", ignoreCase = true) || fallback.equals("android", ignoreCase = true)) "a" else "w"
+        }
+    }
+
+    fun parseLinkTagSeriesInfo(linkTag: String): Triple<Int?, Int?, String> {
+        val clean = linkTag.trim()
+        val match = Regex("""^S(\d+)(?:E(\d+))?(?:\s*[•\- ]?\s*(.*))?$""", RegexOption.IGNORE_CASE).find(clean)
+            ?: return Triple(null, null, clean)
+        val seasonNum = match.groupValues[1].toIntOrNull()
+        val epNum = match.groupValues[2].toIntOrNull()
+        val rest = match.groupValues[3].trim()
+        return Triple(seasonNum, epNum, rest)
+    }
+
+    fun parseReportedLinkEntry(
+        raw: Any?,
+        userId: String = "",
+        userName: String = "User",
+        fallbackPlatform: String = "w"
+    ): ReportedLinkRecord? {
+        val m = raw as? Map<*, *> ?: return null
+        val rawClid = (m["clid"] ?: m["CLID"])?.toString()?.trim().orEmpty()
+        if (rawClid.isNotBlank()) {
+            val colonIdx = rawClid.indexOf(':')
+            val cid = if (colonIdx > 0) rawClid.substring(0, colonIdx).trim() else ""
+            val linkTag = if (colonIdx >= 0) rawClid.substring(colonIdx + 1).trim() else rawClid
+            val createdAt = (m["C"] ?: m["c"] ?: m["createdAt"])?.toString()?.trim().orEmpty()
+            val updatedAt = (m["U"] ?: m["u"] ?: m["updatedAt"])?.toString()?.trim().orEmpty().ifBlank { createdAt }
+            val spRaw = (m["sp"] ?: m["SP"])?.toString()?.trim().orEmpty()
+            val spParts = spRaw.split(":")
+            val statusRaw = (spParts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: m["status"]?.toString()).orEmpty()
+            val platRaw = spParts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: m["platform"]?.toString()
+            val status = statusRaw.trim().lowercase(Locale.US).ifBlank { "pending" }
+            val platform = normalizeReportPlatform(platRaw, fallbackPlatform)
+            val contentId = cid.ifBlank { m["contentId"]?.toString()?.trim().orEmpty() }
+            return ReportedLinkRecord(
+                id = m["id"]?.toString()?.trim().orEmpty().ifBlank { rawClid },
+                clid = rawClid,
+                userId = userId,
+                userName = userName,
+                contentId = contentId,
+                contentTitle = m["contentTitle"]?.toString()?.trim().orEmpty().ifBlank { contentId },
+                contentType = m["contentType"]?.toString()?.trim()?.ifBlank { "movie" } ?: "movie",
+                linkId = m["linkId"]?.toString()?.trim().orEmpty(),
+                linkName = linkTag.ifBlank { m["linkName"]?.toString()?.trim().orEmpty().ifBlank { "Link" } },
+                linkUrl = m["linkUrl"]?.toString()?.trim().orEmpty(),
+                reason = m["reason"]?.toString(),
+                status = status,
+                platform = platform,
+                createdAt = createdAt,
+                updatedAt = updatedAt
+            )
+        }
+
+        val contentId = m["contentId"]?.toString()?.trim().orEmpty()
+        val linkName = m["linkName"]?.toString()?.trim().orEmpty().ifBlank { "Link" }
+        val cleanCid = contentId.replace(":", "").ifBlank { "unknown" }
+        val cleanTag = linkName.replace(":", "-").ifBlank { "Link" }
+        val fallbackClid = "$cleanCid:$cleanTag"
+        val createdAt = m["createdAt"]?.toString()?.trim().orEmpty()
+        val updatedAt = m["updatedAt"]?.toString()?.trim().orEmpty().ifBlank { createdAt }
+        val status = m["status"]?.toString()?.trim()?.lowercase(Locale.US)?.ifBlank { "pending" } ?: "pending"
+        val platform = normalizeReportPlatform(m["platform"]?.toString(), fallbackPlatform)
+        return ReportedLinkRecord(
+            id = m["id"]?.toString()?.trim().orEmpty().ifBlank { fallbackClid },
+            clid = fallbackClid,
+            userId = userId,
+            userName = userName,
+            contentId = contentId,
+            contentTitle = m["contentTitle"]?.toString()?.trim().orEmpty().ifBlank { contentId },
+            contentType = m["contentType"]?.toString()?.trim()?.ifBlank { "movie" } ?: "movie",
+            linkId = m["linkId"]?.toString()?.trim().orEmpty(),
+            linkName = linkName,
+            linkUrl = m["linkUrl"]?.toString()?.trim().orEmpty(),
+            reason = m["reason"]?.toString(),
+            status = status,
+            platform = platform,
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    fun toFirestoreReportedLink(
+        report: ReportedLinkRecord,
+        overrideStatus: String? = null,
+        overrideUpdatedAt: String? = null
+    ): Map<String, Any> {
+        val cleanCid = report.contentId.trim().replace(":", "").ifBlank { "unknown" }
+        val cleanTag = report.linkName.trim().replace(":", "-").ifBlank { "Link" }
+        val clid = report.clid.trim().ifBlank { "$cleanCid:$cleanTag" }
+        val c = report.createdAt.trim().ifBlank { getNowUtcIso() }
+        val u = overrideUpdatedAt?.trim()?.takeIf { it.isNotBlank() } ?: report.updatedAt.trim().ifBlank { c }
+        val st = (overrideStatus ?: report.status).trim().lowercase(Locale.US).ifBlank { "pending" }
+        val plat = normalizeReportPlatform(report.platform, "w")
+        return mapOf(
+            "clid" to clid,
+            "C" to c,
+            "U" to u,
+            "sp" to "$st:$plat"
+        )
+    }
+
+    fun hydrateReportedLink(
+        report: ReportedLinkRecord,
+        contentById: Map<String, ContentItem>
+    ): ReportedLinkRecord {
+        val content = contentById[report.contentId] ?: return report
+        var resolvedLinkId = report.linkId
+        var resolvedLinkUrl = report.linkUrl
+        if (resolvedLinkUrl.isBlank()) {
+            val (seasonNum, epNum, qName) = parseLinkTagSeriesInfo(report.linkName)
+            val normQ = qName.lowercase(Locale.US)
+            fun findBestLink(list: List<LinkDef>): LinkDef? {
+                if (normQ.isBlank()) return list.firstOrNull()
+                return list.firstOrNull { it.name.trim().equals(qName, ignoreCase = true) }
+                    ?: list.firstOrNull { it.name.lowercase(Locale.US).contains(normQ) || normQ.contains(it.name.lowercase(Locale.US)) }
+            }
+            val matchedLink: LinkDef? = when {
+                content.type == "movie" -> findBestLink(content.movieLinks)
+                seasonNum != null && epNum != null -> {
+                    val season = content.seasons.find { it.seasonNumber == seasonNum }
+                    val ep = season?.episodes?.find { it.episodeNumber == epNum }
+                    ep?.let { findBestLink(it.links) }
+                }
+                seasonNum != null -> {
+                    val season = content.seasons.find { it.seasonNumber == seasonNum }
+                    if (season != null) findBestLink(season.zipLinks + season.mkvLinks) else null
+                }
+                else -> findBestLink(content.movieLinks + content.fullSeasonZip + content.fullSeasonMkv)
+            }
+            if (matchedLink != null) {
+                if (resolvedLinkId.isBlank()) resolvedLinkId = matchedLink.id
+                resolvedLinkUrl = matchedLink.url
+            }
+        }
+        return report.copy(
+            contentTitle = content.title,
+            contentType = content.type,
+            linkId = resolvedLinkId,
+            linkUrl = resolvedLinkUrl
+        )
     }
 }

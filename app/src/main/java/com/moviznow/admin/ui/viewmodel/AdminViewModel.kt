@@ -297,15 +297,22 @@ data class AdminUiState(
 
     val topClickedContent: List<AnalyticsClickStat>
         get() {
+            val contentTitleById = contentList.associate { it.id to it.title }
             val counts = linkedMapOf<String, AnalyticsClickStat>()
             val titleToKey = mutableMapOf<String, String>()
 
             fun accumulate(entries: List<ClickHistoryEntry>, defaultPlatform: String) {
                 entries.forEach { entry ->
-                    val cleanTitle = entry.title.trim()
+                    val cleanId = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
+                    val resolvedFromCatalog = cleanId?.let { contentTitleById[it] }?.trim()
+                    val cleanTitle = when {
+                        !resolvedFromCatalog.isNullOrBlank() -> resolvedFromCatalog
+                        entry.title.trim().isNotBlank() -> entry.title.trim()
+                        cleanId != null -> cleanId
+                        else -> ""
+                    }
                     if (cleanTitle.isBlank()) return@forEach
                     val normTitle = cleanTitle.lowercase(Locale.ROOT)
-                    val cleanId = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
                     val existingKey = cleanId?.let { id -> "id:$id".takeIf { counts.containsKey(it) } }
                         ?: titleToKey[normTitle]
                     val targetKey = existingKey ?: (cleanId?.let { "id:$it" } ?: "title:$normTitle")
@@ -325,6 +332,7 @@ data class AdminUiState(
                     } else {
                         val merged = existing.copy(
                             id = if (existing.id == "unknown" && cleanId != null) cleanId else existing.id,
+                            title = if (existing.title == existing.id && cleanTitle != existing.id) cleanTitle else existing.title,
                             clicks = existing.clicks + entry.clicks,
                             webClicks = existing.webClicks + (if (isWeb) entry.clicks else 0),
                             androidClicks = existing.androidClicks + (if (isWeb) 0 else entry.clicks),
@@ -351,26 +359,26 @@ data class AdminUiState(
 
     val topOpenedLinks: List<AnalyticsLinkStat>
         get() {
+            val contentTitleById = contentList.associate { it.id to it.title }
             val counts = linkedMapOf<String, AnalyticsLinkStat>()
             val titleToId = mutableMapOf<String, String>()
             users.forEach { u ->
                 (u.webClickHistory + u.clickHistory).forEach { entry ->
                     val cid = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
-                    val normTitle = entry.title.trim().lowercase(Locale.ROOT)
-                    if (cid != null && normTitle.isNotBlank()) {
-                        titleToId[normTitle] = cid
+                    val titleCandidate = (cid?.let { contentTitleById[it] } ?: entry.title).trim().lowercase(Locale.ROOT)
+                    if (cid != null && titleCandidate.isNotBlank()) {
+                        titleToId[titleCandidate] = cid
                     }
                 }
             }
 
             fun accumulateLinks(entries: List<ClickHistoryEntry>, defaultPlatform: String) {
                 entries.forEach { entry ->
-                    val cleanTitle = entry.title.trim()
-                    if (cleanTitle.isBlank()) return@forEach
-                    val normTitle = cleanTitle.lowercase(Locale.ROOT)
-                    val resolvedId = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
-                        ?: titleToId[normTitle]
-                        ?: "unknown"
+                    val rawCid = entry.id.trim().takeIf { it.isNotBlank() && it != "unknown" }
+                    val resolvedTitle = (rawCid?.let { contentTitleById[it] } ?: entry.title).trim().ifBlank { rawCid.orEmpty() }
+                    if (resolvedTitle.isBlank()) return@forEach
+                    val normTitle = resolvedTitle.lowercase(Locale.ROOT)
+                    val resolvedId = rawCid ?: titleToId[normTitle] ?: "unknown"
                     val isWeb = (entry.platform.ifBlank { defaultPlatform }).equals("web", ignoreCase = true)
                     val contentKey = if (resolvedId != "unknown") "id:$resolvedId" else "title:$normTitle"
                     entry.links.forEach { (rawLinkName, rawCount) ->
@@ -382,7 +390,7 @@ data class AdminUiState(
                             counts[fullKey] = AnalyticsLinkStat(
                                 key = fullKey,
                                 contentId = resolvedId,
-                                contentTitle = cleanTitle,
+                                contentTitle = resolvedTitle,
                                 linkName = cleanLink,
                                 opens = rawCount,
                                 webOpens = if (isWeb) rawCount else 0,
@@ -1037,10 +1045,10 @@ class AdminViewModel(
 
                 val derivedOrders = users.flatMap { it.orders }.sortedByDescending { it.createdAt }
                 val derivedRequests = aggregateMovieRequests(users)
+                val contentById = overlayed.content.associateBy { it.id }
                 val derivedReports = users.flatMap { u ->
                     u.reportedLinks.map { r ->
-                        val matchedContent = overlayed.content.find { it.id == r.contentId }
-                        if (matchedContent != null) r.copy(contentTitle = matchedContent.title) else r
+                        ChunkCodec.hydrateReportedLink(r, contentById)
                     }
                 }.sortedByDescending { it.createdAt }
 
@@ -1160,11 +1168,10 @@ class AdminViewModel(
                         _uiState.value.pendingUserUpdates
                     }
                     val mergedUsers = applyPendingUsersOverlay(delta.users, pending)
-                    val catalogContent = _uiState.value.contentList
+                    val catalogById = _uiState.value.contentList.associateBy { it.id }
                     val derivedReports = mergedUsers.flatMap { u ->
                         u.reportedLinks.map { r ->
-                            val matchedContent = catalogContent.find { c -> c.id == r.contentId }
-                            if (matchedContent != null) r.copy(contentTitle = matchedContent.title) else r
+                            ChunkCodec.hydrateReportedLink(r, catalogById)
                         }
                     }.sortedByDescending { it.createdAt }
                     _uiState.update {
@@ -1231,11 +1238,10 @@ class AdminViewModel(
                     _uiState.value.pendingUserUpdates
                 }
                 val mergedUsers = applyPendingUsersOverlay(delta.users, pending)
-                val catalogContent = _uiState.value.contentList
+                val catalogById = _uiState.value.contentList.associateBy { it.id }
                 val derivedReports = mergedUsers.flatMap { u ->
                     u.reportedLinks.map { r ->
-                        val matchedContent = catalogContent.find { c -> c.id == r.contentId }
-                        if (matchedContent != null) r.copy(contentTitle = matchedContent.title) else r
+                        ChunkCodec.hydrateReportedLink(r, catalogById)
                     }
                 }.sortedByDescending { it.createdAt }
                 _uiState.update {
@@ -6289,8 +6295,17 @@ class AdminViewModel(
             }
             try {
                 var savedContent: ContentItem? = null
+                val (tagSeason, tagEp, tagQuality) = ChunkCodec.parseLinkTagSeriesInfo(report.linkName)
+                val normTagQuality = tagQuality.lowercase(Locale.US)
+                fun matchesReportedLink(lk: LinkDef): Boolean {
+                    if (report.linkId.isNotBlank() && lk.id == report.linkId) return true
+                    if (report.linkUrl.isNotBlank() && lk.url == report.linkUrl) return true
+                    if (lk.name.trim().equals(report.linkName.trim(), ignoreCase = true)) return true
+                    if (normTagQuality.isNotBlank() && lk.name.trim().lowercase(Locale.US).contains(normTagQuality)) return true
+                    return false
+                }
                 if (content.type == "movie") {
-                    val idx = content.movieLinks.indexOfFirst { it.id == report.linkId || it.url == report.linkUrl || it.name == report.linkName }
+                    val idx = content.movieLinks.indexOfFirst(::matchesReportedLink)
                     if (idx >= 0) {
                         val old = content.movieLinks[idx]
                         savedContent = repo.updateLinkInContent(
@@ -6304,8 +6319,34 @@ class AdminViewModel(
                         )
                     }
                 } else {
-                    outer@ for ((sIdx, s) in content.seasons.withIndex()) {
-                        val zIdx = s.zipLinks.indexOfFirst { it.id == report.linkId || it.url == report.linkUrl }
+                    val candidateSeasons = if (tagSeason != null) {
+                        content.seasons.mapIndexedNotNull { sIdx, s -> if (s.seasonNumber == tagSeason) sIdx to s else null }
+                    } else {
+                        content.seasons.mapIndexed { sIdx, s -> sIdx to s }
+                    }
+                    outer@ for ((sIdx, s) in candidateSeasons) {
+                        if (tagEp != null) {
+                            val epIdx = s.episodes.indexOfFirst { it.episodeNumber == tagEp }
+                            if (epIdx >= 0) {
+                                val ep = s.episodes[epIdx]
+                                val lIdx = ep.links.indexOfFirst(::matchesReportedLink)
+                                    .takeIf { it >= 0 } ?: if (ep.links.size == 1) 0 else -1
+                                if (lIdx >= 0) {
+                                    val old = ep.links[lIdx]
+                                    savedContent = repo.updateLinkInContent(
+                                        content, "episode", sIdx, epIdx, lIdx,
+                                        old.copy(
+                                            name = newName.trim().ifBlank { old.name },
+                                            url = ChunkCodec.normalizeHubcloudDomain(newUrl.trim()),
+                                            size = newSize.trim().ifBlank { old.size },
+                                            unit = newUnit.trim().ifBlank { old.unit }
+                                        )
+                                    )
+                                    break@outer
+                                }
+                            }
+                        }
+                        val zIdx = s.zipLinks.indexOfFirst(::matchesReportedLink)
                         if (zIdx >= 0) {
                             val old = s.zipLinks[zIdx]
                             savedContent = repo.updateLinkInContent(
@@ -6319,7 +6360,7 @@ class AdminViewModel(
                             )
                             break@outer
                         }
-                        val mIdx = s.mkvLinks.indexOfFirst { it.id == report.linkId || it.url == report.linkUrl }
+                        val mIdx = s.mkvLinks.indexOfFirst(::matchesReportedLink)
                         if (mIdx >= 0) {
                             val old = s.mkvLinks[mIdx]
                             savedContent = repo.updateLinkInContent(
@@ -6334,7 +6375,7 @@ class AdminViewModel(
                             break@outer
                         }
                         for ((eIdx, ep) in s.episodes.withIndex()) {
-                            val lIdx = ep.links.indexOfFirst { it.id == report.linkId || it.url == report.linkUrl }
+                            val lIdx = ep.links.indexOfFirst(::matchesReportedLink)
                             if (lIdx >= 0) {
                                 val old = ep.links[lIdx]
                                 savedContent = repo.updateLinkInContent(
@@ -6850,8 +6891,17 @@ class AdminViewModel(
         }
     }
 
+    private fun matchesReportedLinkRecord(candidate: ReportedLinkRecord, target: ReportedLinkRecord): Boolean {
+        if (target.clid.isNotBlank() && candidate.clid.isNotBlank() &&
+            candidate.clid.trim().equals(target.clid.trim(), ignoreCase = true)
+        ) {
+            return true
+        }
+        return target.id.isNotBlank() && candidate.id == target.id
+    }
+
     fun resolveReportedLink(report: ReportedLinkRecord) {
-        val key = "rep_res_${report.id}"
+        val key = "rep_res_${report.clid.ifBlank { report.id }}"
         if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
             setBusyKey(key, true)
@@ -6865,49 +6915,41 @@ class AdminViewModel(
                 }
                 val freshLinks: List<ReportedLinkRecord> = if (freshSnap != null && freshSnap.exists()) {
                     @Suppress("UNCHECKED_CAST")
-                    val rawLinks = freshSnap.get("reported_links") as? List<Map<String, Any?>> ?: emptyList()
-                    rawLinks.map { m ->
-                        ReportedLinkRecord(
-                            id = m["id"]?.toString().orEmpty(),
-                            contentId = m["contentId"]?.toString().orEmpty(),
-                            contentTitle = m["contentTitle"]?.toString().orEmpty(),
-                            contentType = m["contentType"]?.toString().orEmpty(),
-                            linkId = m["linkId"]?.toString().orEmpty(),
-                            linkName = m["linkName"]?.toString().orEmpty(),
-                            linkUrl = m["linkUrl"]?.toString().orEmpty(),
-                            status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
-                            createdAt = m["createdAt"]?.toString().orEmpty(),
+                    val rawLinks = freshSnap.get("reported_links") as? List<*> ?: emptyList<Any?>()
+                    rawLinks.mapNotNull { item ->
+                        ChunkCodec.parseReportedLinkEntry(
+                            raw = item,
                             userId = user.uid,
-                            userName = user.displayName
+                            userName = user.displayName,
+                            fallbackPlatform = "w"
                         )
                     }
                 } else {
                     user.reportedLinks
                 }
+                val nowIso = ChunkCodec.getNowUtcIso()
                 val updatedRecords = freshLinks.map { r ->
-                    if (r.id == report.id) r.copy(status = "resolved") else r
+                    if (matchesReportedLinkRecord(r, report)) {
+                        r.copy(status = "resolved", updatedAt = nowIso)
+                    } else r
                 }
                 val updated = updatedRecords.map { r ->
-                    buildMap<String, Any> {
-                        put("id", r.id)
-                        put("contentId", r.contentId)
-                        put("contentTitle", r.contentTitle)
-                        put("contentType", r.contentType)
-                        put("linkId", r.linkId)
-                        put("linkName", r.linkName)
-                        put("linkUrl", r.linkUrl)
-                        put("status", r.status)
-                        put("createdAt", r.createdAt)
-                    }
+                    ChunkCodec.toFirestoreReportedLink(r)
                 }
                 db.collection("users").document(user.uid).update("reported_links", updated).await()
+                val contentById = _uiState.value.contentList.associateBy { it.id }
+                val hydratedUpdated = updatedRecords.map { ChunkCodec.hydrateReportedLink(it, contentById) }
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid != user.uid) u else u.copy(reportedLinks = updatedRecords)
+                        if (u.uid != user.uid) u else u.copy(reportedLinks = hydratedUpdated)
                     }
                     state.copy(
                         users = updatedUsers,
-                        reportedLinks = state.reportedLinks.map { r -> if (r.id == report.id) r.copy(status = "resolved") else r }
+                        reportedLinks = state.reportedLinks.map { r ->
+                            if (r.userId == report.userId && matchesReportedLinkRecord(r, report)) {
+                                r.copy(status = "resolved", updatedAt = nowIso)
+                            } else r
+                        }
                     )
                 }
                 showToast("Report marked resolved")
@@ -6920,7 +6962,7 @@ class AdminViewModel(
     }
 
     fun deleteReportedLink(report: ReportedLinkRecord) {
-        val key = "rep_del_${report.id}"
+        val key = "rep_del_${report.clid.ifBlank { report.id }}"
         if (key in _uiState.value.busyActionKeys) return
         viewModelScope.launch {
             setBusyKey(key, true)
@@ -6934,47 +6976,34 @@ class AdminViewModel(
                 }
                 val freshLinks: List<ReportedLinkRecord> = if (freshSnap != null && freshSnap.exists()) {
                     @Suppress("UNCHECKED_CAST")
-                    val rawLinks = freshSnap.get("reported_links") as? List<Map<String, Any?>> ?: emptyList()
-                    rawLinks.map { m ->
-                        ReportedLinkRecord(
-                            id = m["id"]?.toString().orEmpty(),
-                            contentId = m["contentId"]?.toString().orEmpty(),
-                            contentTitle = m["contentTitle"]?.toString().orEmpty(),
-                            contentType = m["contentType"]?.toString().orEmpty(),
-                            linkId = m["linkId"]?.toString().orEmpty(),
-                            linkName = m["linkName"]?.toString().orEmpty(),
-                            linkUrl = m["linkUrl"]?.toString().orEmpty(),
-                            status = m["status"]?.toString()?.ifBlank { "pending" } ?: "pending",
-                            createdAt = m["createdAt"]?.toString().orEmpty(),
+                    val rawLinks = freshSnap.get("reported_links") as? List<*> ?: emptyList<Any?>()
+                    rawLinks.mapNotNull { item ->
+                        ChunkCodec.parseReportedLinkEntry(
+                            raw = item,
                             userId = user.uid,
-                            userName = user.displayName
+                            userName = user.displayName,
+                            fallbackPlatform = "w"
                         )
                     }
                 } else {
                     user.reportedLinks
                 }
-                val remainingRecords = freshLinks.filterNot { it.id == report.id }
+                val remainingRecords = freshLinks.filterNot { matchesReportedLinkRecord(it, report) }
                 val remaining = remainingRecords.map { r ->
-                    buildMap<String, Any> {
-                        put("id", r.id)
-                        put("contentId", r.contentId)
-                        put("contentTitle", r.contentTitle)
-                        put("contentType", r.contentType)
-                        put("linkId", r.linkId)
-                        put("linkName", r.linkName)
-                        put("linkUrl", r.linkUrl)
-                        put("status", r.status)
-                        put("createdAt", r.createdAt)
-                    }
+                    ChunkCodec.toFirestoreReportedLink(r)
                 }
                 db.collection("users").document(user.uid).update("reported_links", remaining).await()
+                val contentById = _uiState.value.contentList.associateBy { it.id }
+                val hydratedRemaining = remainingRecords.map { ChunkCodec.hydrateReportedLink(it, contentById) }
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
-                        if (u.uid != user.uid) u else u.copy(reportedLinks = remainingRecords)
+                        if (u.uid != user.uid) u else u.copy(reportedLinks = hydratedRemaining)
                     }
                     state.copy(
                         users = updatedUsers,
-                        reportedLinks = state.reportedLinks.filterNot { it.id == report.id }
+                        reportedLinks = state.reportedLinks.filterNot { r ->
+                            r.userId == report.userId && matchesReportedLinkRecord(r, report)
+                        }
                     )
                 }
                 showToast("Report deleted")
