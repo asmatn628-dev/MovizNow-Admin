@@ -111,7 +111,7 @@ fun AnalyticsAndIncomeScreen(
                 state.topUsersBySessions.filter { it.sessionsCount > 0 }
             }
             val topTime = remember(state.topUsersByTime) {
-                state.topUsersByTime.filter { it.timeSpent > 0L }
+                state.topUsersByTime.filter { it.totalTimeSpent > 0L }
             }
 
             LazyColumn(
@@ -266,8 +266,9 @@ fun AnalyticsAndIncomeScreen(
                         AnalyticsUserRow(
                             rank = idx + 1,
                             user = user,
-                            badgeText = ChunkCodec.formatTimeSpent(user.timeSpent),
-                            badgeColor = MovizColors.Purple
+                            badgeText = ChunkCodec.formatTimeSpent(user.totalTimeSpent),
+                            badgeColor = MovizColors.Purple,
+                            extraSubtitle = "Web: ${ChunkCodec.formatTimeSpent(user.timeSpent)} • Android: ${ChunkCodec.formatTimeSpent(user.androidTimeSpent)}"
                         )
                     }
                 }
@@ -441,7 +442,8 @@ private fun AnalyticsUserRow(
     rank: Int,
     user: UserProfile,
     badgeText: String,
-    badgeColor: Color
+    badgeColor: Color,
+    extraSubtitle: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -494,6 +496,15 @@ private fun AnalyticsUserRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!extraSubtitle.isNullOrBlank()) {
+                    Text(
+                        extraSubtitle,
+                        color = MovizColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             StatusBadge(text = badgeText, color = badgeColor)
         }

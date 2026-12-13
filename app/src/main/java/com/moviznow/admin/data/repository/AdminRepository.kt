@@ -878,6 +878,9 @@ class AdminRepository {
             lastActive = ChunkCodec.normalizeTimestampString(data["lastActive"]),
             sessionsCount = (data["sessionsCount"] as? Number)?.toInt() ?: 0,
             timeSpent = (data["timeSpent"] as? Number)?.toLong() ?: 0L,
+            androidTimeSpent = (data["android_timeSpent"] as? Number)?.toLong()
+                ?: (data["androidTimeSpent"] as? Number)?.toLong()
+                ?: 0L,
             fcmToken = data["fcmToken"]?.toString(),
             notification = if (fcmEnabledFlag) "yes" else "no",
             emailNotificationsEnabled = emailEnabledFlag,
@@ -893,8 +896,37 @@ class AdminRepository {
             conshare = data["conshare"] == true,
             isUserManager = data["isUserManager"] == true,
             managedBy = data["managedBy"]?.toString(),
-            deviceOs = deviceMap?.get("os")?.toString(),
-            deviceModel = deviceMap?.get("model")?.toString(),
+            deviceOs = deviceMap?.get("os")?.toString()?.takeIf { it.isNotBlank() },
+            deviceModel = deviceMap?.get("model")?.toString()?.takeIf { it.isNotBlank() },
+            deviceType = deviceMap?.get("type")?.toString()?.takeIf { it.isNotBlank() },
+            webDevice = (deviceMap?.get("web") as? Map<*, *>)?.let { w ->
+                val info = WebDeviceInfo(
+                    osVersion = w["osVersion"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    deviceName = w["deviceName"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    model = w["model"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    osName = w["osName"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    osType = w["osType"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "desktop",
+                    ram = w["ram"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    rom = w["rom"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"
+                )
+                val hasAny = info.osVersion != "Unknown" || info.deviceName != "Unknown" ||
+                    info.model != "Unknown" || info.osName != "Unknown" ||
+                    info.ram != "Unknown" || info.rom != "Unknown"
+                if (hasAny) info else null
+            },
+            androidDevice = (deviceMap?.get("android") as? Map<*, *>)?.let { a ->
+                val info = AndroidDeviceInfo(
+                    androidVersion = a["androidVersion"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    deviceName = a["deviceName"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    model = a["model"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    osName = a["osName"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Android",
+                    ram = a["ram"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown",
+                    rom = a["rom"]?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"
+                )
+                val hasAny = info.androidVersion != "Unknown" || info.deviceName != "Unknown" ||
+                    info.model != "Unknown" || info.ram != "Unknown" || info.rom != "Unknown"
+                if (hasAny) info else null
+            },
             orders = ordersList,
             movieRequests = reqList,
             reportedLinks = reportedList,

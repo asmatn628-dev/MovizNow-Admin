@@ -314,7 +314,7 @@ fun UsersScreen(
                 UserFilter.WHITELISTED -> u.isWhitelisted
                 UserFilter.CONSHARE -> u.conshare
                 UserFilter.ANDROID -> u.isAndroidUser
-                UserFilter.WEB -> u.web
+                UserFilter.WEB -> u.isWebUser
                 UserFilter.FCM_ACTIVE -> u.fcmStatus == FcmStatus.ACTIVE
                 UserFilter.NO_EMAIL -> u.email.isBlank() || u.email.endsWith("@moviznow.com")
                 UserFilter.DELETED -> u.status == "deleted"
@@ -324,7 +324,14 @@ fun UsersScreen(
                 u.email.lowercase().contains(q) ||
                 u.phone.orEmpty().lowercase().contains(q) ||
                 u.city.orEmpty().lowercase().contains(q) ||
-                u.uid.lowercase().contains(q)
+                u.uid.lowercase().contains(q) ||
+                u.webDevice?.let { w ->
+                    "${w.deviceName} ${w.model} ${w.osName} ${w.osVersion} ${w.osType} ${w.ram} ${w.rom}"
+                }.orEmpty().lowercase().contains(q) ||
+                u.androidDevice?.let { a ->
+                    "${a.deviceName} ${a.model} ${a.osName} ${a.androidVersion} ${a.ram} ${a.rom}"
+                }.orEmpty().lowercase().contains(q) ||
+                "${u.deviceOs.orEmpty()} ${u.deviceModel.orEmpty()}".lowercase().contains(q)
             matchManager && matchLang && matchesFilter && matchesQuery
         }
         when (activeSort) {

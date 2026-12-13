@@ -366,15 +366,63 @@ fun UserViewModal(
                                     }
 
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (user.web) StatusBadge(text = "Web", color = MovizColors.Blue)
+                                        if (user.isWebUser) StatusBadge(text = "Web", color = MovizColors.Blue)
                                         if (user.isAndroidUser) StatusBadge(text = "Android", color = MovizColors.Emerald)
                                         if (user.conshare) StatusBadge(text = "ConShare", color = MovizColors.Purple)
                                         if (user.isGoogleUser) StatusBadge(text = "Google Auth", color = MovizColors.Sky)
                                         if (!user.preferredLanguage.isNullOrBlank()) StatusBadge(text = "Lang: ${user.preferredLanguage}", color = MovizColors.TextSecondary)
                                     }
 
-                                    if (!user.deviceOs.isNullOrBlank() || !user.deviceModel.isNullOrBlank()) {
-                                        Text("Device: ${user.deviceOs ?: ""} ${user.deviceModel ?: ""}".trim(), color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    user.webDevice?.let { w ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MovizColors.Blue.copy(alpha = 0.08f),
+                                            border = BorderStroke(1.dp, MovizColors.Blue.copy(alpha = 0.25f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text("Web Device", color = MovizColors.Blue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                Text(
+                                                    "${w.deviceName} • Model: ${w.model}",
+                                                    color = MovizColors.TextPrimary,
+                                                    fontSize = 11.sp
+                                                )
+                                                Text(
+                                                    "OS: ${w.osName} ${w.osVersion} (${w.osType}) • RAM: ${w.ram} • ROM: ${w.rom}",
+                                                    color = MovizColors.TextSecondary,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                    user.androidDevice?.let { a ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MovizColors.Emerald.copy(alpha = 0.08f),
+                                            border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.25f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text("Android Device", color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                Text(
+                                                    "${a.deviceName} • Model: ${a.model}",
+                                                    color = MovizColors.TextPrimary,
+                                                    fontSize = 11.sp
+                                                )
+                                                Text(
+                                                    "OS: ${a.osName} ${a.androidVersion} • RAM: ${a.ram} • ROM: ${a.rom}",
+                                                    color = MovizColors.TextSecondary,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (user.webDevice == null && user.androidDevice == null && (!user.deviceOs.isNullOrBlank() || !user.deviceModel.isNullOrBlank())) {
+                                        Text(
+                                            "Device: ${user.deviceOs ?: ""} ${user.deviceModel ?: ""}${if (!user.deviceType.isNullOrBlank()) " (${user.deviceType})" else ""}".trim(),
+                                            color = MovizColors.TextSecondary,
+                                            fontSize = 11.sp
+                                        )
                                     }
                                     Text("Joined: ${ChunkCodec.formatLocalDateTime(user.createdAt, fallback = "Unknown")}", color = MovizColors.TextSecondary, fontSize = 11.sp)
 
@@ -665,7 +713,7 @@ fun UserViewModal(
                                             ) { Text("Check Expiry", fontSize = 10.sp, color = MovizColors.Sky) }
                                         }
                                         Text(
-                                            "Last Active: ${if (isOnline) "Online now" else ChunkCodec.formatRelativeTime(user.lastActive)} • Sessions: ${user.sessionsCount} • Time: ${ChunkCodec.formatTimeSpent(user.timeSpent)}",
+                                            "Last Active: ${if (isOnline) "Online now" else ChunkCodec.formatRelativeTime(user.lastActive)} • Sessions: ${user.sessionsCount} • Time: Web ${ChunkCodec.formatTimeSpent(user.timeSpent)} • Android ${ChunkCodec.formatTimeSpent(user.androidTimeSpent)}",
                                             color = if (isOnline) MovizColors.Emerald else MovizColors.TextSecondary,
                                             fontSize = 12.sp
                                         )
@@ -1765,8 +1813,30 @@ fun UserDataFieldsViewModal(
                             Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Telemetry", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Sessions: ${user.sessionsCount} • Time Spent: ${ChunkCodec.formatTimeSpent(user.timeSpent)}", color = MovizColors.TextSecondary, fontSize = 12.sp)
-                                    Text("Device: ${user.deviceOs ?: "-"} ${user.deviceModel ?: ""} • Web=${user.web}, Android=${user.android}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    Text(
+                                        "Sessions: ${user.sessionsCount} • Total: ${ChunkCodec.formatTimeSpent(user.totalTimeSpent)} (Web: ${ChunkCodec.formatTimeSpent(user.timeSpent)} • Android: ${ChunkCodec.formatTimeSpent(user.androidTimeSpent)})",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    user.webDevice?.let { w ->
+                                        Text(
+                                            "Web Device: ${w.deviceName} (${w.model}) • ${w.osName} ${w.osVersion} [${w.osType}] • RAM: ${w.ram}, ROM: ${w.rom}",
+                                            color = MovizColors.Blue,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    user.androidDevice?.let { a ->
+                                        Text(
+                                            "Android Device: ${a.deviceName} (${a.model}) • ${a.osName} ${a.androidVersion} • RAM: ${a.ram}, ROM: ${a.rom}",
+                                            color = MovizColors.Emerald,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (user.webDevice == null && user.androidDevice == null) {
+                                        Text("Device: ${user.deviceOs ?: "-"} ${user.deviceModel ?: ""} • Web=${user.web}, Android=${user.android}", color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                    } else {
+                                        Text("Platforms: Web=${user.isWebUser}, Android=${user.isAndroidUser}", color = MovizColors.TextMuted, fontSize = 11.sp)
+                                    }
                                     Text("Created: ${ChunkCodec.formatLocalDateTime(user.createdAt, fallback = "Unknown")}", color = MovizColors.TextMuted, fontSize = 11.sp)
                                 }
                             }

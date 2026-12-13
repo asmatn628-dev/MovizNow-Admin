@@ -418,7 +418,7 @@ data class AdminUiState(
         get() = users.filter { it.sessionsCount > 0 }.sortedByDescending { it.sessionsCount }.take(10)
 
     val topUsersByTime: List<UserProfile>
-        get() = users.filter { it.timeSpent > 0 }.sortedByDescending { it.timeSpent }.take(10)
+        get() = users.filter { it.totalTimeSpent > 0L }.sortedByDescending { it.totalTimeSpent }.take(10)
 }
 
 enum class AdminNavDestination(val id: String, val label: String) {

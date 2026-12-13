@@ -1,5 +1,24 @@
 package com.moviznow.admin.data.model
 
+data class WebDeviceInfo(
+    val osVersion: String = "Unknown",
+    val deviceName: String = "Unknown",
+    val model: String = "Unknown",
+    val osName: String = "Unknown",
+    val osType: String = "desktop",
+    val ram: String = "Unknown",
+    val rom: String = "Unknown"
+)
+
+data class AndroidDeviceInfo(
+    val androidVersion: String = "Unknown",
+    val deviceName: String = "Unknown",
+    val model: String = "Unknown",
+    val osName: String = "Android",
+    val ram: String = "Unknown",
+    val rom: String = "Unknown"
+)
+
 data class UserProfile(
     val uid: String = "",
     val email: String = "",
@@ -24,6 +43,7 @@ data class UserProfile(
     val lastActive: String? = null,
     val sessionsCount: Int = 0,
     val timeSpent: Long = 0L,
+    val androidTimeSpent: Long = 0L,
     val fcmToken: String? = null,
     val notification: String? = null,
     val emailNotificationsEnabled: Boolean = true,
@@ -41,6 +61,9 @@ data class UserProfile(
     val managedBy: String? = null,
     val deviceOs: String? = null,
     val deviceModel: String? = null,
+    val deviceType: String? = null,
+    val webDevice: WebDeviceInfo? = null,
+    val androidDevice: AndroidDeviceInfo? = null,
     val orders: List<OrderRecord> = emptyList(),
     val movieRequests: List<MovieRequestRecord> = emptyList(),
     val reportedLinks: List<ReportedLinkRecord> = emptyList(),
@@ -63,7 +86,13 @@ data class UserProfile(
             ?: "User"
 
     val isAndroidUser: Boolean
-        get() = android || deviceOs.equals("android", ignoreCase = true)
+        get() = android || androidDevice != null || deviceOs.equals("android", ignoreCase = true)
+
+    val isWebUser: Boolean
+        get() = web || webDevice != null
+
+    val totalTimeSpent: Long
+        get() = timeSpent + androidTimeSpent
 
     val fcmStatus: FcmStatus
         get() {
