@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_target:
-        description: 'Build output target (both, apk, or aab; forced to apk when test_version is enabled)'
+        description: 'Artifact type to build (Production mode; forced to APK when test_version is enabled)'
         type: choice
         required: true
         default: 'both'
@@ -17,6 +17,11 @@ on:
         type: boolean
         required: false
         default: false
+      cleanup_previous_data:
+        description: 'Auto delete previous GitHub Actions caches and previous workflow artifact storage data'
+        type: boolean
+        required: false
+        default: true
       version_code_override:
         description: 'Optional versionCode override (leave empty for auto 10000 + run number in production)'
         type: string
@@ -28,18 +33,70 @@ on:
         required: false
         default: ''
 
+permissions:
+  actions: write
+  contents: read
+
 jobs:
   build-release:
-    name: Build MovizNow Admin (${{ inputs.test_version && 'Fast Test APK' || inputs.build_target }})
+    name: Build MovizNow Admin (${{ inputs.test_version && 'test-apk' || inputs.build_target || 'both' }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
       group: ${{ github.workflow }}-${{ inputs.test_version && 'test' || 'prod' }}
       cancel-in-progress: ${{ inputs.test_version == true }}
+    outputs:
+      run_started_at: ${{ steps.config.outputs.run_started_at }}
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Resolve Build Configuration
+        id: config
+        env:
+          RAW_TARGET: ${{ inputs.build_target || 'both' }}
+          RAW_TEST_VERSION: ${{ inputs.test_version }}
+        run: |
+          RUN_STARTED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          TEST_VERSION="false"
+          if [ "$RAW_TEST_VERSION" = "true" ]; then
+            TEST_VERSION="true"
+          fi
+
+          if [ "$TEST_VERSION" = "true" ]; then
+            EFFECTIVE_TARGET="apk"
+          else
+            EFFECTIVE_TARGET="${RAW_TARGET:-both}"
+          fi
+
+          BUILD_AAB="false"
+          BUILD_APK="false"
+          case "$EFFECTIVE_TARGET" in
+            aab)
+              BUILD_AAB="true"
+              ;;
+            apk)
+              BUILD_APK="true"
+              ;;
+            both)
+              BUILD_AAB="true"
+              BUILD_APK="true"
+              ;;
+            *)
+              echo "ERROR: Invalid build_target '$EFFECTIVE_TARGET'. Expected 'apk', 'aab', or 'both'."
+              exit 1
+              ;;
+          esac
+
+          echo "run_started_at=$RUN_STARTED_AT" >> "$GITHUB_OUTPUT"
+          echo "test_version=$TEST_VERSION" >> "$GITHUB_OUTPUT"
+          echo "effective_target=$EFFECTIVE_TARGET" >> "$GITHUB_OUTPUT"
+          echo "build_aab=$BUILD_AAB" >> "$GITHUB_OUTPUT"
+          echo "build_apk=$BUILD_APK" >> "$GITHUB_OUTPUT"
+
+          echo "Mode: test_version=$TEST_VERSION | effective_target=$EFFECTIVE_TARGET | build_aab=$BUILD_AAB | build_apk=$BUILD_APK | started=$RUN_STARTED_AT"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -56,7 +113,7 @@ jobs:
           echo "Using ANDROID_SDK_ROOT=$SDK_ROOT"
           if [ -d "$SDK_ROOT/platforms/android-35" ] && [ -d "$SDK_ROOT/build-tools/35.0.0" ]; then
             echo "installed=true" >> $GITHUB_OUTPUT
-            echo "Android SDK Platform 35 and Build-Tools 35.0.0 already pre-installed."
+            echo "Android SDK Platform 35 and Build-Tools 35.0.0 already present on runner."
           else
             echo "installed=false" >> $GITHUB_OUTPUT
           fi
@@ -124,19 +181,22 @@ jobs:
 
       - name: Set Admin Version Code & Version Name
         env:
-          TEST_VERSION: ${{ inputs.test_version }}
-          OVERRIDE_CODE: ${{ inputs.version_code_override }}
-          OVERRIDE_NAME: ${{ inputs.version_name_override }}
+          TEST_VERSION: ${{ steps.config.outputs.test_version }}
+          OVERRIDE_CODE: ${{ github.event.inputs.version_code_override }}
+          OVERRIDE_NAME: ${{ github.event.inputs.version_name_override }}
         run: |
           if [ "$TEST_VERSION" = "true" ]; then
-            echo "Fast Test mode: skipping automatic version bump to preserve Gradle build cache."
             if [ -n "$OVERRIDE_CODE" ]; then
-              echo "Applying explicit versionCode override: $OVERRIDE_CODE"
+              echo "Fast Test mode: applying explicit versionCode override=$OVERRIDE_CODE"
               sed -i "s/versionCode = [0-9]\+/versionCode = ${OVERRIDE_CODE}/" app/build.gradle.kts
+            else
+              echo "Fast Test mode: skipping auto versionCode bump to preserve Gradle build cache."
             fi
             if [ -n "$OVERRIDE_NAME" ]; then
-              echo "Applying explicit versionName override: $OVERRIDE_NAME"
+              echo "Fast Test mode: applying explicit versionName override=$OVERRIDE_NAME"
               sed -i "s/versionName = \"[^\"]*\"/versionName = \"${OVERRIDE_NAME}\"/" app/build.gradle.kts
+            else
+              echo "Fast Test mode: skipping auto versionName bump to preserve Gradle build cache."
             fi
           else
             if [ -n "$OVERRIDE_CODE" ]; then
@@ -156,40 +216,40 @@ jobs:
           fi
           grep -E "versionCode|versionName" app/build.gradle.kts
 
-      - name: Build MovizNow Admin Output(s)
+      - name: Build Selected Artifacts (${{ steps.config.outputs.effective_target }}, fastTest=${{ steps.config.outputs.test_version }})
         env:
-          TEST_VERSION: ${{ inputs.test_version }}
-          BUILD_TARGET: ${{ inputs.build_target }}
+          TEST_VERSION: ${{ steps.config.outputs.test_version }}
+          EFFECTIVE_TARGET: ${{ steps.config.outputs.effective_target }}
         run: |
+          PKT_BUILD_TIME=$(TZ='Asia/Karachi' date '+%b %d, %Y • %I:%M %p')
+          echo "Running Gradle build with -PfastTest=$TEST_VERSION (target=$EFFECTIVE_TARGET, PKT=$PKT_BUILD_TIME)"
+          GRADLE_COMMON_ARGS=(
+            "-PfastTest=${TEST_VERSION}"
+            "-PproductionBuildTimePkt=${PKT_BUILD_TIME}"
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC"
+            "--build-cache"
+            "--stacktrace"
+          )
+
           if [ "$TEST_VERSION" = "true" ]; then
             echo "Fast Test mode: running :app:assembleDebug -PfastTest=true (uses com.moviznow.admintest package & caches mergeExtDexDebug)"
-            gradle :app:assembleDebug \
-              -PfastTest=true \
-              -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC" \
-              --build-cache --stacktrace
+            gradle :app:assembleDebug "${GRADLE_COMMON_ARGS[@]}"
           else
-            echo "Production mode: building target=$BUILD_TARGET with fastTest=false"
-            case "$BUILD_TARGET" in
-              both)
-                gradle :app:bundleRelease :app:assembleRelease \
-                  -PfastTest=false \
-                  -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC" \
-                  --build-cache --stacktrace
+            case "$EFFECTIVE_TARGET" in
+              apk)
+                echo "Building MovizNow Admin Release APK only..."
+                gradle :app:assembleRelease "${GRADLE_COMMON_ARGS[@]}"
                 ;;
               aab)
-                gradle :app:bundleRelease \
-                  -PfastTest=false \
-                  -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC" \
-                  --build-cache --stacktrace
+                echo "Building MovizNow Admin Release AAB only..."
+                gradle :app:bundleRelease "${GRADLE_COMMON_ARGS[@]}"
                 ;;
-              apk)
-                gradle :app:assembleRelease \
-                  -PfastTest=false \
-                  -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC" \
-                  --build-cache --stacktrace
+              both)
+                echo "Building MovizNow Admin Release AAB and APK..."
+                gradle :app:bundleRelease :app:assembleRelease "${GRADLE_COMMON_ARGS[@]}"
                 ;;
               *)
-                echo "ERROR: Invalid build_target '$BUILD_TARGET'. Expected: both, apk, or aab."
+                echo "ERROR: Invalid effective_target '$EFFECTIVE_TARGET'."
                 exit 1
                 ;;
             esac
@@ -197,21 +257,21 @@ jobs:
 
       - name: Sign & Verify Output(s) with Google Play Upload Keystore
         env:
-          TEST_VERSION: ${{ inputs.test_version }}
-          BUILD_TARGET: ${{ inputs.build_target }}
+          TEST_VERSION: ${{ steps.config.outputs.test_version }}
+          EFFECTIVE_TARGET: ${{ steps.config.outputs.effective_target }}
+          BUILD_AAB: ${{ steps.config.outputs.build_aab }}
+          BUILD_APK: ${{ steps.config.outputs.build_apk }}
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_STORE_PASSWORD: ${{ secrets.UPLOAD_STORE_PASSWORD }}
           UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
           UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
         run: |
-          mkdir -p dist-aab dist-apk dist-keystore
+          mkdir -p dist-keystore
 
           if [ "$TEST_VERSION" = "true" ]; then
-            EFFECTIVE_TARGET="apk"
             APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
             SIGNED_APK_PATH="dist-apk/MovizNowAdmin-test-signed.apk"
           else
-            EFFECTIVE_TARGET="$BUILD_TARGET"
             APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
             SIGNED_APK_PATH="dist-apk/MovizNowAdmin-release-signed.apk"
           fi
@@ -241,7 +301,8 @@ jobs:
             | awk '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')
           echo "Keystore SHA-256: $EXPECTED_SHA256"
 
-          if [ "$EFFECTIVE_TARGET" = "both" ] || [ "$EFFECTIVE_TARGET" = "aab" ]; then
+          if [ "$BUILD_AAB" = "true" ]; then
+            mkdir -p dist-aab
             AAB_SOURCE="app/build/outputs/bundle/release/app-release.aab"
             cp "$AAB_SOURCE" dist-aab/MovizNowAdmin-release.aab
 
@@ -260,9 +321,20 @@ jobs:
 
             # Verify the AAB signature
             jarsigner -verify -verbose -certs dist-aab/MovizNowAdmin-release.aab
+
+            # Also copy standalone native-debug-symbols.zip and R8 mapping.txt if generated
+            SYMBOLS_ZIP="app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip"
+            if [ -f "$SYMBOLS_ZIP" ]; then
+              cp "$SYMBOLS_ZIP" dist-aab/native-debug-symbols.zip
+            fi
+            MAPPING_TXT="app/build/outputs/mapping/release/mapping.txt"
+            if [ -f "$MAPPING_TXT" ]; then
+              cp "$MAPPING_TXT" dist-aab/mapping.txt
+            fi
           fi
 
-          if [ "$EFFECTIVE_TARGET" = "both" ] || [ "$EFFECTIVE_TARGET" = "apk" ]; then
+          if [ "$BUILD_APK" = "true" ]; then
+            mkdir -p dist-apk
             cp "$APK_SOURCE" dist-apk/MovizNowAdmin-unsigned.apk
 
             # Strip the temporary debug signature from the APK, re-align, and sign with the exact same Upload Keystore
@@ -341,8 +413,87 @@ jobs:
             } > dist-keystore/KEYSTORE_INSTRUCTIONS.txt
           fi
 
+      - name: Auto Delete Previous Storage Artifacts
+        if: success() && inputs.cleanup_previous_data != false
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_VERSION: ${{ steps.config.outputs.test_version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          current_run_id = str(os.environ["GITHUB_RUN_ID"])
+          test_version = os.environ.get("TEST_VERSION", "false") == "true"
+
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "MovizNow-Admin-Workflow",
+          }
+
+          def api_req(url, method="GET"):
+              req = urllib.request.Request(url, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  body = resp.read().decode("utf-8")
+                  return json.loads(body) if body else {}
+
+          artifacts = []
+          page = 1
+          while True:
+              data = api_req(f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100&page={page}")
+              batch = data.get("artifacts", [])
+              artifacts.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          previous = [
+              a for a in artifacts
+              if not a.get("expired", False)
+              and str(a.get("workflow_run", {}).get("id", "")) != current_run_id
+          ]
+
+          # In fast-test mode we don't upload a keystore backup, so keep at most the newest 1 keystore backup.
+          preserve_id = None
+          if test_version:
+              backups = sorted(
+                  [a for a in previous if a.get("name", "").endswith("Play-Keystore-Backup")],
+                  key=lambda x: x.get("created_at", ""),
+                  reverse=True,
+              )
+              if backups:
+                  preserve_id = backups[0]["id"]
+                  print(f"Preserving latest keystore backup artifact id={preserve_id} ({backups[0].get('name')})")
+
+          deleted = 0
+          reclaimed_bytes = 0
+          for art in previous:
+              art_id = art["id"]
+              if art_id == preserve_id:
+                  continue
+              name = art.get("name", "unknown")
+              size = int(art.get("size_in_bytes", 0))
+              try:
+                  api_req(f"https://api.github.com/repos/{repo}/actions/artifacts/{art_id}", method="DELETE")
+                  deleted += 1
+                  reclaimed_bytes += size
+                  print(f"Deleted previous artifact: {name} (id={art_id}, {size / (1024 * 1024):.2f} MB)")
+              except urllib.error.HTTPError as e:
+                  print(f"Warning: failed to delete artifact {name} (id={art_id}): HTTP {e.code}")
+              except Exception as e:
+                  print(f"Warning: failed to delete artifact {name} (id={art_id}): {e}")
+
+          print(f"Artifact storage cleanup complete: deleted {deleted} previous artifact(s), freed {reclaimed_bytes / (1024 * 1024):.2f} MB.")
+          PY
+
       - name: Upload Fast Test Admin APK
-        if: ${{ inputs.test_version == true }}
+        if: steps.config.outputs.build_apk == 'true' && steps.config.outputs.test_version == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MovizNowAdmin-Test-APK
@@ -351,16 +502,16 @@ jobs:
           retention-days: 2
 
       - name: Upload Signed Admin AAB
-        if: ${{ inputs.test_version == false && (inputs.build_target == 'both' || inputs.build_target == 'aab') }}
+        if: steps.config.outputs.build_aab == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MovizNowAdmin-PlayStore-AAB
-          path: dist-aab/MovizNowAdmin-release.aab
+          path: dist-aab/*
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload Signed Admin APK
-        if: ${{ inputs.test_version == false && (inputs.build_target == 'both' || inputs.build_target == 'apk') }}
+        if: steps.config.outputs.build_apk == 'true' && steps.config.outputs.test_version != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MovizNowAdmin-Release-APK
@@ -369,10 +520,113 @@ jobs:
           retention-days: 30
 
       - name: Upload Admin Play Keystore & Certificate Backup
-        if: ${{ inputs.test_version == false }}
+        if: steps.config.outputs.test_version != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MovizNowAdmin-Play-Keystore-Backup
           path: dist-keystore/*
           if-no-files-found: error
           retention-days: 90
+
+  cleanup-previous-caches:
+    name: Auto Delete Previous Caches
+    needs: build-release
+    if: always() && inputs.cleanup_previous_data != false && needs.build-release.outputs.run_started_at != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Prune Previous & Superseded GitHub Actions Caches
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_STARTED_AT: ${{ needs.build-release.outputs.run_started_at }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from collections import defaultdict
+          from datetime import datetime, timedelta, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          run_started_raw = os.environ["RUN_STARTED_AT"]
+
+          def parse_ts(raw):
+              if not raw:
+                  return datetime.min.replace(tzinfo=timezone.utc)
+              cleaned = raw.strip()
+              if cleaned.endswith("Z"):
+                  cleaned = cleaned[:-1] + "+00:00"
+              return datetime.fromisoformat(cleaned)
+
+          cutoff = parse_ts(run_started_raw) - timedelta(seconds=60)
+
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "MovizNow-Admin-Workflow",
+          }
+
+          def api_req(url, method="GET"):
+              req = urllib.request.Request(url, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  body = resp.read().decode("utf-8")
+                  return json.loads(body) if body else {}
+
+          caches = []
+          page = 1
+          while True:
+              data = api_req(f"https://api.github.com/repos/{repo}/actions/caches?per_page=100&sort=created_at&direction=desc&page={page}")
+              batch = data.get("actions_caches", [])
+              caches.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          if not caches:
+              print("No GitHub Actions caches found.")
+              raise SystemExit(0)
+
+          # Group by cache key family (setup-gradle uses '|' segments ending in hash; actions/cache uses exact key).
+          groups = defaultdict(list)
+          for c in caches:
+              key = c.get("key", "")
+              family = key.rsplit("|", 1)[0] if "|" in key else key
+              groups[family].append(c)
+
+          to_delete = []
+          for family, items in groups.items():
+              items_sorted = sorted(items, key=lambda x: parse_ts(x.get("created_at", "")), reverse=True)
+              newest = items_sorted[0]
+              newest_active = (
+                  parse_ts(newest.get("last_accessed_at", "")) >= cutoff
+                  or parse_ts(newest.get("created_at", "")) >= cutoff
+              )
+              if newest_active:
+                  # Keep only the single newest active cache in this family; delete all older duplicates.
+                  to_delete.extend(items_sorted[1:])
+              else:
+                  # None of the caches in this family were accessed or created in this run.
+                  to_delete.extend(items_sorted)
+
+          deleted = 0
+          reclaimed_bytes = 0
+          for c in to_delete:
+              cid = c["id"]
+              key = c.get("key", "")
+              size = int(c.get("size_in_bytes", 0))
+              try:
+                  api_req(f"https://api.github.com/repos/{repo}/actions/caches/{cid}", method="DELETE")
+                  deleted += 1
+                  reclaimed_bytes += size
+                  print(f"Deleted previous cache: {key} (id={cid}, {size / (1024 * 1024):.2f} MB)")
+              except urllib.error.HTTPError as e:
+                  print(f"Warning: failed to delete cache id={cid}: HTTP {e.code}")
+              except Exception as e:
+                  print(f"Warning: failed to delete cache id={cid}: {e}")
+
+          print(f"Cache cleanup complete: deleted {deleted} previous cache(s), freed {reclaimed_bytes / (1024 * 1024):.2f} MB.")
+          PY
