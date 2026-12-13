@@ -2661,7 +2661,7 @@ class AdminViewModel(
                         parts.add("Email err: ${err.message}")
                     }
                 }
-                val ok = fcmOk && emailOk && chunkSaveError == null
+                val ok = fcmOk && emailOk
                 val summary = parts.joinToString(" • ").ifBlank { "Notification sent to ${user.effectiveName}" }
                 _uiState.update { it.copy(isSendingUserPush = false) }
                 showToast(summary)

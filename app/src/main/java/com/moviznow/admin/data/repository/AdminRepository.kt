@@ -11,6 +11,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.model.AndroidDeviceInfo
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
@@ -38,6 +39,7 @@ import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.model.UserReview
+import com.moviznow.admin.data.model.WebDeviceInfo
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
 import kotlinx.coroutines.Dispatchers
@@ -1356,7 +1358,7 @@ class AdminRepository {
         val liveDataByUid: Map<String, Map<String, Any?>> = if (uidsNeedingLiveFetch.isNotEmpty()) {
             coroutineScope {
                 uidsNeedingLiveFetch.map { uid ->
-                    async(Dispatchers.IO) {
+                    async<Pair<String, Map<String, Any?>>?>(Dispatchers.IO) {
                         val snap = try {
                             db.collection("users").document(uid).get(Source.SERVER).await()
                         } catch (_: Exception) {

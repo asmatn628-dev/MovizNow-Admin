@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.Genre
