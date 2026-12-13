@@ -1413,7 +1413,12 @@ class AdminViewModel(
             city = if (fields.containsKey("city")) fields["city"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.city,
             gender = if (fields.containsKey("gender")) fields["gender"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.gender,
             dob = if (fields.containsKey("dob")) fields["dob"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.dob,
+            favorites = (fields["favorites"] as? List<String>) ?: u.favorites,
+            watchLater = (fields["watchLater"] as? List<String>) ?: u.watchLater,
             assignedContent = (fields["assignedContent"] as? List<String>) ?: u.assignedContent,
+            timeSpent = (fields["timeSpent"] as? Number)?.toLong() ?: u.timeSpent,
+            androidTimeSpent = (fields["android_timeSpent"] as? Number)?.toLong() ?: u.androidTimeSpent,
+            sessionsCount = (fields["sessionsCount"] as? Number)?.toInt() ?: u.sessionsCount,
             permissions = (fields["permissions"] as? List<String>) ?: u.permissions,
             isUserManager = (fields["isUserManager"] as? Boolean) ?: u.isUserManager,
             managedBy = if (fields.containsKey("managedBy")) fields["managedBy"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.managedBy,
@@ -1847,11 +1852,19 @@ class AdminViewModel(
                         put("scrnsht", if (o.status == "pending" && o.scrnsht == "yes") "yes" else "no")
                     }
                 }
+                val mergedWebTime = u1.timeSpent + u2.timeSpent
+                val mergedAndroidTime = u1.androidTimeSpent + u2.androidTimeSpent
+                val mergedSessions = u1.sessionsCount + u2.sessionsCount
                 val updates = mutableMapOf<String, Any?>(
                     "assignedContent" to mergedAssigned,
                     "favorites" to mergedFavs,
-                    "watchLater" to mergedWatchLater
+                    "watchLater" to mergedWatchLater,
+                    "timeSpent" to mergedWebTime,
+                    "sessionsCount" to mergedSessions
                 )
+                if (mergedAndroidTime > 0L || u1.rawFields.containsKey("android_timeSpent") || u2.rawFields.containsKey("android_timeSpent")) {
+                    updates["android_timeSpent"] = mergedAndroidTime
+                }
                 if (u1.phone.isNullOrBlank() && !u2.phone.isNullOrBlank()) updates["phone"] = u2.phone
                 if (u1.city.isNullOrBlank() && !u2.city.isNullOrBlank()) updates["city"] = u2.city
                 if (mergedOrders.isNotEmpty()) updates["orders"] = mergedOrders
