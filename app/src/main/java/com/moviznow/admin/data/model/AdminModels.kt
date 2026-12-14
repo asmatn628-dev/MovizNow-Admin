@@ -96,22 +96,21 @@ data class UserProfile(
     val totalTimeSpent: Long
         get() = timeSpent + androidTimeSpent
 
+    val isWebFcmActive: Boolean
+        get() = hasWebRegistryFcm && notificationPreferences.fcm.enabled && notification != "no" && !isFcmDisabled
+
+    val isAndroidFcmActive: Boolean
+        get() = hasAndroidRegistryFcm && notificationPreferences.androidFcm.all
+
     val fcmStatus: FcmStatus
         get() {
-            val hasToken = hasRegistryFcm || hasWebRegistryFcm || hasAndroidRegistryFcm || !fcmToken.isNullOrBlank()
+            val hasToken = hasWebRegistryFcm || hasAndroidRegistryFcm
             val webEnabled = notificationPreferences.fcm.enabled && notification != "no" && !isFcmDisabled
             val androidEnabled = notificationPreferences.androidFcm.all
-            val fcmEnabled = when {
-                hasWebRegistryFcm && hasAndroidRegistryFcm -> webEnabled || androidEnabled
-                hasAndroidRegistryFcm && !hasWebRegistryFcm -> androidEnabled
-                hasWebRegistryFcm && !hasAndroidRegistryFcm -> webEnabled
-                isAndroidUser && !isWebUser -> androidEnabled
-                else -> webEnabled || androidEnabled
-            }
             return when {
-                hasToken && fcmEnabled -> FcmStatus.ACTIVE
+                isWebFcmActive || isAndroidFcmActive -> FcmStatus.ACTIVE
                 hasToken -> FcmStatus.DISABLED_IN_SETTINGS
-                !fcmEnabled -> FcmStatus.OPTED_OUT
+                !(webEnabled || androidEnabled) -> FcmStatus.OPTED_OUT
                 else -> FcmStatus.NOT_REGISTERED
             }
         }
@@ -824,6 +823,7 @@ data class ChunkMetaEntry(
 )
 
 data class FcmRegistryInfo(
+    val uid: String = "",
     val tokenFound: Boolean = false,
     val tokenPreview: String? = null,
     val updatedAt: String? = null,

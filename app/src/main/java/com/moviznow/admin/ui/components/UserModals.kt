@@ -474,19 +474,32 @@ fun UserViewModal(
                                     val prefs = draftNotifPrefs
                                     val webReg = fcmRegistryInfo?.webRegistered ?: user.hasWebRegistryFcm
                                     val androidReg = fcmRegistryInfo?.androidRegistered ?: user.hasAndroidRegistryFcm
+                                    val webStatusText = when {
+                                        webReg && prefs.fcm.enabled -> "Active (Registered)"
+                                        webReg -> "Disabled (Registered)"
+                                        !prefs.fcm.enabled -> "Not Reg (Off)"
+                                        else -> "Not Reg"
+                                    }
+                                    val androidStatusText = when {
+                                        androidReg && prefs.androidFcm.all -> "Active (Registered)"
+                                        androidReg -> "Disabled (Registered)"
+                                        !prefs.androidFcm.all -> "Not Reg (Off)"
+                                        else -> "Not Reg"
+                                    }
                                     Text(
-                                        text = "Web FCM: ${if (prefs.fcm.enabled) "Active" else "Disabled"} (${if (webReg) "Registered" else "Not Reg"}) • Android FCM: ${if (prefs.androidFcm.all) "Active" else "Disabled"} (${if (androidReg) "Registered" else "Not Reg"})",
+                                        text = "Web FCM: $webStatusText • Android FCM: $androidStatusText",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
                                     if (fcmRegistryInfo != null) {
+                                        val hasUserTokens = fcmRegistryInfo.webRegistered || fcmRegistryInfo.androidRegistered
                                         Text(
-                                            if (fcmRegistryInfo.tokenFound) {
+                                            if (hasUserTokens) {
                                                 "fcm_tokens: FOUND (${fcmRegistryInfo.tokenPreview}) • Web=${if (fcmRegistryInfo.webRegistered) "Yes" else "No"}, Android=${if (fcmRegistryInfo.androidRegistered) "Yes" else "No"}"
                                             } else {
-                                                "fcm_tokens: NOT FOUND"
+                                                "fcm_tokens: NOT FOUND (User Web/Android)"
                                             },
-                                            color = if (fcmRegistryInfo.tokenFound) MovizColors.Emerald else MovizColors.Amber,
+                                            color = if (hasUserTokens) MovizColors.Emerald else MovizColors.Amber,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -496,8 +509,12 @@ fun UserViewModal(
                                         Column {
                                             Text("Web Push (FCM) Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                text = if (webReg) "Web token registered" else "No web token",
-                                                color = if (webReg) MovizColors.Emerald else MovizColors.TextMuted,
+                                                text = if (webReg) {
+                                                    if (prefs.fcm.enabled) "Web token registered • Active" else "Web token registered • Disabled"
+                                                } else {
+                                                    "Not registered in fcm_tokens"
+                                                },
+                                                color = if (webReg && prefs.fcm.enabled) MovizColors.Emerald else if (webReg) MovizColors.Amber else MovizColors.TextMuted,
                                                 fontSize = 10.sp
                                             )
                                         }
@@ -518,8 +535,12 @@ fun UserViewModal(
                                         Column {
                                             Text("Android Push (FCM) Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                text = if (androidReg) "Android token registered" else "No Android token",
-                                                color = if (androidReg) MovizColors.Emerald else MovizColors.TextMuted,
+                                                text = if (androidReg) {
+                                                    if (prefs.androidFcm.all) "Android token registered • Active" else "Android token registered • Disabled"
+                                                } else {
+                                                    "Not registered in fcm_tokens"
+                                                },
+                                                color = if (androidReg && prefs.androidFcm.all) MovizColors.Emerald else if (androidReg) MovizColors.Amber else MovizColors.TextMuted,
                                                 fontSize = 10.sp
                                             )
                                         }
@@ -1867,15 +1888,16 @@ fun UserDataFieldsViewModal(
                                         }
                                     }
                                     Text(
-                                        text = "Registry Status: ${if (user.hasRegistryFcm || !user.fcmToken.isNullOrBlank()) "Registered in fcm_tokens" else "Not yet synced"} (Web=${if (user.hasWebRegistryFcm) "Yes" else "No"}, Android=${if (user.hasAndroidRegistryFcm) "Yes" else "No"})",
+                                        text = "Registry Status: ${if (user.hasWebRegistryFcm || user.hasAndroidRegistryFcm) "Registered in fcm_tokens" else "Not registered"} (Web=${if (user.hasWebRegistryFcm) "Yes" else "No"}, Android=${if (user.hasAndroidRegistryFcm) "Yes" else "No"})",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
                                     if (fcmRegistryInfo != null) {
+                                        val hasUserTokens = fcmRegistryInfo.webRegistered || fcmRegistryInfo.androidRegistered
                                         Text(
-                                            text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Web=${if (fcmRegistryInfo.webRegistered) "Yes" else "No"}, Android=${if (fcmRegistryInfo.androidRegistered) "Yes" else "No"} • Updated: ${ChunkCodec.formatLocalDateTime(fcmRegistryInfo.updatedAt, fallback = "N/A")}"
+                                            text = if (hasUserTokens) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Web=${if (fcmRegistryInfo.webRegistered) "Yes" else "No"}, Android=${if (fcmRegistryInfo.androidRegistered) "Yes" else "No"} • Updated: ${ChunkCodec.formatLocalDateTime(fcmRegistryInfo.updatedAt, fallback = "N/A")}"
                                             else "Registry: NOT FOUND in fcm_tokens",
-                                            color = if (fcmRegistryInfo.tokenFound) MovizColors.Emerald else MovizColors.Amber,
+                                            color = if (hasUserTokens) MovizColors.Emerald else MovizColors.Amber,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -2471,8 +2493,20 @@ fun UserPushNotificationModal(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
+                            val webModalStatus = when {
+                                user.hasWebRegistryFcm && user.notificationPreferences.fcm.enabled -> "Active (Reg)"
+                                user.hasWebRegistryFcm -> "Disabled (Reg)"
+                                !user.notificationPreferences.fcm.enabled -> "No Reg (Off)"
+                                else -> "No Reg"
+                            }
+                            val androidModalStatus = when {
+                                user.hasAndroidRegistryFcm && user.notificationPreferences.androidFcm.all -> "Active (Reg)"
+                                user.hasAndroidRegistryFcm -> "Disabled (Reg)"
+                                !user.notificationPreferences.androidFcm.all -> "No Reg (Off)"
+                                else -> "No Reg"
+                            }
                             Text(
-                                text = "Web: ${if (user.notificationPreferences.fcm.enabled) "Active" else "Off"} (${if (user.hasWebRegistryFcm) "Reg" else "No Reg"}) • Android: ${if (user.notificationPreferences.androidFcm.all) "Active" else "Off"} (${if (user.hasAndroidRegistryFcm) "Reg" else "No Reg"})",
+                                text = "Web: $webModalStatus • Android: $androidModalStatus",
                                 color = MovizColors.TextSecondary,
                                 fontSize = 10.sp
                             )

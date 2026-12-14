@@ -954,7 +954,7 @@ private fun UsersScreenModals(
             user = fresh,
             allUsers = state.users,
             allContent = state.contentList,
-            fcmRegistryInfo = state.fcmRegistryInfo,
+            fcmRegistryInfo = state.fcmRegistryInfo?.takeIf { it.uid == fresh.uid },
             reviews = state.selectedUserReviews,
             isLoadingReviews = state.isLoadingUserReviews,
             onDismiss = { modals.viewingUser = null },
@@ -1048,7 +1048,7 @@ private fun UsersScreenModals(
         UserDataFieldsViewModal(
             user = fresh,
             allContent = state.contentList,
-            fcmRegistryInfo = state.fcmRegistryInfo,
+            fcmRegistryInfo = state.fcmRegistryInfo?.takeIf { it.uid == fresh.uid },
             onDismiss = { modals.rawFieldsUser = null },
             onSaveRawField = onSaveRawField,
             onDeleteRawField = onDeleteRawField,

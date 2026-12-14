@@ -1822,6 +1822,15 @@ class AdminViewModel(
             _uiState.update { it.copy(isCheckingFcm = true, fcmRegistryInfo = null) }
             runCatching { repo.checkFcmRegistryToken(uid) }
                 .onSuccess { info ->
+                    val webSet = LocalAdminCache.loadFcmWebRegisteredUids().toMutableSet()
+                    val androidSet = LocalAdminCache.loadFcmAndroidRegisteredUids().toMutableSet()
+                    if (info.webRegistered) webSet.add(uid) else webSet.remove(uid)
+                    if (info.androidRegistered) androidSet.add(uid) else androidSet.remove(uid)
+                    val combinedSet = (webSet + androidSet).toSet()
+                    LocalAdminCache.saveFcmWebRegisteredUids(webSet)
+                    LocalAdminCache.saveFcmAndroidRegisteredUids(androidSet)
+                    LocalAdminCache.saveFcmRegisteredUids(combinedSet)
+
                     _uiState.update { st ->
                         st.copy(
                             isCheckingFcm = false,
@@ -1829,7 +1838,7 @@ class AdminViewModel(
                             users = st.users.map { u ->
                                 if (u.uid == uid) {
                                     u.copy(
-                                        hasRegistryFcm = info.tokenFound,
+                                        hasRegistryFcm = info.webRegistered || info.androidRegistered,
                                         hasWebRegistryFcm = info.webRegistered,
                                         hasAndroidRegistryFcm = info.androidRegistered
                                     )
@@ -3026,10 +3035,12 @@ class AdminViewModel(
                         it.copy(
                             isRegisteringFcm = false,
                             fcmRegistryInfo = FcmRegistryInfo(
+                                uid = admin.uid,
                                 tokenFound = true,
                                 tokenPreview = "${token.take(12)}...${token.takeLast(8)}",
                                 updatedAt = ChunkCodec.getNowUtcIso(),
-                                deviceInfo = "Android Admin"
+                                deviceInfo = "Android Admin",
+                                adminRegistered = true
                             )
                         )
                     }
