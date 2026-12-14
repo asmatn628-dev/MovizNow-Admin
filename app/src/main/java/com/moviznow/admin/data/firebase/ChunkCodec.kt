@@ -1083,7 +1083,9 @@ object ChunkCodec {
             !user.expiryDate.isNullOrBlank() -> user.expiryDate.take(10)
             else -> "Not Activated"
         }
-        val statusLabel = user.status.replaceFirstChar { it.uppercaseChar() }
+        val effectiveStatus = computeEffectiveMembershipStatus(user)
+        val isExpired = effectiveStatus == "expired"
+        val statusLabel = (if (isExpired) "expired" else user.status).replaceFirstChar { it.uppercaseChar() }
         val roleLabel = user.role.uppercase(Locale.US)
         return buildString {
             appendLine("Assalam-o-Alaikum *$name*! 👋")
@@ -1092,7 +1094,7 @@ object ChunkCodec {
             appendLine("• Plan: *$roleLabel*")
             appendLine("• Status: *$statusLabel*")
             appendLine("• Valid Until: *$expiryText*")
-            if (user.status == "expired" || isUserExpired(user.expiryDate)) {
+            if (isExpired) {
                 appendLine()
                 appendLine("Your membership has expired. Reply here if you'd like to renew and continue enjoying ad-free 4K/1080p streaming & downloads!")
             } else {

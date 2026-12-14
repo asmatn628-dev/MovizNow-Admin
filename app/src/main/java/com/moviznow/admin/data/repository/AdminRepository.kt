@@ -865,7 +865,8 @@ class AdminRepository {
             status = data["status"]?.toString() ?: "pending",
             phone = rawPhone,
             city = data["city"]?.toString(),
-            dob = data["dob"]?.toString(),
+            dob = data["dob"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: data["dateOfBirth"]?.toString()?.takeIf { it.isNotBlank() },
             gender = data["gender"]?.toString(),
             expiryDate = data["expiryDate"]?.toString(),
             previousStatus = data["previousStatus"]?.toString(),

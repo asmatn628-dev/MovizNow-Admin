@@ -2083,7 +2083,7 @@ fun SendEmailConfirmModal(
     var customSubject by remember(user.uid) { mutableStateOf("Update regarding your MovizNow account") }
     var customMessage by remember(user.uid) {
         mutableStateOf(
-            "Hello ${user.effectiveName},\n\nYour account (${roleLabel(user.role)}) status is ${user.status.uppercase()}." +
+            "Hello ${user.effectiveName},\n\nYour account (${roleLabel(user.role)}) status is ${effectiveStatus.uppercase()}." +
                 (user.expiryDate?.takeIf { it.isNotBlank() }?.let { " Expiry: ${it.take(10)}." } ?: "") +
                 "\n\nThank you for using MovizNow!"
         )
@@ -2210,10 +2210,20 @@ fun SendEmailConfirmModal(
                                     Text("Active Preset", fontSize = 10.sp, color = MovizColors.Emerald)
                                 }
                                 OutlinedButton(onClick = {
-                                    customSubject = "MovizNow Membership Renewal Reminder"
-                                    customMessage = "Hello ${user.effectiveName},\n\nYour MovizNow access is expiring or has expired (${user.expiryDate?.take(10) ?: "N/A"}). Please renew from Top-Up to continue uninterrupted access."
+                                    val cleanExp = user.expiryDate?.takeIf { it.isNotBlank() && it != "Lifetime" }?.take(10)
+                                    if (isExpired) {
+                                        customSubject = "⚠️ MovizNow Membership Expired"
+                                        customMessage = "Hello ${user.effectiveName},\n\nYour MovizNow membership has expired${cleanExp?.let { " on $it" } ?: ""}. Please renew from Top-Up to restore uninterrupted access."
+                                    } else {
+                                        customSubject = "MovizNow Membership Expiring Soon"
+                                        customMessage = "Hello ${user.effectiveName},\n\nYour MovizNow membership expires${cleanExp?.let { " on $it" } ?: " soon"}. Please renew from Top-Up to continue uninterrupted access."
+                                    }
                                 }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                    Text("Renewal Preset", fontSize = 10.sp, color = MovizColors.Amber)
+                                    Text(
+                                        if (isExpired) "Expired Preset" else "Expiring Soon Preset",
+                                        fontSize = 10.sp,
+                                        color = if (isExpired) MovizColors.Red else MovizColors.Amber
+                                    )
                                 }
                             }
                             OutlinedTextField(
@@ -2338,6 +2348,8 @@ fun UserPushNotificationModal(
     onRunUserExpiryCheck: ((Boolean, String) -> Unit) -> Unit
 ) {
     val hasValidEmail = ChunkCodec.isValidGmailAddress(user.email)
+    val effectiveStatus = ChunkCodec.computeEffectiveMembershipStatus(user)
+    val isExpired = effectiveStatus == "expired"
     var title by remember(user.uid) { mutableStateOf("MovizNow Notification") }
     var body by remember(user.uid) { mutableStateOf("") }
     var buttonLabel by remember(user.uid) { mutableStateOf("") }
@@ -2420,12 +2432,22 @@ fun UserPushNotificationModal(
                             Text("Active", fontSize = 10.sp, color = MovizColors.Emerald)
                         }
                         OutlinedButton(onClick = {
-                            title = "Membership Expiring Soon"
-                            body = "Hi ${user.effectiveName}, your membership expires on ${user.expiryDate?.take(10) ?: "soon"}. Renew now to keep watching without interruption."
+                            val cleanExp = user.expiryDate?.takeIf { it.isNotBlank() && it != "Lifetime" }?.take(10)
+                            if (isExpired) {
+                                title = "Membership Expired"
+                                body = "Hi ${user.effectiveName}, your MovizNow membership has expired${cleanExp?.let { " on $it" } ?: ""}. Renew now to restore access without interruption."
+                            } else {
+                                title = "Membership Expiring Soon"
+                                body = "Hi ${user.effectiveName}, your membership expires on ${cleanExp ?: "soon"}. Renew now to keep watching without interruption."
+                            }
                             buttonLabel = "Renew Now"
                             buttonUrl = "/top-up"
                         }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text("Expiry Warning", fontSize = 10.sp, color = MovizColors.Amber)
+                            Text(
+                                if (isExpired) "Expired Notice" else "Expiry Warning",
+                                fontSize = 10.sp,
+                                color = if (isExpired) MovizColors.Red else MovizColors.Amber
+                            )
                         }
                         OutlinedButton(onClick = {
                             title = "Your Requested Content is Live!"

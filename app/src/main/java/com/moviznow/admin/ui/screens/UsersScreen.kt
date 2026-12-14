@@ -338,10 +338,8 @@ fun UsersScreen(
             UserSort.CREATED -> list.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
             UserSort.LAST_ACTIVE -> list.sortedWith(
                 compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive, nowTickMs) }
-                    .thenByDescending {
-                        ChunkCodec.parseVersionTime(it.lastActive).takeIf { ms -> ms > 0L }
-                            ?: ChunkCodec.parseVersionTime(it.updatedAt)
-                    }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.lastActive) > 0L }
+                    .thenByDescending { ChunkCodec.parseVersionTime(it.lastActive) }
                     .thenByDescending { ChunkCodec.parseVersionTime(it.updatedAt) }
                     .thenByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
             )
