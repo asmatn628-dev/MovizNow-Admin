@@ -2196,7 +2196,10 @@ private fun ContentScreenModals(
                         listOf("all" to "All Users", "registered" to "Registered", "guests" to "Guests").forEach { (k, lbl) ->
                             FilterChip(
                                 selected = targetAudience == k,
-                                onClick = { targetAudience = k },
+                                onClick = {
+                                    targetAudience = k
+                                    statusResult = null
+                                },
                                 label = { Text(lbl, fontSize = 11.sp) }
                             )
                         }

@@ -2683,11 +2683,26 @@ class AdminViewModel(
                 var fcmOk = false
                 fcmRes.onSuccess { json ->
                     val okCount = json.optInt("successCount", 0)
-                    val failCount = json.optInt("failureCount", 0)
+                    val tokenCount = json.optInt("deliveredTokenCount", okCount).let { if (it > 0) it else okCount }
+                    val failCount = json.optInt("tokenFailureCount", json.optInt("failureCount", 0))
+                    val platArr = json.optJSONArray("deliveredPlatforms")
+                    val platNames = if (platArr != null) {
+                        (0 until platArr.length()).mapNotNull { i ->
+                            when (platArr.optString(i).lowercase()) {
+                                "web" -> "Web"
+                                "android" -> "Android"
+                                else -> null
+                            }
+                        }
+                    } else emptyList()
+                    val platSuffix = if (platNames.isNotEmpty()) " • ${platNames.joinToString(" & ")}" else ""
                     val srvSuccess = json.optBoolean("success", true)
                     if (srvSuccess && okCount > 0) {
                         fcmOk = true
-                        parts.add(if (failCount > 0) "Push partial ($okCount ok, $failCount fail)" else "Push sent ($okCount)")
+                        parts.add(
+                            if (failCount > 0) "Push partial ($tokenCount ok, $failCount fail$platSuffix)"
+                            else "Push delivered ($tokenCount device token${if (tokenCount == 1) "" else "s"}$platSuffix)"
+                        )
                     } else {
                         val reason = json.optString("error")
                             .ifBlank { json.optString("warning") }
@@ -4765,25 +4780,14 @@ class AdminViewModel(
                 val summaryParts = mutableListOf<String>()
                 var allOk = true
                 fcmRes.onSuccess { json ->
-                    val okCount = json.optInt("successCount", 0)
-                    val failCount = json.optInt("failureCount", 0)
                     val srvSuccess = json.optBoolean("success", true)
+                    val okCount = json.optInt("successfulUsers", json.optInt("successCount", 0))
+                    val report = formatPushDeliveryReport(json, cleanAudience)
                     if (srvSuccess && okCount > 0) {
-                        val audienceTag = when (cleanAudience) {
-                            "registered" -> "Registered"
-                            "guests" -> "Guests"
-                            else -> "All Users"
-                        }
-                        summaryParts.add(
-                            if (failCount > 0) "Push partial to $audienceTag ($okCount ok, $failCount fail)"
-                            else "Push broadcast sent to $audienceTag"
-                        )
+                        summaryParts.add(report)
                     } else {
                         allOk = false
-                        val reason = json.optString("error")
-                            .ifBlank { json.optString("warning") }
-                            .ifBlank { "Backend returned 0 deliveries" }
-                        summaryParts.add("Push failed: $reason")
+                        summaryParts.add(report)
                     }
                 }.onFailure { err ->
                     allOk = false
@@ -4829,9 +4833,9 @@ class AdminViewModel(
                     }
                 }
 
-                val msg = summaryParts.joinToString(" • ").ifBlank { "Push notification sent for ${content.title}" }
+                val msg = summaryParts.joinToString("\n").ifBlank { "Push notification sent for ${content.title}" }
                 _uiState.update { it.copy(isSendingContentPush = false) }
-                showToast(msg)
+                showToast(msg.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: msg)
                 onComplete?.invoke(allOk, msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSendingContentPush = false) }
@@ -7140,6 +7144,63 @@ class AdminViewModel(
 
     // ==================== NOTIFICATIONS ====================
 
+    private fun formatPushDeliveryReport(json: org.json.JSONObject, audience: String): String {
+        val reason = json.optString("reason")
+            .ifBlank { json.optString("error") }
+            .ifBlank { json.optString("warning") }
+        val totalUsers = json.optInt("totalUsers", -1)
+        val okUsers = json.optInt("successfulUsers", json.optInt("successCount", 0))
+        val failUsers = json.optInt("failedUsers", json.optInt("failureCount", 0))
+        val totalTokens = json.optInt("totalTokens", json.optInt("attemptedTokenCount", -1))
+        val okTokens = json.optInt("successfulTokens", json.optInt("deliveredTokenCount", json.optInt("deviceTokenCount", 0)))
+        val failTokens = json.optInt("failedTokens", json.optInt("tokenFailureCount", 0))
+        val skippedDisabled = json.optInt("skippedDisabledUsers", json.optInt("skippedDisabledCount", 0))
+        val noTokenUsers = json.optInt("noTokenUsers", json.optInt("noTokenCount", 0))
+        val prunedTokens = json.optInt("prunedTokens", 0)
+        val deliveryMode = json.optString("deliveryMode", "")
+
+        val lines = mutableListOf<String>()
+        if (reason.isNotBlank()) {
+            lines.add("Reason: $reason")
+        } else {
+            val tag = when (audience.lowercase(Locale.US)) {
+                "registered" -> "Registered Users"
+                "guests" -> "Guests"
+                "specific" -> "Targeted Users"
+                else -> "All Users"
+            }
+            lines.add(if (json.optBoolean("success", true)) "Push sent to $tag" else "Push delivery failed")
+        }
+
+        if (deliveryMode != "topic_fallback" && (totalUsers >= 0 || totalTokens >= 0)) {
+            val uTotal = if (totalUsers >= 0) totalUsers else (okUsers + failUsers + skippedDisabled + noTokenUsers)
+            val tTotal = if (totalTokens >= 0) totalTokens else (okTokens + failTokens)
+            lines.add("Users: $okUsers/$uTotal ok • $failUsers failed | Tokens: $okTokens/$tTotal ok • $failTokens failed")
+            val extras = mutableListOf<String>()
+            if (skippedDisabled > 0) extras.add("Skipped (Disabled): $skippedDisabled")
+            if (noTokenUsers > 0) extras.add("No Token: $noTokenUsers")
+            if (prunedTokens > 0) extras.add("Cleaned: $prunedTokens")
+            if (extras.isNotEmpty()) lines.add(extras.joinToString(" • "))
+        }
+
+        val reasonsArr = json.optJSONArray("failureReasons")
+        if (reasonsArr != null && reasonsArr.length() > 0) {
+            val topReasons = mutableListOf<String>()
+            for (i in 0 until minOf(reasonsArr.length(), 3)) {
+                val item = reasonsArr.optJSONObject(i) ?: continue
+                val msg = item.optString("message").trim()
+                val cnt = item.optInt("count", 0)
+                if (msg.isNotBlank()) {
+                    topReasons.add("$msg ($cnt)")
+                }
+            }
+            if (topReasons.isNotEmpty()) {
+                lines.add("Failure Details: ${topReasons.joinToString("; ")}")
+            }
+        }
+        return lines.joinToString("\n")
+    }
+
     fun sendNotification(
         title: String,
         body: String,
@@ -7239,26 +7300,14 @@ class AdminViewModel(
                         id = notifId,
                         createdAt = createdAt
                     ).onSuccess { json ->
-                        val okCount = json.optInt("successCount", 0)
-                        val failCount = json.optInt("failureCount", 0)
+                        val okCount = json.optInt("successfulUsers", json.optInt("successCount", 0))
                         val srvSuccess = json.optBoolean("success", true)
+                        val report = formatPushDeliveryReport(json, cleanAudience)
                         if (srvSuccess && okCount > 0) {
-                            val audienceLabel = when (cleanAudience) {
-                                "specific" -> "$okCount/${effectiveTargetIds.size} user(s)"
-                                "registered" -> "Registered Users"
-                                "guests" -> "Guests"
-                                else -> "All Users"
-                            }
-                            parts.add(
-                                if (failCount > 0) "Push partial to $audienceLabel ($okCount ok, $failCount fail)"
-                                else "Push sent to $audienceLabel"
-                            )
+                            parts.add(report)
                         } else {
                             allOk = false
-                            val reason = json.optString("error")
-                                .ifBlank { json.optString("warning") }
-                                .ifBlank { "Backend returned 0 deliveries" }
-                            parts.add("Push failed: $reason")
+                            parts.add(report)
                         }
                     }.onFailure { err ->
                         allOk = false
@@ -7315,9 +7364,9 @@ class AdminViewModel(
                     }
                 }
 
-                val summary = parts.joinToString(" • ").ifBlank { "Notification dispatched" }
+                val summary = parts.joinToString("\n").ifBlank { "Notification dispatched" }
                 _uiState.update { it.copy(isSendingNotification = false) }
-                showToast(summary)
+                showToast(summary.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: summary)
                 onComplete?.invoke(allOk, summary)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSendingNotification = false) }
