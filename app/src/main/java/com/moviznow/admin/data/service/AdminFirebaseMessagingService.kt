@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -23,6 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AdminFirebaseMessagingService : FirebaseMessagingService() {
@@ -35,6 +40,12 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
         const val CHANNEL_ADMIN_ORDERS = "moviznow_admin_orders"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
         private val notificationIdSeq = AtomicInteger(5000)
+        private val imageClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+        }
 
         fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -100,27 +111,41 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
         val userId = dataMap["userId"].orEmpty().trim()
         val isOrderAlert = type == "new_order" || orderId.isNotBlank()
 
+        val resolvedPosterUrl = listOf(
+            dataMap["posterUrl"],
+            dataMap["imageUrl"],
+            dataMap["image"],
+            dataMap["poster"],
+            remoteMessage.notification?.imageUrl?.toString()
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()
+
         runCatching {
             LocalAdminCache.init(applicationContext)
             val resolvedId = dataMap["id"]?.takeIf { it.isNotBlank() }
                 ?: dataMap["notifId"]?.takeIf { it.isNotBlank() }
                 ?: remoteMessage.messageId?.takeIf { it.isNotBlank() }
                 ?: "fcm_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val parsedTargetUids = buildList {
+                dataMap["targetUserIds"]
+                    ?.split(",")
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.forEach { add(it) }
+                dataMap["targetUserId"]?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                if (userId.isNotBlank()) add(userId)
+            }.distinct()
             val targetAudience = dataMap["targetAudience"]?.takeIf { it.isNotBlank() }
-                ?: if (userId.isNotBlank() || !dataMap["targetUserId"].isNullOrBlank()) "specific" else "all"
-            val targetUids = (dataMap["targetUserId"]?.takeIf { it.isNotBlank() } ?: userId.takeIf { it.isNotBlank() })
-                ?.let { listOf(it) } ?: emptyList()
+                ?: if (parsedTargetUids.isNotEmpty()) "specific" else "all"
             LocalAdminCache.appendNotificationHistory(
                 AppNotification(
                     id = resolvedId,
                     title = title,
                     body = body,
                     contentId = dataMap["contentId"]?.takeIf { it.isNotBlank() },
-                    posterUrl = (dataMap["posterUrl"] ?: dataMap["imageUrl"] ?: remoteMessage.notification?.imageUrl?.toString())
-                        ?.takeIf { it.isNotBlank() },
+                    posterUrl = resolvedPosterUrl,
                     type = type.ifBlank { "custom" },
                     targetAudience = targetAudience,
-                    targetUserIds = targetUids,
+                    targetUserIds = parsedTargetUids,
                     buttonLabel = dataMap["buttonLabel"]?.takeIf { it.isNotBlank() },
                     buttonUrl = (dataMap["buttonUrl"] ?: dataMap["url"])?.takeIf { it.isNotBlank() },
                     sendFcm = true,
@@ -140,19 +165,38 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             notificationIdSeq.incrementAndGet() and 0x7FFFFFFF
         }
 
+        val posterBitmap = if (!resolvedPosterUrl.isNullOrBlank()) {
+            fetchPosterBitmapSafely(resolvedPosterUrl)
+        } else {
+            null
+        }
+
         val targetChannel = if (isOrderAlert) CHANNEL_ADMIN_ORDERS else CHANNEL_ID
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val builder = NotificationCompat.Builder(this, targetChannel)
-            .setSmallIcon(R.drawable.ic_launcher_fg)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setColor(0xFF10B981.toInt())
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setSound(defaultSoundUri)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        if (posterBitmap != null) {
+            builder.setLargeIcon(posterBitmap)
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(posterBitmap)
+                        .bigLargeIcon(null as Bitmap?)
+                        .setBigContentTitle(title)
+                        .setSummaryText(body)
+                )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
 
         if (isOrderAlert && orderId.isNotBlank()) {
             val reviewIntent = buildOrderActionPendingIntent(
@@ -301,5 +345,38 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun fetchPosterBitmapSafely(url: String): Bitmap? {
+        return try {
+            if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "MovizNow-Admin-Android/1.0")
+                .build()
+
+            imageClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val bytes = response.body?.bytes() ?: return null
+                if (bytes.isEmpty()) return null
+
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+
+                var sampleSize = 1
+                val maxDim = 900
+                while ((bounds.outWidth / sampleSize) > maxDim || (bounds.outHeight / sampleSize) > maxDim) {
+                    sampleSize *= 2
+                }
+
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load admin notification poster bitmap: ${e.message}")
+            null
+        }
     }
 }

@@ -360,10 +360,17 @@ fun MovizNowAdminRoot(
         if (extraTitle.isNotBlank() || extraBody.isNotBlank()) {
             runCatching {
                 LocalAdminCache.init(context)
-                val targetUser = incomingIntent?.getStringExtra("targetUserId")?.trim()
-                    ?: incomingIntent?.getStringExtra("userId")?.trim()
+                val parsedTargetUids = buildList {
+                    incomingIntent?.getStringExtra("targetUserIds")
+                        ?.split(",")
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        ?.forEach { add(it) }
+                    incomingIntent?.getStringExtra("targetUserId")?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    incomingIntent?.getStringExtra("userId")?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.distinct()
                 val audience = incomingIntent?.getStringExtra("targetAudience")?.trim()?.takeIf { it.isNotBlank() }
-                    ?: if (!targetUser.isNullOrBlank()) "specific" else "all"
+                    ?: if (parsedTargetUids.isNotEmpty()) "specific" else "all"
                 LocalAdminCache.appendNotificationHistory(
                     AppNotification(
                         id = incomingIntent?.getStringExtra("id")?.trim()?.takeIf { it.isNotBlank() }
@@ -376,7 +383,7 @@ fun MovizNowAdminRoot(
                             ?: incomingIntent?.getStringExtra("imageUrl"))?.trim()?.takeIf { it.isNotBlank() },
                         type = incomingIntent?.getStringExtra("type")?.trim()?.ifBlank { "custom" } ?: "custom",
                         targetAudience = audience,
-                        targetUserIds = targetUser?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList(),
+                        targetUserIds = parsedTargetUids,
                         buttonLabel = incomingIntent?.getStringExtra("buttonLabel")?.trim()?.takeIf { it.isNotBlank() },
                         buttonUrl = (incomingIntent?.getStringExtra("buttonUrl")
                             ?: incomingIntent?.getStringExtra("url"))?.trim()?.takeIf { it.isNotBlank() },

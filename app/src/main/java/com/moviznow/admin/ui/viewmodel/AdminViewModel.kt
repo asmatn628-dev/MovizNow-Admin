@@ -750,10 +750,14 @@ class AdminViewModel(
     }
 
     fun signOut() {
+        val prevUid = _uiState.value.currentAdmin?.uid ?: repo.getCurrentFirebaseUser()?.uid
         scanJob?.cancel()
         linkCheckerJob?.cancel()
         repo.signOut()
-        viewModelScope.launch(Dispatchers.IO) { LocalAdminCache.clearAdminProfile() }
+        viewModelScope.launch(Dispatchers.IO) {
+            LocalAdminCache.clearAdminProfile()
+            repo.cleanupAdminFcmOnSignOut(prevUid)
+        }
         _uiState.value = AdminUiState(isCheckingAuth = false)
     }
 

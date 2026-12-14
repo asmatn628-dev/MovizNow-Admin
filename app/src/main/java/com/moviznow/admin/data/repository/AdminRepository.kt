@@ -306,7 +306,19 @@ class AdminRepository {
     }
 
     fun signOut() {
+        LocalAdminCache.adminFcmSyncedSig = ""
+        LocalAdminCache.adminFcmSyncedAt = 0L
         auth.signOut()
+    }
+
+    suspend fun cleanupAdminFcmOnSignOut(previousUid: String?) = withContext(Dispatchers.IO) {
+        LocalAdminCache.adminFcmSyncedSig = ""
+        LocalAdminCache.adminFcmSyncedAt = 0L
+        val cleanUid = previousUid?.trim()?.takeIf { it.isNotBlank() }
+        val token = runCatching { FirebaseMessaging.getInstance().token.await()?.trim() }.getOrNull()
+        if (!token.isNullOrBlank()) {
+            runCatching { ApiClient.unsubscribeNotificationToken(token = token, userId = cleanUid) }
+        }
     }
 
     suspend fun buildLocalFallbackAdminProfile(
@@ -3429,13 +3441,15 @@ class AdminRepository {
         )
         val existingNp = existingUserSnap?.get("np") as? Map<*, *>
         val existingF = existingNp?.get("f") as? Map<*, *>
+        val existingFEnabled = existingF?.get("e") as? Boolean
         val needsNotifFlagUpdate = existingUserSnap == null ||
             existingNp == null ||
-            existingF?.get("e") != true
+            existingF == null ||
+            existingFEnabled == null
 
         if (hasLegacyUserTokenFields || needsNotifFlagUpdate) {
             val nextF = mutableMapOf<String, Any>(
-                "e" to true,
+                "e" to (existingFEnabled ?: true),
                 "nc" to ((existingF?.get("nc") as? Boolean) ?: true),
                 "ma" to ((existingF?.get("ma") as? Boolean) ?: true),
                 "o" to ((existingF?.get("o") as? Boolean) ?: true)

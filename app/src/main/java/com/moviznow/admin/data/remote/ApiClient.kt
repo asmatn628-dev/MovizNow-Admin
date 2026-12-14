@@ -381,6 +381,16 @@ object ApiClient {
         return postJson("/api/notifications/send", payload)
     }
 
+    suspend fun unsubscribeNotificationToken(token: String, userId: String? = null): Result<JSONObject> {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return Result.failure(IllegalArgumentException("Token required"))
+        val payload = JSONObject().apply {
+            put("token", cleanToken)
+            userId?.trim()?.takeIf { it.isNotBlank() }?.let { put("userId", it) }
+        }
+        return postJson("/api/notifications/unsubscribe", payload)
+    }
+
     suspend fun sendMovieEmailNotification(
         movieTitle: String,
         moviePoster: String = "",
