@@ -1640,9 +1640,10 @@ class AdminViewModel(
 
     fun saveUserNotificationPreferences(uid: String, nextPrefs: NotificationPreferences, onDone: () -> Unit = {}) {
         if (_uiState.value.isSavingNotifPrefs) return
+        val normalizedPrefs = nextPrefs.copy(androidChannels = nextPrefs.androidFcm.toCompactMap())
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingNotifPrefs = true) }
-            runCatching { repo.updateUserNotificationPreferences(uid, nextPrefs) }
+            runCatching { repo.updateUserNotificationPreferences(uid, normalizedPrefs) }
                 .onSuccess {
                     _uiState.update { st ->
                         st.copy(
@@ -1650,10 +1651,12 @@ class AdminViewModel(
                             users = st.users.map {
                                 if (it.uid == uid) {
                                     it.copy(
-                                        notificationPreferences = nextPrefs,
-                                        isFcmDisabled = !nextPrefs.fcm.enabled,
-                                        emailNotificationsEnabled = nextPrefs.email.enabled,
-                                        emailNotificationsDisabled = !nextPrefs.email.enabled
+                                        notificationPreferences = normalizedPrefs,
+                                        notification = if (normalizedPrefs.fcm.enabled) "yes" else "no",
+                                        isFcmDisabled = !normalizedPrefs.fcm.enabled,
+                                        emailNotificationsEnabled = normalizedPrefs.email.enabled,
+                                        emailNotificationsDisabled = !normalizedPrefs.email.enabled,
+                                        isEmailUnsubscribed = !normalizedPrefs.email.enabled
                                     )
                                 } else it
                             }
@@ -1672,7 +1675,18 @@ class AdminViewModel(
     fun updateUserNotificationPreference(uid: String, isFcm: Boolean, channel: String, enabled: Boolean) {
         val user = _uiState.value.users.find { it.uid == uid } ?: return
         val cur = user.notificationPreferences
-        val nextPrefs = if (isFcm) {
+        val nextPrefs = if (isFcm && channel.startsWith("android:")) {
+            val subKey = channel.removePrefix("android:")
+            val a = when (subKey) {
+                "enabled", "all" -> cur.androidFcm.copy(all = enabled)
+                "content", "newContent" -> cur.androidFcm.copy(content = enabled)
+                "membership" -> cur.androidFcm.copy(membership = enabled)
+                "orders" -> cur.androidFcm.copy(orders = enabled)
+                "general" -> cur.androidFcm.copy(general = enabled)
+                else -> cur.androidFcm
+            }
+            cur.copy(androidFcm = a, androidChannels = a.toCompactMap())
+        } else if (isFcm) {
             val f = when (channel) {
                 "enabled" -> cur.fcm.copy(enabled = enabled)
                 "newContent" -> cur.fcm.copy(newContent = enabled)
@@ -1807,7 +1821,23 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingFcm = true, fcmRegistryInfo = null) }
             runCatching { repo.checkFcmRegistryToken(uid) }
-                .onSuccess { info -> _uiState.update { it.copy(isCheckingFcm = false, fcmRegistryInfo = info) } }
+                .onSuccess { info ->
+                    _uiState.update { st ->
+                        st.copy(
+                            isCheckingFcm = false,
+                            fcmRegistryInfo = info,
+                            users = st.users.map { u ->
+                                if (u.uid == uid) {
+                                    u.copy(
+                                        hasRegistryFcm = info.tokenFound,
+                                        hasWebRegistryFcm = info.webRegistered,
+                                        hasAndroidRegistryFcm = info.androidRegistered
+                                    )
+                                } else u
+                            }
+                        )
+                    }
+                }
                 .onFailure {
                     _uiState.update { it.copy(isCheckingFcm = false) }
                     showToast("FCM check failed: ${it.message}")

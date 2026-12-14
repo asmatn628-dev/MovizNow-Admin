@@ -197,7 +197,10 @@ fun UserViewModal(
     var draftNotifPrefs by remember(user.uid, user.notificationPreferences) {
         mutableStateOf(user.notificationPreferences)
     }
-    val hasNotifChanges = draftNotifPrefs != user.notificationPreferences
+    val hasNotifChanges =
+        draftNotifPrefs.fcm != user.notificationPreferences.fcm ||
+        draftNotifPrefs.androidFcm != user.notificationPreferences.androidFcm ||
+        draftNotifPrefs.email != user.notificationPreferences.email
 
     val pulseTransition = rememberInfiniteTransition(label = "online_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -468,30 +471,40 @@ fun UserViewModal(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) { Text("Check fcm_tokens", fontSize = 10.sp, color = MovizColors.Emerald) }
                                     }
+                                    val prefs = draftNotifPrefs
+                                    val webReg = fcmRegistryInfo?.webRegistered ?: user.hasWebRegistryFcm
+                                    val androidReg = fcmRegistryInfo?.androidRegistered ?: user.hasAndroidRegistryFcm
                                     Text(
-                                        text = "FCM Status: ${user.fcmStatus.name}" +
-                                            (fcmRegistryInfo?.tokenPreview?.let { " ($it)" }
-                                                ?: user.fcmToken?.take(18)?.let { " ($it)" }
-                                                ?: if (user.hasRegistryFcm) " (In fcm_tokens)" else ""),
+                                        text = "Web FCM: ${if (prefs.fcm.enabled) "Active" else "Disabled"} (${if (webReg) "Registered" else "Not Reg"}) • Android FCM: ${if (prefs.androidFcm.all) "Active" else "Disabled"} (${if (androidReg) "Registered" else "Not Reg"})",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
                                     if (fcmRegistryInfo != null) {
                                         Text(
-                                            if (fcmRegistryInfo.tokenFound) "fcm_tokens: FOUND (${fcmRegistryInfo.tokenPreview})" else "fcm_tokens: NOT FOUND",
+                                            if (fcmRegistryInfo.tokenFound) {
+                                                "fcm_tokens: FOUND (${fcmRegistryInfo.tokenPreview}) • Web=${if (fcmRegistryInfo.webRegistered) "Yes" else "No"}, Android=${if (fcmRegistryInfo.androidRegistered) "Yes" else "No"}"
+                                            } else {
+                                                "fcm_tokens: NOT FOUND"
+                                            },
                                             color = if (fcmRegistryInfo.tokenFound) MovizColors.Emerald else MovizColors.Amber,
                                             fontSize = 11.sp
                                         )
                                     }
 
                                     HorizontalDivider(color = MovizColors.Border)
-                                    val prefs = draftNotifPrefs
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("FCM Push Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Column {
+                                            Text("Web Push (FCM) Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = if (webReg) "Web token registered" else "No web token",
+                                                color = if (webReg) MovizColors.Emerald else MovizColors.TextMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
                                         Switch(
                                             checked = prefs.fcm.enabled,
                                             onCheckedChange = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(enabled = it)) },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald)
+                                            colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Purple)
                                         )
                                     }
                                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -500,6 +513,64 @@ fun UserViewModal(
                                         FilterChip(selected = prefs.fcm.orders, onClick = { draftNotifPrefs = draftNotifPrefs.copy(fcm = draftNotifPrefs.fcm.copy(orders = !prefs.fcm.orders)) }, label = { Text("Orders", fontSize = 10.sp) })
                                     }
 
+                                    HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.5f))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column {
+                                            Text("Android Push (FCM) Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = if (androidReg) "Android token registered" else "No Android token",
+                                                color = if (androidReg) MovizColors.Emerald else MovizColors.TextMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                        Switch(
+                                            checked = prefs.androidFcm.all,
+                                            onCheckedChange = { enabled ->
+                                                val nextAndroid = draftNotifPrefs.androidFcm.copy(all = enabled)
+                                                draftNotifPrefs = draftNotifPrefs.copy(
+                                                    androidFcm = nextAndroid,
+                                                    androidChannels = nextAndroid.toCompactMap()
+                                                )
+                                            },
+                                            colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Emerald)
+                                        )
+                                    }
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(
+                                            selected = prefs.androidFcm.content,
+                                            onClick = {
+                                                val nextAndroid = draftNotifPrefs.androidFcm.copy(content = !prefs.androidFcm.content)
+                                                draftNotifPrefs = draftNotifPrefs.copy(androidFcm = nextAndroid, androidChannels = nextAndroid.toCompactMap())
+                                            },
+                                            label = { Text("New Content", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = prefs.androidFcm.membership,
+                                            onClick = {
+                                                val nextAndroid = draftNotifPrefs.androidFcm.copy(membership = !prefs.androidFcm.membership)
+                                                draftNotifPrefs = draftNotifPrefs.copy(androidFcm = nextAndroid, androidChannels = nextAndroid.toCompactMap())
+                                            },
+                                            label = { Text("Membership", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = prefs.androidFcm.orders,
+                                            onClick = {
+                                                val nextAndroid = draftNotifPrefs.androidFcm.copy(orders = !prefs.androidFcm.orders)
+                                                draftNotifPrefs = draftNotifPrefs.copy(androidFcm = nextAndroid, androidChannels = nextAndroid.toCompactMap())
+                                            },
+                                            label = { Text("Orders", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = prefs.androidFcm.general,
+                                            onClick = {
+                                                val nextAndroid = draftNotifPrefs.androidFcm.copy(general = !prefs.androidFcm.general)
+                                                draftNotifPrefs = draftNotifPrefs.copy(androidFcm = nextAndroid, androidChannels = nextAndroid.toCompactMap())
+                                            },
+                                            label = { Text("General", fontSize = 10.sp) }
+                                        )
+                                    }
+
+                                    HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.5f))
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Email Notifications Master", color = MovizColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Switch(
@@ -1796,13 +1867,13 @@ fun UserDataFieldsViewModal(
                                         }
                                     }
                                     Text(
-                                        text = "Registry Status: ${if (user.hasRegistryFcm || !user.fcmToken.isNullOrBlank()) "Registered in fcm_tokens" else "Not yet synced"}",
+                                        text = "Registry Status: ${if (user.hasRegistryFcm || !user.fcmToken.isNullOrBlank()) "Registered in fcm_tokens" else "Not yet synced"} (Web=${if (user.hasWebRegistryFcm) "Yes" else "No"}, Android=${if (user.hasAndroidRegistryFcm) "Yes" else "No"})",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
                                     if (fcmRegistryInfo != null) {
                                         Text(
-                                            text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Updated: ${ChunkCodec.formatLocalDateTime(fcmRegistryInfo.updatedAt, fallback = "N/A")}"
+                                            text = if (fcmRegistryInfo.tokenFound) "Registry: FOUND (${fcmRegistryInfo.tokenPreview}) • Web=${if (fcmRegistryInfo.webRegistered) "Yes" else "No"}, Android=${if (fcmRegistryInfo.androidRegistered) "Yes" else "No"} • Updated: ${ChunkCodec.formatLocalDateTime(fcmRegistryInfo.updatedAt, fallback = "N/A")}"
                                             else "Registry: NOT FOUND in fcm_tokens",
                                             color = if (fcmRegistryInfo.tokenFound) MovizColors.Emerald else MovizColors.Amber,
                                             fontSize = 11.sp
@@ -2399,6 +2470,11 @@ fun UserPushNotificationModal(
                                 },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Web: ${if (user.notificationPreferences.fcm.enabled) "Active" else "Off"} (${if (user.hasWebRegistryFcm) "Reg" else "No Reg"}) • Android: ${if (user.notificationPreferences.androidFcm.all) "Active" else "Off"} (${if (user.hasAndroidRegistryFcm) "Reg" else "No Reg"})",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 10.sp
                             )
                             Text(
                                 text = "Target: user_${user.uid} • ${if (hasValidEmail) user.email else "No external email"}",

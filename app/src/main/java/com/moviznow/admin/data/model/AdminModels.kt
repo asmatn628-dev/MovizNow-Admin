@@ -77,6 +77,8 @@ data class UserProfile(
     val permissions: List<String> = emptyList(),
     val notificationPreferences: NotificationPreferences = NotificationPreferences(),
     val hasRegistryFcm: Boolean = false,
+    val hasWebRegistryFcm: Boolean = false,
+    val hasAndroidRegistryFcm: Boolean = false,
     val rawFields: Map<String, Any?> = emptyMap()
 ) {
     val effectiveName: String
@@ -96,8 +98,16 @@ data class UserProfile(
 
     val fcmStatus: FcmStatus
         get() {
-            val hasToken = hasRegistryFcm || !fcmToken.isNullOrBlank()
-            val fcmEnabled = notificationPreferences.fcm.enabled && notification != "no" && !isFcmDisabled
+            val hasToken = hasRegistryFcm || hasWebRegistryFcm || hasAndroidRegistryFcm || !fcmToken.isNullOrBlank()
+            val webEnabled = notificationPreferences.fcm.enabled && notification != "no" && !isFcmDisabled
+            val androidEnabled = notificationPreferences.androidFcm.all
+            val fcmEnabled = when {
+                hasWebRegistryFcm && hasAndroidRegistryFcm -> webEnabled || androidEnabled
+                hasAndroidRegistryFcm && !hasWebRegistryFcm -> androidEnabled
+                hasWebRegistryFcm && !hasAndroidRegistryFcm -> webEnabled
+                isAndroidUser && !isWebUser -> androidEnabled
+                else -> webEnabled || androidEnabled
+            }
             return when {
                 hasToken && fcmEnabled -> FcmStatus.ACTIVE
                 hasToken -> FcmStatus.DISABLED_IN_SETTINGS
@@ -121,6 +131,35 @@ data class FcmChannelPrefs(
     val orders: Boolean = true
 )
 
+data class AndroidFcmChannelPrefs(
+    val all: Boolean = true,
+    val content: Boolean = true,
+    val membership: Boolean = true,
+    val orders: Boolean = true,
+    val general: Boolean = true
+) {
+    fun toCompactMap(): Map<String, Boolean> = mapOf(
+        "all" to all,
+        "c" to content,
+        "m" to membership,
+        "o" to orders,
+        "g" to general
+    )
+
+    companion object {
+        fun fromMap(raw: Map<*, *>?): AndroidFcmChannelPrefs {
+            if (raw == null) return AndroidFcmChannelPrefs()
+            return AndroidFcmChannelPrefs(
+                all = raw["all"] != false,
+                content = (raw["c"] ?: raw["content"]) != false,
+                membership = (raw["m"] ?: raw["membership"]) != false,
+                orders = (raw["o"] ?: raw["orders"]) != false,
+                general = (raw["g"] ?: raw["general"]) != false
+            )
+        }
+    }
+}
+
 data class EmailChannelPrefs(
     val enabled: Boolean = true,
     val loginAlerts: Boolean = true,
@@ -131,6 +170,7 @@ data class EmailChannelPrefs(
 
 data class NotificationPreferences(
     val fcm: FcmChannelPrefs = FcmChannelPrefs(),
+    val androidFcm: AndroidFcmChannelPrefs = AndroidFcmChannelPrefs(),
     val email: EmailChannelPrefs = EmailChannelPrefs(),
     val androidChannels: Map<String, Boolean> = emptyMap()
 )
@@ -787,7 +827,10 @@ data class FcmRegistryInfo(
     val tokenFound: Boolean = false,
     val tokenPreview: String? = null,
     val updatedAt: String? = null,
-    val deviceInfo: String? = null
+    val deviceInfo: String? = null,
+    val webRegistered: Boolean = false,
+    val androidRegistered: Boolean = false,
+    val adminRegistered: Boolean = false
 )
 
 data class PendingChangeItem(

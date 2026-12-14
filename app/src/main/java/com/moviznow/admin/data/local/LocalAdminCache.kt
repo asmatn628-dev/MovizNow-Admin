@@ -139,6 +139,22 @@ object LocalAdminCache {
         return prefs?.getStringSet("cached_fcm_registered_uids", emptySet())?.toSet() ?: emptySet()
     }
 
+    fun saveFcmWebRegisteredUids(uids: Set<String>) {
+        prefs?.edit()?.putStringSet("cached_fcm_web_registered_uids", uids.toSet())?.apply()
+    }
+
+    fun loadFcmWebRegisteredUids(): Set<String> {
+        return prefs?.getStringSet("cached_fcm_web_registered_uids", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveFcmAndroidRegisteredUids(uids: Set<String>) {
+        prefs?.edit()?.putStringSet("cached_fcm_android_registered_uids", uids.toSet())?.apply()
+    }
+
+    fun loadFcmAndroidRegisteredUids(): Set<String> {
+        return prefs?.getStringSet("cached_fcm_android_registered_uids", emptySet())?.toSet() ?: emptySet()
+    }
+
     fun hasStoredAdminData(): Boolean {
         val usersFile = file(FILE_USERS_CACHE)
         val catalogFile = file(FILE_CATALOG_CHUNKS)

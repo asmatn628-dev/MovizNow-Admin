@@ -12,6 +12,7 @@ import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.AndroidDeviceInfo
+import com.moviznow.admin.data.model.AndroidFcmChannelPrefs
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.model.AppSettings
@@ -451,11 +452,15 @@ class AdminRepository {
             forceNetwork = !cacheOnly && forceFull,
             cacheOnly = cacheOnly
         )
+        val fcmWebRegisteredUids = LocalAdminCache.loadFcmWebRegisteredUids()
+        val fcmAndroidRegisteredUids = LocalAdminCache.loadFcmAndroidRegisteredUids()
         val cachedRaw = LocalAdminCache.loadUsersRawCache()
         val previousRaw = cachedRaw.mapValues { it.value.toMap() }
         val now = System.currentTimeMillis()
         if (cacheOnly || (!manual && !forceFull && cachedRaw.isNotEmpty())) {
-            val cachedUsers = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids) }
+            val cachedUsers = cachedRaw.map { (uid, data) ->
+                parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids, fcmWebRegisteredUids, fcmAndroidRegisteredUids)
+            }
                 .sortedWith(
                     compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive) }
                         .thenByDescending {
@@ -564,7 +569,11 @@ class AdminRepository {
         }
         LocalAdminCache.lastUsersRefreshAt = now
 
-        val usersList = cachedRaw.map { (uid, data) -> parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids) }
+        val refreshedWebUids = LocalAdminCache.loadFcmWebRegisteredUids()
+        val refreshedAndroidUids = LocalAdminCache.loadFcmAndroidRegisteredUids()
+        val usersList = cachedRaw.map { (uid, data) ->
+            parseUserMap(uid, data, whitelistedPhones, fcmRegisteredUids, refreshedWebUids, refreshedAndroidUids)
+        }
             .sortedWith(
                 compareByDescending<UserProfile> { ChunkCodec.isUserOnline(it.lastActive) }
                     .thenByDescending {
@@ -590,12 +599,17 @@ class AdminRepository {
         cacheOnly: Boolean = false
     ): Set<String> = withContext(Dispatchers.IO) {
         val cached = LocalAdminCache.loadFcmRegisteredUids()
+        val cachedWeb = LocalAdminCache.loadFcmWebRegisteredUids()
+        val cachedAndroid = LocalAdminCache.loadFcmAndroidRegisteredUids()
         val ageMs = System.currentTimeMillis() - LocalAdminCache.lastFcmRegistryFetchAt
-        if (!forceNetwork && (cacheOnly || (cached.isNotEmpty() && ageMs < 6L * 60L * 60L * 1000L))) {
+        val hasPlatformSets = cachedWeb.isNotEmpty() || cachedAndroid.isNotEmpty()
+        if (!forceNetwork && (cacheOnly || (cached.isNotEmpty() && hasPlatformSets && ageMs < 6L * 60L * 60L * 1000L))) {
             return@withContext cached
         }
         if (cacheOnly) return@withContext cached
         val uids = mutableSetOf<String>()
+        val webUids = mutableSetOf<String>()
+        val androidUids = mutableSetOf<String>()
         try {
             var overflowIdx = 1
             while (overflowIdx <= 10) {
@@ -607,16 +621,22 @@ class AdminRepository {
                 for ((k, v) in tokensMap) {
                     val mapKey = k?.toString().orEmpty()
                     val entry = v as? Map<*, *> ?: continue
-                    val hasSlot = !entry["w"]?.toString().isNullOrBlank() ||
-                        !entry["a"]?.toString().isNullOrBlank() ||
-                        !entry["ad"]?.toString().isNullOrBlank()
+                    val hasWebSlot = !entry["w"]?.toString().isNullOrBlank()
+                    val hasAndroidSlot = !entry["a"]?.toString().isNullOrBlank() || !entry["ad"]?.toString().isNullOrBlank()
+                    val hasSlot = hasWebSlot || hasAndroidSlot
                     val isGuest = mapKey.startsWith("guest_") || mapKey == "guest" || mapKey == "anonymous"
-                    if (hasSlot && !isGuest && mapKey.isNotBlank()) {
-                        uids.add(mapKey)
+                    val resolvedUid = if (hasSlot && !isGuest && mapKey.isNotBlank()) {
+                        mapKey
                     } else {
-                        val legacyU = entry["u"]?.toString()?.trim().orEmpty()
-                        if (legacyU.isNotBlank() && legacyU != "guest" && legacyU != "anonymous") {
-                            uids.add(legacyU)
+                        entry["u"]?.toString()?.trim().orEmpty().takeIf { it.isNotBlank() && it != "guest" && it != "anonymous" }.orEmpty()
+                    }
+                    if (resolvedUid.isNotBlank()) {
+                        uids.add(resolvedUid)
+                        if (hasWebSlot) webUids.add(resolvedUid)
+                        if (hasAndroidSlot) androidUids.add(resolvedUid)
+                        if (!hasWebSlot && !hasAndroidSlot) {
+                            val p = entry["p"]?.toString()?.lowercase().orEmpty()
+                            if (p.contains("android")) androidUids.add(resolvedUid) else webUids.add(resolvedUid)
                         }
                     }
                 }
@@ -627,6 +647,8 @@ class AdminRepository {
             }
             if (uids.isNotEmpty()) {
                 LocalAdminCache.saveFcmRegisteredUids(uids)
+                LocalAdminCache.saveFcmWebRegisteredUids(webUids)
+                LocalAdminCache.saveFcmAndroidRegisteredUids(androidUids)
                 return@withContext uids
             }
         } catch (_: Exception) {
@@ -640,8 +662,10 @@ class AdminRepository {
 
     private fun loadCachedUsers(): List<UserProfile> {
         val fcmUids = LocalAdminCache.loadFcmRegisteredUids()
+        val fcmWebUids = LocalAdminCache.loadFcmWebRegisteredUids()
+        val fcmAndroidUids = LocalAdminCache.loadFcmAndroidRegisteredUids()
         return LocalAdminCache.loadUsersRawCache().map { (uid, raw) ->
-            parseUserMap(uid, raw, emptySet(), fcmUids)
+            parseUserMap(uid, raw, emptySet(), fcmUids, fcmWebUids, fcmAndroidUids)
         }
     }
 
@@ -650,7 +674,9 @@ class AdminRepository {
         uid: String,
         data: Map<String, Any?>,
         whitelistedPhones: Set<String>,
-        fcmRegisteredUids: Set<String> = emptySet()
+        fcmRegisteredUids: Set<String> = emptySet(),
+        fcmWebRegisteredUids: Set<String> = emptySet(),
+        fcmAndroidRegisteredUids: Set<String> = emptySet()
     ): UserProfile {
         val rawPhone = (data["phone"] ?: data["phoneNumber"] ?: data["whatsapp"] ?: data["whatsappNumber"])?.toString()
         val stdPhone = ChunkCodec.standardizePhone(rawPhone)
@@ -818,7 +844,8 @@ class AdminRepository {
         val npLegacy = data["notificationPreferences"] as? Map<*, *>
         val npFcm = (npCompact?.get("f") ?: npLegacy?.get("fcm")) as? Map<*, *>
         val npEmail = (npCompact?.get("em") ?: npLegacy?.get("email")) as? Map<*, *>
-        val npAc = (npCompact?.get("ac") as? Map<*, *>)?.entries?.mapNotNull { (k, v) ->
+        val npAcRaw = (npCompact?.get("ac") ?: npLegacy?.get("androidChannels")) as? Map<*, *>
+        val npAc = npAcRaw?.entries?.mapNotNull { (k, v) ->
             val key = k?.toString()?.takeIf { it.isNotBlank() }
             if (key != null && v is Boolean) key to v else null
         }?.toMap() ?: emptyMap()
@@ -832,21 +859,23 @@ class AdminRepository {
             data["isEmailUnsubscribed"] != true &&
             data["unsubscribed"] != true
 
+        val androidFcmPrefs = AndroidFcmChannelPrefs.fromMap(npAcRaw)
         val notifPrefs = NotificationPreferences(
             fcm = FcmChannelPrefs(
                 enabled = fcmEnabledFlag,
                 newContent = (npFcm?.get("nc") ?: npFcm?.get("newContent")) != false,
-                membership = (npFcm?.get("ma") ?: npFcm?.get("membership")) != false,
+                membership = (npFcm?.get("ma") ?: npFcm?.get("membershipAlerts") ?: npFcm?.get("membershipExpiry") ?: npFcm?.get("membership")) != false,
                 orders = (npFcm?.get("o") ?: npFcm?.get("orders")) != false
             ),
+            androidFcm = androidFcmPrefs,
             email = EmailChannelPrefs(
                 enabled = emailEnabledFlag,
                 loginAlerts = (npEmail?.get("la") ?: npEmail?.get("loginAlerts")) != false,
                 newContent = (npEmail?.get("nc") ?: npEmail?.get("newContent")) != false,
-                membership = (npEmail?.get("ma") ?: npEmail?.get("membership")) != false,
+                membership = (npEmail?.get("ma") ?: npEmail?.get("membershipAlerts") ?: npEmail?.get("membershipExpiry") ?: npEmail?.get("membership")) != false,
                 orders = (npEmail?.get("o") ?: npEmail?.get("orders")) != false
             ),
-            androidChannels = npAc
+            androidChannels = if (npAc.isNotEmpty()) npAc else androidFcmPrefs.toCompactMap()
         )
 
         val exNMap = data["exN"] as? Map<*, *>
@@ -943,6 +972,8 @@ class AdminRepository {
             permissions = (data["permissions"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
             notificationPreferences = notifPrefs,
             hasRegistryFcm = fcmRegisteredUids.contains(uid) || !data["fcmToken"]?.toString().isNullOrBlank(),
+            hasWebRegistryFcm = fcmWebRegisteredUids.contains(uid) || !data["webFcmToken"]?.toString().isNullOrBlank(),
+            hasAndroidRegistryFcm = fcmAndroidRegisteredUids.contains(uid) || !data["androidFcmToken"]?.toString().isNullOrBlank(),
             rawFields = data
         )
         return ChunkCodec.normalizeUser(rawUser)
@@ -1180,22 +1211,15 @@ class AdminRepository {
 
     suspend fun updateUserNotificationPreferences(uid: String, prefs: NotificationPreferences) {
         val nowUtc = ChunkCodec.getNowUtcIso()
-        val existingSnap = runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
-        val existingAc = ((existingSnap?.get("np") as? Map<*, *>)?.get("ac") as? Map<*, *>)
-            ?.entries
-            ?.mapNotNull { (k, v) ->
-                val ks = k?.toString()?.takeIf { it.isNotBlank() }
-                if (ks != null && v is Boolean) ks to v else null
-            }?.toMap()
-            ?: prefs.androidChannels
-
-        val npObj = mutableMapOf<String, Any>(
+        val acMap = prefs.androidFcm.toCompactMap()
+        val npObj = mapOf<String, Any>(
             "f" to mapOf(
                 "e" to prefs.fcm.enabled,
                 "nc" to prefs.fcm.newContent,
                 "ma" to prefs.fcm.membership,
                 "o" to prefs.fcm.orders
             ),
+            "ac" to acMap,
             "em" to mapOf(
                 "e" to prefs.email.enabled,
                 "la" to prefs.email.loginAlerts,
@@ -1204,9 +1228,6 @@ class AdminRepository {
                 "o" to prefs.email.orders
             )
         )
-        if (existingAc.isNotEmpty()) {
-            npObj["ac"] = existingAc
-        }
         val payload = mapOf<String, Any>(
             "np" to npObj,
             "updatedAt" to nowUtc,
@@ -1290,7 +1311,10 @@ class AdminRepository {
                     tokenFound = true,
                     tokenPreview = preview,
                     updatedAt = regSnap.getString("updatedAt"),
-                    deviceInfo = labels.joinToString(" + ").ifBlank { null }
+                    deviceInfo = labels.joinToString(" + ").ifBlank { null },
+                    webRegistered = wTok.isNotBlank(),
+                    androidRegistered = aTok.isNotBlank(),
+                    adminRegistered = adTok.isNotBlank()
                 )
             }
 
@@ -1310,14 +1334,17 @@ class AdminRepository {
             if (primaryToken.isNotBlank()) {
                 val preview = if (primaryToken.length > 24) "${primaryToken.take(12)}...${primaryToken.takeLast(8)}" else primaryToken
                 val label = when {
-                    androidToken.isNotBlank() && webToken.isNotBlank() -> "Android Admin + Web"
+                    androidToken.isNotBlank() && webToken.isNotBlank() -> "Android + Web"
                     else -> data["deviceInfo"]?.toString()
                 }
                 return FcmRegistryInfo(
                     tokenFound = true,
                     tokenPreview = preview,
                     updatedAt = data["updatedAt"]?.toString(),
-                    deviceInfo = label
+                    deviceInfo = label,
+                    webRegistered = webToken.isNotBlank(),
+                    androidRegistered = data["androidFcmToken"]?.toString()?.isNotBlank() == true || androidToken.isNotBlank(),
+                    adminRegistered = data["androidAdminFcmToken"]?.toString()?.isNotBlank() == true
                 )
             }
         }
