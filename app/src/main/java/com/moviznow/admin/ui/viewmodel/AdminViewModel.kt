@@ -7155,6 +7155,7 @@ class AdminViewModel(
         val okTokens = json.optInt("successfulTokens", json.optInt("deliveredTokenCount", json.optInt("deviceTokenCount", 0)))
         val failTokens = json.optInt("failedTokens", json.optInt("tokenFailureCount", 0))
         val skippedDisabled = json.optInt("skippedDisabledUsers", json.optInt("skippedDisabledCount", 0))
+        val duplicateTokenUsers = json.optInt("duplicateTokenUsers", 0)
         val noTokenUsers = json.optInt("noTokenUsers", json.optInt("noTokenCount", 0))
         val prunedTokens = json.optInt("prunedTokens", 0)
         val deliveryMode = json.optString("deliveryMode", "")
@@ -7173,11 +7174,12 @@ class AdminViewModel(
         }
 
         if (deliveryMode != "topic_fallback" && (totalUsers >= 0 || totalTokens >= 0)) {
-            val uTotal = if (totalUsers >= 0) totalUsers else (okUsers + failUsers + skippedDisabled + noTokenUsers)
+            val uTotal = if (totalUsers >= 0) totalUsers else (okUsers + failUsers + skippedDisabled + duplicateTokenUsers + noTokenUsers)
             val tTotal = if (totalTokens >= 0) totalTokens else (okTokens + failTokens)
             lines.add("Users: $okUsers/$uTotal ok • $failUsers failed | Tokens: $okTokens/$tTotal ok • $failTokens failed")
             val extras = mutableListOf<String>()
             if (skippedDisabled > 0) extras.add("Skipped (Disabled): $skippedDisabled")
+            if (duplicateTokenUsers > 0) extras.add("Duplicates Skipped: $duplicateTokenUsers")
             if (noTokenUsers > 0) extras.add("No Token: $noTokenUsers")
             if (prunedTokens > 0) extras.add("Cleaned: $prunedTokens")
             if (extras.isNotEmpty()) lines.add(extras.joinToString(" • "))

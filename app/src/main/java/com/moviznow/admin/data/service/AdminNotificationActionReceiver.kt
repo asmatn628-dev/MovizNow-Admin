@@ -84,7 +84,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
         try {
             val progressBuilder = NotificationCompat.Builder(appCtx, AdminFirebaseMessagingService.CHANNEL_ADMIN_ORDERS)
                 .setSmallIcon(R.drawable.ic_notification_logo)
-                .setColor(0xFF10B981.toInt())
+                .setColor(0xFFF59E0B.toInt())
                 .setContentTitle(orderTitle.ifBlank { "Order #$orderId" })
                 .setContentText(processingLabel)
                 .setOngoing(true)
@@ -183,7 +183,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
 
                 val resultBuilder = NotificationCompat.Builder(appCtx, AdminFirebaseMessagingService.CHANNEL_ADMIN_ORDERS)
                     .setSmallIcon(R.drawable.ic_notification_logo)
-                    .setColor(0xFF10B981.toInt())
+                    .setColor(0xFFF59E0B.toInt())
                     .setContentTitle(finalTitle)
                     .setContentText(finalBody)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))

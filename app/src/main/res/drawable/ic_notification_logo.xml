@@ -2,21 +2,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
-    <group android:translateY="64">
-        <path
-            android:pathData="M 90,300 L 90,50 L 256,180 L 422,50 L 422,300"
-            android:fillColor="#00000000"
-            android:strokeColor="#FFFFFF"
-            android:strokeWidth="68"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-        <path
-            android:pathData="M 215,110 L 330,180 L 215,250 Z"
-            android:fillColor="#FFFFFF"
-            android:strokeColor="#FFFFFF"
-            android:strokeWidth="24"
-            android:strokeLineJoin="round" />
-    </group>
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Admin Shield with bold "A" crest cutout, distinct from the User app M-play notification icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 24,3 L 7,9.5 L 7,21.5 C 7,32.5 14.2,40.8 24,44.5 C 33.8,40.8 41,32.5 41,21.5 L 41,9.5 Z M 22.2,12 L 25.8,12 L 33.5,34 L 29.0,34 L 27.4,29.2 L 20.6,29.2 L 19.0,34 L 14.5,34 Z M 24,18.0 L 21.7,25.0 L 26.3,25.0 Z" />
 </vector>

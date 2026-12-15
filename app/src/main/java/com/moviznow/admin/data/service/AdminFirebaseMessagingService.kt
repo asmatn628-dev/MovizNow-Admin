@@ -175,7 +175,7 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val builder = NotificationCompat.Builder(this, targetChannel)
             .setSmallIcon(R.drawable.ic_notification_logo)
-            .setColor(0xFF10B981.toInt())
+            .setColor(0xFFF59E0B.toInt())
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
