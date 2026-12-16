@@ -4680,20 +4680,22 @@ class AdminViewModel(
             ChunkCodec.isRomanized(sec)
         ) " – $sec" else ""
         val yearText = if (content.year > 0) " (${content.year})" else ""
-        val title = "🎬 New $languageText$typeLabel Added: ${content.title}$secondTitleText$yearText"
+        val typeEmoji = if (content.type == "series") "📺" else "🎬"
+        val title = "$typeEmoji New $languageText$typeLabel Added: ${content.title}$secondTitleText$yearText"
 
         val genreNames = content.genreIds.mapNotNull { gid -> st.genres.find { it.id == gid }?.name }
         val qualityName = st.qualities.find { it.id == content.qualityId }?.name.orEmpty()
         val body = when {
             genreNames.isNotEmpty() -> {
-                val qualSuffix = if (qualityName.isNotBlank()) " in $qualityName" else ""
-                "${genreNames.joinToString(", ")} $typeLabel$qualSuffix"
+                val qualSuffix = if (qualityName.isNotBlank()) " • ✨ $qualityName" else ""
+                "🎭 ${genreNames.joinToString(", ")} $typeLabel$qualSuffix 🍿"
             }
-            content.description.isNotBlank() -> content.description.take(100)
-            else -> {
-                val qualSuffix = if (qualityName.isNotBlank()) " In $qualityName" else ""
-                "Watch or download $typeLabel$qualSuffix on MovizNow!"
+            qualityName.isNotBlank() -> "✨ $qualityName $typeLabel • 🍿 Watch now on MovizNow!"
+            content.description.isNotBlank() -> {
+                val desc = content.description.take(100)
+                "📝 $desc${if (content.description.length > 100) "..." else ""}"
             }
+            else -> "🍿 Watch or download $typeLabel on MovizNow!"
         }
         return title to body
     }
@@ -4743,7 +4745,7 @@ class AdminViewModel(
                     posterUrl = content.posterUrl.ifBlank { null },
                     type = content.type,
                     targetAudience = cleanAudience,
-                    buttonLabel = "Watch Now",
+                    buttonLabel = "▶ Watch Now",
                     buttonUrl = buttonUrl,
                     createdAt = createdAt,
                     createdBy = adminEmail,
@@ -4769,7 +4771,7 @@ class AdminViewModel(
                     posterUrl = content.posterUrl.ifBlank { null },
                     contentId = content.id,
                     contentType = content.type,
-                    buttonLabel = "Watch Now",
+                    buttonLabel = "▶ Watch Now",
                     buttonUrl = buttonUrl,
                     sendFcm = true,
                     sendEmail = willSendEmail,

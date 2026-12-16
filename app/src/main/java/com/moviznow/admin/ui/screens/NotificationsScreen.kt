@@ -815,25 +815,27 @@ fun NotificationsScreen(
                 ) " – $sec" else ""
                 val langPrefix = if (pickedLang.isNotBlank()) "$pickedLang " else ""
                 val yearSuffix = if (item.year > 0) " (${item.year})" else ""
-                title = "🎬 New $langPrefix$typeLabel Added: ${item.title}$secondTitleText$yearSuffix"
+                val typeEmoji = if (item.type == "series") "📺" else "🎬"
+                title = "$typeEmoji New $langPrefix$typeLabel Added: ${item.title}$secondTitleText$yearSuffix"
 
                 val qualName = state.qualities.find { it.id == item.qualityId }?.name.orEmpty()
                 body = when {
                     genres.isNotEmpty() -> {
-                        val qualSuffix = if (qualName.isNotBlank()) " in $qualName" else ""
-                        "${genres.joinToString(", ")} $typeLabel$qualSuffix"
+                        val qualSuffix = if (qualName.isNotBlank()) " • ✨ $qualName" else ""
+                        "🎭 ${genres.joinToString(", ")} $typeLabel$qualSuffix 🍿"
                     }
-                    item.description.isNotBlank() -> item.description.take(100)
-                    else -> {
-                        val qualSuffix = if (qualName.isNotBlank()) " In $qualName" else ""
-                        "Watch or download $typeLabel$qualSuffix on MovizNow!"
+                    qualName.isNotBlank() -> "✨ $qualName $typeLabel • 🍿 Watch now on MovizNow!"
+                    item.description.isNotBlank() -> {
+                        val desc = item.description.take(100)
+                        "📝 $desc${if (item.description.length > 100) "..." else ""}"
                     }
+                    else -> "🍿 Watch or download $typeLabel on MovizNow!"
                 }
                 posterUrl = item.posterUrl
                 contentId = item.id
                 contentType = item.type
                 enableCustomAction = true
-                buttonLabel = "Watch Now"
+                buttonLabel = "▶ Watch Now"
                 buttonUrl = "/${if (item.type == "series") "series" else "movie"}/${item.id}"
                 showContentPicker = false
             }

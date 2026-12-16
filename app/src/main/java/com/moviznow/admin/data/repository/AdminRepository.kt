@@ -1196,6 +1196,7 @@ class AdminRepository {
         var explicitTitle = ""
         var explicitClicks: Int? = null
         val links = linkedMapOf<String, Int>()
+        var hasExplicitLinksField = false
         var lastClickedAt: String? = null
         var rawPlatform = ""
 
@@ -1207,6 +1208,7 @@ class AdminRepository {
                     explicitClicks = compact.second
                     links.putAll(compact.third)
                     explicitTitle = id
+                    hasExplicitLinksField = true
                 } else {
                     label = raw.trim()
                 }
@@ -1219,6 +1221,7 @@ class AdminRepository {
                     explicitClicks = compact.second
                     links.putAll(compact.third)
                     explicitTitle = (raw["t"] ?: raw["title"])?.toString()?.trim().orEmpty().ifBlank { id }
+                    hasExplicitLinksField = true
                 } else {
                     id = raw["id"]?.toString()?.trim()?.ifBlank { "unknown" } ?: "unknown"
                     label = raw["label"]?.toString()?.trim().orEmpty()
@@ -1227,6 +1230,7 @@ class AdminRepository {
                     if (rawClicks != null && rawClicks > 0) {
                         explicitClicks = rawClicks
                     }
+                    hasExplicitLinksField = raw.containsKey("l") || raw.containsKey("links")
                     val rawLinks = (raw["l"] ?: raw["links"]) as? Map<*, *>
                     rawLinks?.forEach { (k, v) ->
                         val name = k?.toString()?.trim().orEmpty()
@@ -1246,19 +1250,28 @@ class AdminRepository {
         var clicks = explicitClicks ?: 0
 
         if (label.isNotBlank()) {
-            val parts = label.split(" - ")
-            if (title.isBlank()) {
-                title = parts.firstOrNull()?.trim().orEmpty()
+            val remainderParts: List<String> = if (
+                explicitTitle.isNotBlank() &&
+                label.startsWith("$explicitTitle - ", ignoreCase = true)
+            ) {
+                val remainder = label.substring(explicitTitle.length + 3).trim()
+                if (remainder.isNotBlank()) remainder.split(" - ") else emptyList()
+            } else {
+                val parts = label.split(" - ")
+                if (title.isBlank()) {
+                    title = parts.firstOrNull()?.trim().orEmpty()
+                }
+                if (parts.size > 1) parts.drop(1) else emptyList()
             }
 
-            val tail = if (parts.size > 1) parts.last().trim() else ""
+            val tail = remainderParts.lastOrNull()?.trim().orEmpty()
             val timeMatch = Regex("^(\\d+)\\s+times?$", RegexOption.IGNORE_CASE).find(tail)
             if (clicks == 0) {
                 clicks = timeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
             }
 
-            if (links.isEmpty() && parts.size >= 2) {
-                val linkSegments = if (timeMatch != null) parts.drop(1).dropLast(1) else parts.drop(1)
+            if (!hasExplicitLinksField && links.isEmpty() && remainderParts.isNotEmpty()) {
+                val linkSegments = if (timeMatch != null) remainderParts.dropLast(1) else remainderParts
                 val joinedLinks = linkSegments.joinToString(" - ").trim()
                 if (joinedLinks.isNotBlank() && !Regex("^\\d+\\s+times?$", RegexOption.IGNORE_CASE).matches(joinedLinks)) {
                     joinedLinks.split(",").forEach { rawName ->

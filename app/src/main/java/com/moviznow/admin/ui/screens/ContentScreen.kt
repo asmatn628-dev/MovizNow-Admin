@@ -2106,19 +2106,21 @@ private fun ContentScreenModals(
                 ChunkCodec.isRomanized(sec)
             ) " – $sec" else ""
             val yearText = if (target.year > 0) " (${target.year})" else ""
-            val dTitle = "🎬 New $langText$typeLabel Added: ${target.title}$secondTitleText$yearText"
+            val typeEmoji = if (target.type == "series") "📺" else "🎬"
+            val dTitle = "$typeEmoji New $langText$typeLabel Added: ${target.title}$secondTitleText$yearText"
             val genreNames = target.genreIds.mapNotNull { genresMap[it] }
             val qualName = qualsMap[target.qualityId].orEmpty()
             val dBody = when {
                 genreNames.isNotEmpty() -> {
-                    val qualSuffix = if (qualName.isNotBlank()) " in $qualName" else ""
-                    "${genreNames.joinToString(", ")} $typeLabel$qualSuffix"
+                    val qualSuffix = if (qualName.isNotBlank()) " • ✨ $qualName" else ""
+                    "🎭 ${genreNames.joinToString(", ")} $typeLabel$qualSuffix 🍿"
                 }
-                target.description.isNotBlank() -> target.description.take(100)
-                else -> {
-                    val qualSuffix = if (qualName.isNotBlank()) " In $qualName" else ""
-                    "Watch or download $typeLabel$qualSuffix on MovizNow!"
+                qualName.isNotBlank() -> "✨ $qualName $typeLabel • 🍿 Watch now on MovizNow!"
+                target.description.isNotBlank() -> {
+                    val desc = target.description.take(100)
+                    "📝 $desc${if (target.description.length > 100) "..." else ""}"
                 }
+                else -> "🍿 Watch or download $typeLabel on MovizNow!"
             }
             dTitle to dBody
         }
@@ -2177,7 +2179,7 @@ private fun ContentScreenModals(
                                 Text(notifTitle, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(notifBody, color = MovizColors.TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusBadge(text = "WATCH NOW", color = MovizColors.Emerald)
+                                    StatusBadge(text = "▶ WATCH NOW", color = MovizColors.Emerald)
                                     StatusBadge(
                                         text = when (targetAudience) {
                                             "registered" -> "REGISTERED"
