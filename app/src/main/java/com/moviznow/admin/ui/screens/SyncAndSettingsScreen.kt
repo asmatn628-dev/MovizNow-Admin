@@ -95,6 +95,7 @@ import com.moviznow.admin.data.model.ServiceAccountTarget
 import com.moviznow.admin.data.model.ServiceAccountsConfig
 import com.moviznow.admin.data.model.SyncDiffItem
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.data.remote.DomainOverrideSupport
 import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.ui.components.LoadingButton
 import com.moviznow.admin.ui.components.LoadingOutlinedButton
@@ -130,7 +131,6 @@ fun SyncAndSettingsScreen(
     val cur = state.appSettings
 
     // General & App Settings
-    var apiBaseUrl by remember { mutableStateOf(ApiClient.getBaseUrl()) }
     var headerText by remember(cur) { mutableStateOf(cur.headerText) }
     var defaultAppImage by remember(cur) { mutableStateOf(cur.defaultAppImage) }
     var itemsPerPage by remember(cur) { mutableStateOf(cur.itemsPerPage.toString()) }
@@ -311,15 +311,7 @@ fun SyncAndSettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(
-                    value = apiBaseUrl,
-                    onValueChange = {
-                        apiBaseUrl = it
-                    },
-                    label = { Text("Backend Server URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                DomainOverrideSupport.BackendServerUrlField(defaultUrl = ApiClient.getBaseUrl())
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MovizColors.BgSurface,
@@ -923,7 +915,7 @@ fun SyncAndSettingsScreen(
                 Button(
                     onClick = {
                         if (!state.isSavingSettings) {
-                            ApiClient.setBaseUrl(apiBaseUrl.trim())
+                            DomainOverrideSupport.applyPendingBaseUrl()
                             onSaveSettings(buildCurrentSettings())
                         }
                     },

@@ -37,10 +37,15 @@ android {
         buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"app-moviznow.firebasestorage.app\"")
         buildConfigField("String", "FIREBASE_SENDER_ID", "\"460140141169\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"460140141169-nlm0no0uhcaaaot9037sp4g31r36i808.apps.googleusercontent.com\"")
-        buildConfigField("String", "API_BASE_URL", "\"https://moviznow.com\"")
     }
 
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("releaseConfig") {
             val localKeystore = file("${rootDir}/debug.keystore")
             val fallbackKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
@@ -64,8 +69,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            buildConfigField(
+                "String",
+                "API_BASE_URL",
+                if (fastTest) "\"https://test.moviznow.com\"" else "\"https://moviznow.com\""
+            )
+            manifestPlaceholders["moviznowHost"] = if (fastTest) "test.moviznow.com" else "moviznow.com"
         }
         debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+            buildConfigField("String", "API_BASE_URL", "\"https://test.moviznow.com\"")
+            manifestPlaceholders["moviznowHost"] = "test.moviznow.com"
             if (!fastTest) {
                 versionNameSuffix = "-debug"
             } else {

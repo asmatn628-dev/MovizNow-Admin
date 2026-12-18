@@ -37,7 +37,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="moviznow.com"
+                    android:host="${moviznowHost}"
                     android:pathPrefix="/admin/orders" />
                 <data
                     android:scheme="https"
@@ -45,7 +45,7 @@
                     android:pathPrefix="/admin/orders" />
                 <data
                     android:scheme="http"
-                    android:host="moviznow.com"
+                    android:host="${moviznowHost}"
                     android:pathPrefix="/admin/orders" />
                 <data
                     android:scheme="http"

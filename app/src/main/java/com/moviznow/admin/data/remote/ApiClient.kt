@@ -78,16 +78,13 @@ object ApiClient {
         .callTimeout(40, TimeUnit.SECONDS)
         .build()
 
-    private var baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
+    private val defaultBaseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
 
     fun setBaseUrl(url: String) {
-        val trimmed = url.trim().trimEnd('/')
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            baseUrl = trimmed
-        }
+        DomainOverrideSupport.updateBaseUrl(url)
     }
 
-    fun getBaseUrl(): String = baseUrl
+    fun getBaseUrl(): String = DomainOverrideSupport.resolveBaseUrl(defaultBaseUrl)
 
     suspend fun postJson(
         path: String,
@@ -95,7 +92,7 @@ object ApiClient {
         headers: Map<String, String> = emptyMap()
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         try {
-            val url = if (path.startsWith("http")) path else "$baseUrl$path"
+            val url = if (path.startsWith("http")) path else "${getBaseUrl()}$path"
             val builder = Request.Builder()
                 .url(url)
                 .post(body.toString().toRequestBody(jsonMediaType))
@@ -136,7 +133,7 @@ object ApiClient {
         headers: Map<String, String> = emptyMap()
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         try {
-            val url = if (path.startsWith("http")) path else "$baseUrl$path"
+            val url = if (path.startsWith("http")) path else "${getBaseUrl()}$path"
             val builder = Request.Builder()
                 .url(url)
                 .patch(body.toString().toRequestBody(jsonMediaType))
@@ -169,7 +166,7 @@ object ApiClient {
         headers: Map<String, String> = emptyMap()
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         try {
-            val url = if (path.startsWith("http")) path else "$baseUrl$path"
+            val url = if (path.startsWith("http")) path else "${getBaseUrl()}$path"
             val builder = Request.Builder()
                 .url(url)
                 .get()
@@ -204,7 +201,7 @@ object ApiClient {
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { cont ->
             try {
-                val url = if (path.startsWith("http")) path else "$baseUrl$path"
+                val url = if (path.startsWith("http")) path else "${getBaseUrl()}$path"
                 val builder = Request.Builder()
                     .url(url)
                     .get()
@@ -411,7 +408,7 @@ object ApiClient {
         customMessage: String? = null,
         isManual: Boolean = true,
         smtpSettings: EmailSettings? = null,
-        appUrl: String = "https://MovizNow.com",
+        appUrl: String = getBaseUrl(),
         explicitEmptyTargets: Boolean = false,
         buttonLabel: String? = null,
         buttonUrl: String? = null
@@ -2088,7 +2085,7 @@ object ApiClient {
         try {
             val encodedId = URLEncoder.encode(orderId.trim(), "UTF-8")
             val req = Request.Builder()
-                .url("$baseUrl/api/orders/screenshot/$encodedId")
+                .url("${getBaseUrl()}/api/orders/screenshot/$encodedId")
                 .header("Authorization", "Bearer $idToken")
                 .header("Accept", "image/*")
                 .get()
@@ -2110,7 +2107,7 @@ object ApiClient {
         try {
             val encodedId = URLEncoder.encode(orderId.trim(), "UTF-8")
             val req = Request.Builder()
-                .url("$baseUrl/api/orders/screenshot/$encodedId")
+                .url("${getBaseUrl()}/api/orders/screenshot/$encodedId")
                 .header("Authorization", "Bearer $idToken")
                 .header("Accept", "application/json")
                 .delete()
