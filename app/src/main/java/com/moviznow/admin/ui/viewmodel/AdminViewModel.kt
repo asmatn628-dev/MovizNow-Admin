@@ -1334,18 +1334,41 @@ class AdminViewModel(
     // ==================== USER MANAGEMENT & MODALS ====================
 
     private fun normalizeQueuedFields(fields: Map<String, Any?>): Map<String, Any?> {
-        if (!fields.containsKey("expiryDate")) return fields
+        if (!fields.containsKey("expiryDate") && !fields.containsKey("phone")) return fields
         val copy = fields.toMutableMap()
-        val rawExp = copy["expiryDate"]?.toString()
-        if (rawExp != null && rawExp != "__DELETE_FIELD__") {
-            val norm = ChunkCodec.normalizeExpiryForSave(rawExp)
-            copy["expiryDate"] = norm ?: "__DELETE_FIELD__"
+        if (copy.containsKey("expiryDate")) {
+            val rawExp = copy["expiryDate"]?.toString()
+            if (rawExp != null && rawExp != "__DELETE_FIELD__") {
+                val norm = ChunkCodec.normalizeExpiryForSave(rawExp)
+                copy["expiryDate"] = norm ?: "__DELETE_FIELD__"
+            }
+        }
+        if (copy.containsKey("phone")) {
+            val rawPhone = copy["phone"]?.toString()
+            if (rawPhone != null && rawPhone != "__DELETE_FIELD__") {
+                val trimmed = rawPhone.trim()
+                if (trimmed.isBlank()) {
+                    copy["phone"] = "__DELETE_FIELD__"
+                } else {
+                    copy["phone"] = ChunkCodec.standardizePhone(trimmed).ifBlank { trimmed }
+                }
+            }
         }
         return copy
     }
 
     fun queueUserUpdate(uid: String, fields: Map<String, Any?>) {
         val normFields = normalizeQueuedFields(fields)
+        val stagedPhone = normFields["phone"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
+        if (stagedPhone != null) {
+            val conflictUser = _uiState.value.users.firstOrNull { other ->
+                other.uid != uid && ChunkCodec.standardizePhone(other.phone) == stagedPhone
+            }
+            if (conflictUser != null) {
+                showToast("WhatsApp number $stagedPhone is already used by ${conflictUser.effectiveName}")
+                return
+            }
+        }
         _uiState.update { state ->
             if (normFields.containsKey("assignedContent")) {
                 val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
@@ -1398,9 +1421,24 @@ class AdminViewModel(
     }
 
     private fun applyLocalFields(u: UserProfile, fields: Map<String, Any?>): UserProfile {
+        val normalizedPhone = if (fields.containsKey("phone")) {
+            val raw = fields["phone"]?.toString()?.trim()
+            if (raw.isNullOrBlank() || raw == "__DELETE_FIELD__") null
+            else ChunkCodec.standardizePhone(raw).ifBlank { raw }
+        } else {
+            u.phone
+        }
         @Suppress("UNCHECKED_CAST")
         val updatedRaw = u.rawFields.toMutableMap().apply {
-            fields.forEach { (k, v) -> if (v == "__DELETE_FIELD__") remove(k) else put(k, v) }
+            fields.forEach { (k, v) ->
+                if (v == "__DELETE_FIELD__") {
+                    remove(k)
+                } else if (k == "phone") {
+                    if (normalizedPhone == null) remove(k) else put(k, normalizedPhone)
+                } else {
+                    put(k, v)
+                }
+            }
         }
         @Suppress("UNCHECKED_CAST")
         val updated = u.copy(
@@ -1413,7 +1451,7 @@ class AdminViewModel(
             conshare = (fields["conshare"] as? Boolean) ?: u.conshare,
             displayName = fields["displayName"]?.toString() ?: u.displayName,
             email = fields["email"]?.toString() ?: u.email,
-            phone = if (fields.containsKey("phone")) fields["phone"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.phone,
+            phone = normalizedPhone,
             city = if (fields.containsKey("city")) fields["city"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.city,
             gender = if (fields.containsKey("gender")) fields["gender"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.gender,
             dob = if (fields.containsKey("dob")) fields["dob"]?.toString()?.takeIf { it != "__DELETE_FIELD__" } else u.dob,
@@ -1716,12 +1754,18 @@ class AdminViewModel(
     fun saveUserRawField(uid: String, key: String, value: Any?) {
         viewModelScope.launch {
             try {
-                repo.saveUserRawFields(uid, mapOf(key to value))
+                val normalizedVal = if (key == "phone" && value != null && value != "__DELETE_FIELD__") {
+                    val trimmed = value.toString().trim()
+                    if (trimmed.isBlank()) "__DELETE_FIELD__" else ChunkCodec.standardizePhone(trimmed).ifBlank { trimmed }
+                } else value
+                val deletions = if (normalizedVal == "__DELETE_FIELD__") setOf(key) else emptySet()
+                val updates = if (normalizedVal == "__DELETE_FIELD__") emptyMap() else mapOf(key to normalizedVal)
+                repo.saveUserRawFields(uid, updates, deletions)
                 var updatedUser: UserProfile? = null
                 _uiState.update { state ->
                     val nextUsers = state.users.map { u ->
                         if (u.uid != uid) u
-                        else applyLocalFields(u, mapOf(key to value)).also { updatedUser = it }
+                        else applyLocalFields(u, mapOf(key to normalizedVal)).also { updatedUser = it }
                     }
                     state.copy(users = nextUsers)
                 }
@@ -1736,9 +1780,15 @@ class AdminViewModel(
     fun saveUserRawBatch(uid: String, updates: Map<String, Any?>, deletions: Set<String> = emptySet()) {
         viewModelScope.launch {
             try {
-                repo.saveUserRawFields(uid, updates, deletions)
-                val mergedFields = updates.toMutableMap().apply {
-                    deletions.forEach { put(it, "__DELETE_FIELD__") }
+                val normUpdates = normalizeQueuedFields(updates).toMutableMap()
+                val allDeletions = deletions.toMutableSet()
+                if (normUpdates["phone"] == "__DELETE_FIELD__") {
+                    normUpdates.remove("phone")
+                    allDeletions.add("phone")
+                }
+                repo.saveUserRawFields(uid, normUpdates, allDeletions)
+                val mergedFields = normUpdates.toMutableMap().apply {
+                    allDeletions.forEach { put(it, "__DELETE_FIELD__") }
                 }
                 var updatedUser: UserProfile? = null
                 _uiState.update { state ->
@@ -1749,7 +1799,7 @@ class AdminViewModel(
                     state.copy(users = nextUsers)
                 }
                 updatedUser?.let { autoSyncUserContactsSilently(listOf(it)) }
-                showToast("Saved ${updates.size + deletions.size} field change(s)")
+                showToast("Saved ${normUpdates.size + allDeletions.size} field change(s)")
             } catch (e: Exception) {
                 showToast("Batch field save failed: ${e.message}")
             }
@@ -1760,9 +1810,13 @@ class AdminViewModel(
         viewModelScope.launch {
             try {
                 val obj = JSONObject(jsonText)
-                val parsed = jsonObjectToKotlinMap(obj)
+                val parsed = normalizeQueuedFields(jsonObjectToKotlinMap(obj)).toMutableMap()
                 val existingKeys = _uiState.value.users.find { it.uid == uid }?.rawFields?.keys ?: emptySet()
-                val deletions = existingKeys - parsed.keys
+                val deletions = (existingKeys - parsed.keys).toMutableSet()
+                if (parsed["phone"] == "__DELETE_FIELD__") {
+                    parsed.remove("phone")
+                    deletions.add("phone")
+                }
                 repo.saveUserRawFields(uid, parsed, deletions)
                 val mergedFields = parsed.toMutableMap().apply {
                     deletions.forEach { put(it, "__DELETE_FIELD__") }
@@ -1908,11 +1962,13 @@ class AdminViewModel(
                 if (mergedAndroidTime > 0L || u1.rawFields.containsKey("android_timeSpent") || u2.rawFields.containsKey("android_timeSpent")) {
                     updates["android_timeSpent"] = mergedAndroidTime
                 }
-                if (u1.phone.isNullOrBlank() && !u2.phone.isNullOrBlank()) updates["phone"] = u2.phone
+                if (u1.phone.isNullOrBlank() && !u2.phone.isNullOrBlank()) {
+                    updates["phone"] = ChunkCodec.standardizePhone(u2.phone).ifBlank { u2.phone }
+                }
                 if (u1.city.isNullOrBlank() && !u2.city.isNullOrBlank()) updates["city"] = u2.city
                 if (mergedOrders.isNotEmpty()) updates["orders"] = mergedOrders
 
-                repo.saveUserRawFields(u1.uid, updates)
+                repo.saveUserRawFields(u1.uid, updates, ignoreConflictUids = setOf(u2.uid))
                 repo.deleteUsersImmediate(listOf(u2.uid), adminUid)
                 val updatedPrimary = applyLocalFields(u1, updates)
                 _uiState.update { state ->

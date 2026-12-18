@@ -49,6 +49,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 
@@ -1330,6 +1331,109 @@ class AdminRepository {
         LocalAdminCache.saveUsersRawCache(cached)
     }
 
+    private fun buildPhoneVariants(rawPhone: String): List<String> {
+        val std = ChunkCodec.standardizePhone(rawPhone)
+        val raw = rawPhone.trim()
+        val variants = linkedSetOf<String>()
+        if (std.isNotBlank()) variants.add(std)
+        if (raw.isNotBlank()) variants.add(raw)
+        val digits = (std.ifBlank { raw }).filter { it.isDigit() }
+        if (digits.isNotBlank()) {
+            variants.add(digits)
+            variants.add("+$digits")
+        }
+        if (digits.startsWith("923") && digits.length == 12) {
+            val local10 = digits.substring(2)
+            variants.add("+92$local10")
+            variants.add("92$local10")
+            variants.add("0$local10")
+            variants.add(local10)
+            variants.add("0092$local10")
+        } else if (digits.startsWith("03") && digits.length == 11) {
+            val local10 = digits.substring(1)
+            variants.add("+92$local10")
+            variants.add("92$local10")
+            variants.add("0$local10")
+            variants.add(local10)
+        } else if (digits.startsWith("3") && digits.length == 10) {
+            variants.add("+92$digits")
+            variants.add("92$digits")
+            variants.add("0$digits")
+            variants.add(digits)
+        }
+        return variants.filter { it.isNotBlank() }.take(10)
+    }
+
+    private suspend fun assertPhoneAvailableForUser(
+        stdPhone: String,
+        excludeUid: String?,
+        ignoreConflictUids: Set<String> = emptySet()
+    ) {
+        if (stdPhone.isBlank()) return
+        val cached = LocalAdminCache.loadUsersRawCache()
+        val cacheConflict = cached.entries.firstOrNull { (otherUid, entry) ->
+            if (otherUid == excludeUid || otherUid in ignoreConflictUids) return@firstOrNull false
+            val st = entry["status"]?.toString()?.trim()?.lowercase(Locale.US)
+            if (st == "deleted") return@firstOrNull false
+            ChunkCodec.standardizePhone(entry["phone"]?.toString()) == stdPhone
+        }
+        if (cacheConflict != null) {
+            throw IllegalStateException("WhatsApp number $stdPhone is already registered to another account.")
+        }
+
+        val idToken = runCatching { auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
+        val body = JSONObject().apply {
+            put("phone", stdPhone)
+            if (excludeUid.isNullOrBlank()) {
+                put("forNewUser", true)
+            } else {
+                put("excludeUid", excludeUid)
+            }
+            if (ignoreConflictUids.isNotEmpty()) {
+                put("ignoreConflictUids", org.json.JSONArray(ignoreConflictUids.toList()))
+            }
+        }
+        val headers = if (!idToken.isNullOrBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        val apiRes = ApiClient.postJson("/api/email/check-phone-exists", body, headers)
+        if (apiRes.isSuccess) {
+            val json = apiRes.getOrNull()
+            if (json?.optBoolean("exists", false) == true) {
+                val conflictUidsArr = json.optJSONArray("conflictUids")
+                val hasRealConflict = if (conflictUidsArr != null && conflictUidsArr.length() > 0) {
+                    (0 until conflictUidsArr.length()).any { idx ->
+                        val cUid = conflictUidsArr.optString(idx, "").trim()
+                        cUid.isNotBlank() && cUid != excludeUid && cUid !in ignoreConflictUids
+                    }
+                } else {
+                    val conflictUid = json.optString("conflictUid", "").trim()
+                    conflictUid.isBlank() || (conflictUid != excludeUid && conflictUid !in ignoreConflictUids)
+                }
+                if (hasRealConflict) {
+                    throw IllegalStateException("WhatsApp number $stdPhone is already registered to another account.")
+                }
+            }
+            return
+        }
+        val apiErrMsg = apiRes.exceptionOrNull()?.message.orEmpty()
+        if (apiErrMsg.contains("quota", ignoreCase = true) || apiErrMsg.contains("resource-exhausted", ignoreCase = true)) {
+            throw IllegalStateException(apiErrMsg.ifBlank { "Database error: quota limit exceeded. Try again after an hour." })
+        }
+
+        // Fallback to direct Firestore admin query when API is unavailable
+        val variants = buildPhoneVariants(stdPhone)
+        if (variants.isNotEmpty()) {
+            val snap = db.collection("users").whereIn("phone", variants).limit(5).get().await()
+            val conflictDoc = snap.documents.firstOrNull { doc ->
+                doc.id != excludeUid &&
+                    doc.id !in ignoreConflictUids &&
+                    doc.getString("status")?.trim()?.lowercase(Locale.US) != "deleted"
+            }
+            if (conflictDoc != null) {
+                throw IllegalStateException("WhatsApp number $stdPhone is already registered to another account.")
+            }
+        }
+    }
+
     suspend fun createManualUser(
         email: String,
         displayName: String,
@@ -1342,6 +1446,9 @@ class AdminRepository {
     ): UserProfile {
         val nowUtc = ChunkCodec.getNowUtcIso()
         val stdPhone = ChunkCodec.standardizePhone(phone)
+        if (stdPhone.isNotBlank()) {
+            assertPhoneAvailableForUser(stdPhone, excludeUid = null)
+        }
         val cleanEmail = email.trim().ifBlank {
             val digits = stdPhone.filter { it.isDigit() }
             if (digits.isNotBlank()) "$digits@moviznow.com" else "user_${System.currentTimeMillis()}@moviznow.com"
@@ -1385,10 +1492,28 @@ class AdminRepository {
         )
     }
 
-    suspend fun saveUserRawFields(uid: String, updates: Map<String, Any?>, deletions: Set<String> = emptySet()) {
+    suspend fun saveUserRawFields(
+        uid: String,
+        updates: Map<String, Any?>,
+        deletions: Set<String> = emptySet(),
+        ignoreConflictUids: Set<String> = emptySet()
+    ) {
         val nowUtc = ChunkCodec.getNowUtcIso()
         val docRef = db.collection("users").document(uid)
         val writeMap = updates.toMutableMap()
+        if (!deletions.contains("phone") && writeMap.containsKey("phone")) {
+            val rawPhoneVal = writeMap["phone"]
+            if (rawPhoneVal != null && rawPhoneVal !is FieldValue && rawPhoneVal != "__DELETE_FIELD__") {
+                val rawPhoneStr = rawPhoneVal.toString().trim()
+                if (rawPhoneStr.isBlank()) {
+                    writeMap["phone"] = FieldValue.delete()
+                } else {
+                    val stdPhone = ChunkCodec.standardizePhone(rawPhoneStr).ifBlank { rawPhoneStr }
+                    assertPhoneAvailableForUser(stdPhone, excludeUid = uid, ignoreConflictUids = ignoreConflictUids)
+                    writeMap["phone"] = stdPhone
+                }
+            }
+        }
         writeMap["updatedAt"] = nowUtc
         deletions.forEach { k -> writeMap[k] = FieldValue.delete() }
         docRef.set(writeMap, SetOptions.merge()).await()
@@ -1408,6 +1533,9 @@ class AdminRepository {
     ): UserProfile {
         val nowUtc = ChunkCodec.getNowUtcIso()
         val stdPhone = ChunkCodec.standardizePhone(phone)
+        if (stdPhone.isNotBlank()) {
+            assertPhoneAvailableForUser(stdPhone, excludeUid = pendingUid)
+        }
         val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
         val updates = buildMap<String, Any?> {
             if (email.isNotBlank()) put("email", email.trim())
@@ -1704,6 +1832,7 @@ class AdminRepository {
             emptyMap()
         }
 
+        val claimedBatchPhones = mutableMapOf<String, String>()
         var batch = db.batch()
         var opCount = 0
 
@@ -1721,6 +1850,17 @@ class AdminRepository {
             }
 
             val writeMap = rawFields.toMutableMap()
+            if (writeMap.containsKey("phone")) {
+                val rawP = writeMap["phone"]
+                if (rawP != null && rawP != "__DELETE_FIELD__" && rawP !is FieldValue) {
+                    val s = rawP.toString().trim()
+                    if (s.isBlank()) {
+                        writeMap["phone"] = "__DELETE_FIELD__"
+                    } else {
+                        writeMap["phone"] = ChunkCodec.standardizePhone(s).ifBlank { s }
+                    }
+                }
+            }
             val liveData = liveDataByUid[uid]
             val baseline = liveData ?: cachedRaw[uid]
 
@@ -1799,6 +1939,20 @@ class AdminRepository {
             val hasMeaningfulChange = writeMap.keys.any { it != "uid" && it != "updatedAt" && it != "lastActive" }
             if (!hasMeaningfulChange && baseline != null) {
                 continue
+            }
+
+            val nextPhone = writeMap["phone"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
+            if (!nextPhone.isNullOrBlank()) {
+                val batchConflictUid = claimedBatchPhones[nextPhone]
+                if (batchConflictUid != null && batchConflictUid != uid) {
+                    throw IllegalStateException("WhatsApp number $nextPhone is assigned to multiple staged users.")
+                }
+                assertPhoneAvailableForUser(
+                    nextPhone,
+                    excludeUid = uid,
+                    ignoreConflictUids = deletedUids + pending.keys.filter { k -> pending[k]?.get("__DELETE_USER__") == true }
+                )
+                claimedBatchPhones[nextPhone] = uid
             }
 
             val cacheCopy = writeMap.toMap()
@@ -2148,7 +2302,11 @@ class AdminRepository {
             "updatedAt" to ChunkCodec.getNowUtcIso()
         )
         if (!phoneOverride.isNullOrBlank()) {
-            updates["phone"] = ChunkCodec.standardizePhone(phoneOverride)
+            val stdOverride = ChunkCodec.standardizePhone(phoneOverride).ifBlank { phoneOverride.trim() }
+            if (stdOverride.isNotBlank()) {
+                assertPhoneAvailableForUser(stdOverride, excludeUid = userId)
+                updates["phone"] = stdOverride
+            }
         }
 
         val (orderType, monthsAndRole, detailsList) = extractOrderDetails(targetOrderRaw!!)
