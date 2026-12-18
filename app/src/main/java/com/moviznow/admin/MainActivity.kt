@@ -1094,12 +1094,14 @@ fun MovizNowAdminRoot(
                             },
                             onRunExpiryCheck = { force -> vm.runExpiryCheck(force) },
                             onSaveTemplate = vm::saveTemplate,
+                            onUpdateTemplate = vm::saveOrUpdateTemplate,
                             onDeleteTemplate = vm::deleteTemplate,
                             onSendNotificationRich = { t, b, a, u, p, cid, ct, bl, bu, fcm, em, cb ->
                                 vm.sendNotification(t, b, a, u, p, cid, ct, bl, bu, fcm, em, cb)
                             },
                             onDeleteNotificationHistory = vm::deleteNotificationHistoryItem,
-                            onClearExpirySummary = vm::clearExpiryCheckSummary
+                            onClearExpirySummary = vm::clearExpiryCheckSummary,
+                            onRefreshUsers = { vm.refreshUsersDelta(forceFull = false, silent = false) }
                         )
                         AdminNavDestination.ANALYTICS_INCOME -> AnalyticsAndIncomeScreen(
                             state = state,

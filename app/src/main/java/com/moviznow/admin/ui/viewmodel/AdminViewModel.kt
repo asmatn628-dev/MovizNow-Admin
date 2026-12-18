@@ -7252,6 +7252,9 @@ class AdminViewModel(
         val resolvedType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() } ?: "custom"
         val effectiveSendEmail = sendEmail && cleanAudience != "guests"
 
+        val cleanButtonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() }
+        val cleanButtonUrl = ChunkCodec.normalizeNotificationActionUrl(buttonUrl).takeIf { it.isNotBlank() }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingNotification = true) }
             try {
@@ -7267,69 +7270,143 @@ class AdminViewModel(
                     targetAudience = cleanAudience,
                     targetUserIds = effectiveTargetIds,
                     targetUserNames = targetNames,
-                    buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
-                    buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
+                    buttonLabel = cleanButtonLabel,
+                    buttonUrl = cleanButtonUrl,
                     createdAt = createdAt,
                     createdBy = adminEmail,
                     sendFcm = sendFcm,
                     sendEmail = effectiveSendEmail,
                     isFcmDisabled = !sendFcm
                 )
-                val saved = runCatching {
-                    repo.saveNotificationLocally(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
-                }.getOrNull()
-                if (saved != null) {
-                    _uiState.update { state ->
-                        val nextHistory = listOf(saved) + state.notificationHistory.filterNot { it.id == saved.id }
-                        state.copy(notificationHistory = nextHistory)
-                    }
-                }
 
-                val parts = mutableListOf<String>()
-                var allOk = true
+                val deliveredParts = mutableListOf<String>()
+                val skipNotes = mutableListOf<String>()
+                val errorParts = mutableListOf<String>()
 
                 if (sendFcm) {
-                    ApiClient.sendNotification(
-                        title = title.trim(),
-                        body = body.trim(),
-                        targetAudience = cleanAudience,
-                        targetUserIds = effectiveTargetIds,
-                        posterUrl = posterUrl?.takeIf { it.isNotBlank() },
-                        contentId = cleanContentId,
-                        contentType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() },
-                        buttonLabel = buttonLabel?.trim()?.takeIf { it.isNotBlank() },
-                        buttonUrl = buttonUrl?.trim()?.takeIf { it.isNotBlank() },
-                        sendFcm = true,
-                        sendEmail = effectiveSendEmail,
-                        id = notifId,
-                        createdAt = createdAt
-                    ).onSuccess { json ->
-                        val okCount = json.optInt("successfulUsers", json.optInt("successCount", 0))
-                        val srvSuccess = json.optBoolean("success", true)
-                        val report = formatPushDeliveryReport(json, cleanAudience)
-                        if (srvSuccess && okCount > 0) {
-                            parts.add(report)
-                        } else {
-                            allOk = false
-                            parts.add(report)
-                        }
-                    }.onFailure { err ->
-                        allOk = false
-                        parts.add("Push failed: ${err.message}")
+                    val uidChunks = if (cleanAudience == "specific" && effectiveTargetIds.size > 400) {
+                        effectiveTargetIds.chunked(400)
+                    } else {
+                        listOf(effectiveTargetIds)
                     }
-                } else {
-                    parts.add("Saved locally")
+
+                    if (uidChunks.size == 1) {
+                        ApiClient.sendNotification(
+                            title = title.trim(),
+                            body = body.trim(),
+                            targetAudience = cleanAudience,
+                            targetUserIds = uidChunks.first(),
+                            posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+                            contentId = cleanContentId,
+                            contentType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() },
+                            buttonLabel = cleanButtonLabel,
+                            buttonUrl = cleanButtonUrl,
+                            sendFcm = true,
+                            sendEmail = effectiveSendEmail,
+                            id = notifId,
+                            createdAt = createdAt
+                        ).onSuccess { json ->
+                            val okCount = json.optInt("successfulUsers", json.optInt("successCount", 0))
+                            val srvSuccess = json.optBoolean("success", true)
+                            val report = formatPushDeliveryReport(json, cleanAudience)
+                            if (srvSuccess && (okCount > 0 || cleanAudience != "specific")) {
+                                deliveredParts.add(report)
+                            } else {
+                                errorParts.add(report)
+                            }
+                        }.onFailure { err ->
+                            errorParts.add("Push failed: ${err.message}")
+                        }
+                    } else {
+                        var sumTotalUsers = 0
+                        var sumOkUsers = 0
+                        var sumFailUsers = 0
+                        var sumTotalTokens = 0
+                        var sumOkTokens = 0
+                        var sumFailTokens = 0
+                        var sumSkippedDisabled = 0
+                        var sumDuplicate = 0
+                        var sumNoTokens = 0
+                        var sumPruned = 0
+                        var anyBatchOk = false
+                        val batchErrors = mutableListOf<String>()
+
+                        uidChunks.forEachIndexed { idx, chunkUids ->
+                            ApiClient.sendNotification(
+                                title = title.trim(),
+                                body = body.trim(),
+                                targetAudience = cleanAudience,
+                                targetUserIds = chunkUids,
+                                posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+                                contentId = cleanContentId,
+                                contentType = linkedContent?.type ?: contentType?.takeIf { it.isNotBlank() },
+                                buttonLabel = cleanButtonLabel,
+                                buttonUrl = cleanButtonUrl,
+                                sendFcm = true,
+                                sendEmail = effectiveSendEmail,
+                                id = "${notifId}_b${idx + 1}",
+                                createdAt = createdAt
+                            ).onSuccess { json ->
+                                sumTotalUsers += json.optInt("totalUsers", chunkUids.size)
+                                val uOk = json.optInt("successfulUsers", json.optInt("successCount", 0))
+                                sumOkUsers += uOk
+                                sumFailUsers += json.optInt("failedUsers", json.optInt("failureCount", 0))
+                                sumTotalTokens += json.optInt("totalTokens", json.optInt("attemptedTokenCount", 0))
+                                sumOkTokens += json.optInt("successfulTokens", json.optInt("deliveredTokenCount", 0))
+                                sumFailTokens += json.optInt("failedTokens", json.optInt("tokenFailureCount", 0))
+                                sumSkippedDisabled += json.optInt("skippedDisabledUsers", json.optInt("skippedDisabledCount", 0))
+                                sumDuplicate += json.optInt("duplicateTokenUsers", 0)
+                                sumNoTokens += json.optInt("noTokenUsers", json.optInt("noTokenCount", 0))
+                                sumPruned += json.optInt("prunedTokens", 0)
+                                if (json.optBoolean("success", true) && uOk > 0) {
+                                    anyBatchOk = true
+                                } else {
+                                    val r = json.optString("reason").ifBlank { json.optString("error") }
+                                    if (r.isNotBlank()) batchErrors.add(r)
+                                }
+                            }.onFailure { err ->
+                                sumTotalUsers += chunkUids.size
+                                batchErrors.add(err.message ?: "Batch ${idx + 1} failed")
+                            }
+                        }
+
+                        val aggJson = JSONObject().apply {
+                            put("success", anyBatchOk && batchErrors.isEmpty())
+                            put("totalUsers", sumTotalUsers)
+                            put("successfulUsers", sumOkUsers)
+                            put("failedUsers", sumFailUsers)
+                            put("totalTokens", sumTotalTokens)
+                            put("successfulTokens", sumOkTokens)
+                            put("failedTokens", sumFailTokens)
+                            put("skippedDisabledUsers", sumSkippedDisabled)
+                            put("duplicateTokenUsers", sumDuplicate)
+                            put("noTokenUsers", sumNoTokens)
+                            put("prunedTokens", sumPruned)
+                            if (batchErrors.isNotEmpty()) put("reason", batchErrors.first())
+                        }
+                        val report = formatPushDeliveryReport(aggJson, cleanAudience)
+                        if (anyBatchOk && batchErrors.isEmpty()) {
+                            deliveredParts.add(report)
+                        } else if (anyBatchOk) {
+                            deliveredParts.add(report)
+                            errorParts.add(batchErrors.first())
+                        } else {
+                            errorParts.add(report)
+                        }
+                    }
                 }
 
                 if (sendEmail) {
                     if (cleanAudience == "guests") {
-                        parts.add("Email skipped (Guests have no email addresses)")
+                        skipNotes.add("Email skipped (Guests have no email addresses)")
                     } else {
                         val requireNewContent = cleanContentId != null
                         val targetUsersForEmail = if (cleanAudience == "specific") {
-                            effectiveTargetIds.mapNotNull { userMap[it] }
-                                .filter { ChunkCodec.isEligibleEmailSubscriber(it, requireNewContentPref = requireNewContent) }
-                                .distinctBy { it.email.trim().lowercase(Locale.US) }
+                            ChunkCodec.selectLeastActiveEmailUsers(
+                                users = effectiveTargetIds.mapNotNull { userMap[it] },
+                                limit = 50,
+                                requireNewContentPref = requireNewContent
+                            )
                         } else {
                             ChunkCodec.selectLeastActiveEmailUsers(
                                 users = st.users,
@@ -7354,21 +7431,40 @@ class AdminViewModel(
                                 targetUserIds = targetUsersForEmail.map { it.uid },
                                 isManual = true,
                                 smtpSettings = st.appSettings.emailSettings,
-                                explicitEmptyTargets = true
+                                explicitEmptyTargets = true,
+                                buttonLabel = cleanButtonLabel,
+                                buttonUrl = cleanButtonUrl
                             ).onSuccess { json ->
+                                val msg = json.optString("message").takeIf { it.isNotBlank() }
                                 val cnt = json.optInt("count", targetUsersForEmail.size)
-                                parts.add("Email sent ($cnt)")
+                                deliveredParts.add(msg ?: "Email sent ($cnt)")
                             }.onFailure { err ->
-                                allOk = false
-                                parts.add("Email failed: ${err.message}")
+                                errorParts.add("Email failed: ${err.message}")
                             }
                         } else {
-                            parts.add("No eligible emails")
+                            skipNotes.add("Email skipped (0 eligible Gmail subscribers)")
                         }
                     }
                 }
 
-                val summary = parts.joinToString("\n").ifBlank { "Notification dispatched" }
+                val shouldPersistHistory = deliveredParts.isNotEmpty() || (errorParts.isEmpty() && skipNotes.isNotEmpty())
+                if (shouldPersistHistory) {
+                    val saved = runCatching {
+                        repo.saveNotificationLocally(notif, sendFcm = sendFcm, sendEmail = effectiveSendEmail)
+                    }.getOrNull()
+                    if (saved != null) {
+                        _uiState.update { state ->
+                            val nextHistory = listOf(saved) + state.notificationHistory.filterNot { it.id == saved.id }
+                            state.copy(notificationHistory = nextHistory)
+                        }
+                    }
+                }
+
+                val allOk = errorParts.isEmpty() && (deliveredParts.isNotEmpty() || skipNotes.isNotEmpty())
+                val summary = (deliveredParts + skipNotes + errorParts)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .ifBlank { "Notification dispatched" }
                 _uiState.update { it.copy(isSendingNotification = false) }
                 showToast(summary.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: summary)
                 onComplete?.invoke(allOk, summary)
@@ -7466,16 +7562,30 @@ class AdminViewModel(
         buttonUrl: String?,
         onDone: () -> Unit = {}
     ) {
+        saveOrUpdateTemplate(null, name, title, body, buttonLabel, buttonUrl, onDone)
+    }
+
+    fun saveOrUpdateTemplate(
+        templateId: String? = null,
+        name: String,
+        title: String,
+        body: String,
+        buttonLabel: String?,
+        buttonUrl: String?,
+        onDone: () -> Unit = {}
+    ) {
         if (_uiState.value.isSavingTemplate) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingTemplate = true) }
             try {
+                val id = templateId?.takeIf { it.isNotBlank() } ?: "tpl_${System.currentTimeMillis()}"
+                val existingCreated = _uiState.value.notificationTemplates.find { it.id == id }?.createdAt
                 repo.saveNotificationTemplate(
-                    NotificationTemplate("tpl_${System.currentTimeMillis()}", name, title, body, buttonLabel, buttonUrl, ChunkCodec.getNowUtcIso())
+                    NotificationTemplate(id, name, title, body, buttonLabel, buttonUrl, existingCreated ?: ChunkCodec.getNowUtcIso())
                 )
                 val fresh = repo.fetchNotificationTemplates(forceNetwork = true)
                 _uiState.update { it.copy(notificationTemplates = fresh, isSavingTemplate = false) }
-                showToast("Template saved")
+                showToast(if (templateId.isNullOrBlank()) "Template saved" else "Template updated")
                 onDone()
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSavingTemplate = false) }

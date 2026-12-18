@@ -110,10 +110,16 @@ object ApiClient {
                     JSONObject().put("raw", raw)
                 }
                 if (!res.isSuccessful) {
+                    val friendlyHttp = when (res.code) {
+                        504 -> "HTTP 504 Gateway Timeout (server timed out)"
+                        502, 503 -> "HTTP ${res.code} Service temporarily unavailable"
+                        else -> "HTTP ${res.code}"
+                    }
                     val errMsg = json.optString("error")
+                        .ifBlank { json.optString("reason") }
                         .ifBlank { json.optString("message") }
                         .ifBlank { json.optJSONObject("error")?.optString("message").orEmpty() }
-                        .ifBlank { "HTTP ${res.code}" }
+                        .ifBlank { friendlyHttp }
                     Result.failure(Exception(errMsg))
                 } else {
                     Result.success(json)
@@ -406,7 +412,9 @@ object ApiClient {
         isManual: Boolean = true,
         smtpSettings: EmailSettings? = null,
         appUrl: String = "https://MovizNow.com",
-        explicitEmptyTargets: Boolean = false
+        explicitEmptyTargets: Boolean = false,
+        buttonLabel: String? = null,
+        buttonUrl: String? = null
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("title", movieTitle)
@@ -426,6 +434,8 @@ object ApiClient {
             if (year != null && year > 0) put("year", year)
             if (!quality.isNullOrBlank()) put("quality", quality)
             if (!customMessage.isNullOrBlank()) put("customMessage", customMessage)
+            if (!buttonLabel.isNullOrBlank()) put("buttonLabel", buttonLabel.trim())
+            if (!buttonUrl.isNullOrBlank()) put("buttonUrl", buttonUrl.trim())
             if (recipientEmails.isNotEmpty() || explicitEmptyTargets) {
                 val arr = JSONArray(recipientEmails)
                 put("targetEmails", arr)

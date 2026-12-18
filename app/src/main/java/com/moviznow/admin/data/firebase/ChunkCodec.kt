@@ -538,6 +538,82 @@ object ChunkCodec {
         }
     }
 
+    enum class BulkSelectionCriteria(val key: String, val label: String) {
+        ALL("all", "Select All"),
+        LEAST_ACTIVE_50("least_active_50", "50 Least Active"),
+        ACTIVE("active", "Active"),
+        EXPIRED("expired", "Expired"),
+        PENDING("pending", "Pending"),
+        USER_ROLE("user", "User Role"),
+        SELECTED_CONTENT("selected_content", "Selected Content")
+    }
+
+    fun selectLeastActiveUsers(
+        users: List<UserProfile>,
+        limit: Int = 50
+    ): List<UserProfile> {
+        val sorted = users
+            .filter { it.uid.isNotBlank() && it.status != "deleted" }
+            .sortedBy { u ->
+                val lastMs = parseVersionTime(u.lastActive)
+                if (lastMs > 0L) lastMs else parseVersionTime(u.createdAt).coerceAtLeast(0L)
+            }
+        return if (limit > 0) sorted.take(limit) else sorted
+    }
+
+    fun getUsersForBulkCriteria(
+        users: List<UserProfile>,
+        criteria: BulkSelectionCriteria
+    ): List<UserProfile> {
+        val nonDeleted = users.filter { it.uid.isNotBlank() && it.status != "deleted" }
+        return when (criteria) {
+            BulkSelectionCriteria.ALL -> nonDeleted
+            BulkSelectionCriteria.LEAST_ACTIVE_50 -> selectLeastActiveUsers(nonDeleted, 50)
+            BulkSelectionCriteria.ACTIVE -> nonDeleted.filter { it.status == "active" }
+            BulkSelectionCriteria.EXPIRED -> nonDeleted.filter { it.status == "expired" }
+            BulkSelectionCriteria.PENDING -> nonDeleted.filter { it.status == "pending" }
+            BulkSelectionCriteria.USER_ROLE -> nonDeleted.filter { it.role == "user" }
+            BulkSelectionCriteria.SELECTED_CONTENT -> nonDeleted.filter { it.role == "selected_content" }
+        }
+    }
+
+    fun isBulkGroupFullySelected(
+        selectedIds: Set<String>,
+        groupUsers: List<UserProfile>
+    ): Boolean {
+        if (groupUsers.isEmpty() || selectedIds.isEmpty()) return false
+        return groupUsers.all { it.uid in selectedIds }
+    }
+
+    fun toggleBulkSelectionGroup(
+        selectedIds: Set<String>,
+        groupUsers: List<UserProfile>
+    ): Set<String> {
+        if (groupUsers.isEmpty()) return selectedIds
+        val groupIds = groupUsers.mapNotNull { it.uid.takeIf { id -> id.isNotBlank() } }.toSet()
+        return if (groupIds.all { it in selectedIds }) {
+            selectedIds - groupIds
+        } else {
+            selectedIds + groupIds
+        }
+    }
+
+    fun normalizeNotificationActionUrl(rawUrl: String?, fallback: String = ""): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        if (Regex("^(javascript|data|vbscript):", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+            return fallback
+        }
+        return if (
+            Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(trimmed) ||
+            trimmed.startsWith("/")
+        ) {
+            trimmed
+        } else {
+            "/$trimmed"
+        }
+    }
+
     // ==================== GOOGLE CONTACTS NAMING PARITY ====================
 
     fun extractCityFromContactName(contactName: String?): String? {
