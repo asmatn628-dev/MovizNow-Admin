@@ -194,6 +194,7 @@ data class AdminUiState(
 
     // User profile details, reviews, chunk meta raw JSON, Telegram & MDrive helpers
     val selectedUserReviews: List<UserReview> = emptyList(),
+    val allUserReviews: List<UserReview> = emptyList(),
     val isLoadingUserReviews: Boolean = false,
     val batchFetchStatusMap: Map<String, String> = emptyMap(),
     val chunkMetaRawJson: String = "{}",
@@ -431,6 +432,7 @@ enum class AdminNavDestination(val id: String, val label: String) {
     TAXONOMY("Taxonomy", "Taxonomy & Collections"),
     ERROR_LINKS("ErrorLinks", "Error Links"),
     REQUESTS_REPORTS("Requests", "Requests & Reports"),
+    REVIEWS("Reviews", "Reviews Manager"),
     NOTIFICATIONS("Notifications", "Notifications"),
     ANALYTICS_INCOME("Analytics", "Analytics & Income"),
     SETTINGS_SYNC("Settings", "Settings & Sync")
@@ -771,6 +773,7 @@ class AdminViewModel(
         "taxonomy", "genres", "languages", "qualities", "collections", "Taxonomy" -> AdminNavDestination.TAXONOMY
         "error_links", "ErrorLinks" -> AdminNavDestination.ERROR_LINKS
         "requests", "reported_links", "Requests" -> AdminNavDestination.REQUESTS_REPORTS
+        "reviews", "Reviews" -> AdminNavDestination.REVIEWS
         "notifications", "Notifications" -> AdminNavDestination.NOTIFICATIONS
         "analytics", "income", "Analytics" -> AdminNavDestination.ANALYTICS_INCOME
         "sync", "settings", "Settings" -> AdminNavDestination.SETTINGS_SYNC
@@ -1072,6 +1075,7 @@ class AdminViewModel(
                         isRefreshing = false,
                         currentAdmin = refreshedAdmin ?: state.currentAdmin,
                         users = users,
+                        allUserReviews = repo.getAllCachedUserReviews(),
                         contentList = overlayed.content,
                         genres = overlayed.genres,
                         languages = overlayed.languages,
@@ -1173,6 +1177,7 @@ class AdminViewModel(
                         it.copy(
                             isRefreshing = false,
                             users = mergedUsers,
+                            allUserReviews = repo.getAllCachedUserReviews(),
                             pendingUserUpdates = pending,
                             orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                             movieRequests = aggregateMovieRequests(mergedUsers),
@@ -1243,6 +1248,7 @@ class AdminViewModel(
                     it.copy(
                         isRefreshing = false,
                         users = mergedUsers,
+                        allUserReviews = repo.getAllCachedUserReviews(),
                         pendingUserUpdates = pending,
                         orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
                         movieRequests = aggregateMovieRequests(mergedUsers),
@@ -1677,6 +1683,64 @@ class AdminViewModel(
             _uiState.update { it.copy(isLoadingUserReviews = true, selectedUserReviews = emptyList()) }
             val reviews = repo.fetchUserReviews(uid)
             _uiState.update { it.copy(isLoadingUserReviews = false, selectedUserReviews = reviews) }
+        }
+    }
+
+    fun refreshAllUserReviews() {
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) { repo.getAllCachedUserReviews() }
+            _uiState.update { it.copy(allUserReviews = refreshed) }
+        }
+    }
+
+    fun saveUserReview(
+        uid: String,
+        text: String,
+        rating: Int = 5,
+        reviewId: String? = null,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching { repo.saveUserReview(uid = uid, text = text, rating = rating, reviewId = reviewId) }
+                .onSuccess { (savedId, _) ->
+                    val nextReviews = withContext(Dispatchers.IO) { repo.getAllCachedUserReviews() }
+                    val updatedSelected = if (_uiState.value.selectedUserReviews.any { it.userId == uid }) {
+                        repo.fetchUserReviews(uid)
+                    } else {
+                        _uiState.value.selectedUserReviews
+                    }
+                    _uiState.update {
+                        it.copy(
+                            allUserReviews = nextReviews,
+                            selectedUserReviews = updatedSelected
+                        )
+                    }
+                    showToast("Review #$savedId saved to users/$uid")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    showToast("Failed to save review: ${err.message}")
+                    onDone(false)
+                }
+        }
+    }
+
+    fun deleteUserReview(uid: String, reviewId: String) {
+        viewModelScope.launch {
+            runCatching { repo.deleteUserReview(uid = uid, reviewId = reviewId) }
+                .onSuccess {
+                    val nextReviews = withContext(Dispatchers.IO) { repo.getAllCachedUserReviews() }
+                    _uiState.update { st ->
+                        st.copy(
+                            allUserReviews = nextReviews,
+                            selectedUserReviews = st.selectedUserReviews.filterNot { it.id == reviewId }
+                        )
+                    }
+                    showToast("Deleted review #$reviewId")
+                }
+                .onFailure { err ->
+                    showToast("Failed to delete review: ${err.message}")
+                }
         }
     }
 

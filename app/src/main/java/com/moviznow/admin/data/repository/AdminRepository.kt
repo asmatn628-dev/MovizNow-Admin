@@ -1593,8 +1593,77 @@ class AdminRepository {
         mergeUserIntoRawCache(uid, payload)
     }
 
+    private fun parseUserReviewsFromRawMap(uid: String, raw: Map<*, *>): List<UserReview> {
+        if ((raw["status"] as? String)?.equals("deleted", ignoreCase = true) == true) {
+            return emptyList()
+        }
+        val revMap = raw["reviews"] as? Map<*, *> ?: return emptyList()
+        val invalidNames = setOf("", "no name", "null", "undefined", "anonymous", "unknown", "none", "n/a", "user", "guest", "movie fan")
+        val validDisplayName = (raw["displayName"] as? String)?.trim()
+            ?.takeIf { val l = it.lowercase(); !invalidNames.contains(l) && !l.startsWith("user (") }
+        val phone = ((raw["phone"] as? String) ?: (raw["phoneNumber"] as? String) ?: (raw["whatsapp"] as? String)).orEmpty().trim()
+            .takeIf { !invalidNames.contains(it.lowercase()) }.orEmpty()
+        val email = (raw["email"] as? String).orEmpty().trim()
+            .takeIf { !invalidNames.contains(it.lowercase()) }.orEmpty()
+        if (validDisplayName == null && phone.isBlank() && email.isBlank()) {
+            return emptyList()
+        }
+        val displayName = validDisplayName
+            ?: phone.takeIf { it.isNotBlank() }
+            ?: email.substringBefore('@').takeIf { it.isNotBlank() }
+            ?: return emptyList()
+        val city = (raw["city"] as? String).orEmpty().trim()
+
+        val result = mutableListOf<UserReview>()
+        revMap.forEach { (rawId, rawEntry) ->
+            val id = rawId?.toString()?.trim().orEmpty()
+            val entry = rawEntry as? Map<*, *> ?: return@forEach
+            val text = ((entry["t"] as? String) ?: (entry["text"] as? String)).orEmpty().trim()
+            if (id.isBlank() || text.isBlank()) return@forEach
+            val updatedAt = ((entry["u"] as? String) ?: (entry["date"] as? String)).orEmpty().trim()
+            val rating = ((entry["r"] as? Number) ?: (entry["rating"] as? Number))?.toDouble() ?: 5.0
+            result.add(
+                UserReview(
+                    id = id,
+                    userId = uid,
+                    userName = displayName,
+                    userEmail = email,
+                    city = city,
+                    rating = rating,
+                    comment = text,
+                    createdAt = updatedAt
+                )
+            )
+        }
+        return result.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+    }
+
+    fun getAllCachedUserReviews(): List<UserReview> {
+        val cachedRaw = LocalAdminCache.loadUsersRawCache()
+        val all = mutableListOf<UserReview>()
+        cachedRaw.forEach { (uid, raw) ->
+            if ((raw["status"] as? String)?.equals("deleted", ignoreCase = true) == true) return@forEach
+            all.addAll(parseUserReviewsFromRawMap(uid, raw))
+        }
+        return all.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+    }
+
     suspend fun fetchUserReviews(uid: String): List<UserReview> {
+        val cachedUser = LocalAdminCache.loadUsersRawCache()[uid]
+        if (cachedUser != null && cachedUser["reviews"] is Map<*, *>) {
+            val fromCache = parseUserReviewsFromRawMap(uid, cachedUser)
+            if (fromCache.isNotEmpty()) return fromCache
+        }
         return try {
+            val userDoc = db.collection("users").document(uid).get().await()
+            val userData = userDoc.data
+            if (userData != null && userData["reviews"] is Map<*, *>) {
+                val fromUserDoc = parseUserReviewsFromRawMap(uid, userData)
+                if (fromUserDoc.isNotEmpty()) {
+                    mergeUserIntoRawCache(uid, mapOf("reviews" to userData["reviews"]))
+                    return fromUserDoc
+                }
+            }
             val snap = db.collection("reviews").whereEqualTo("userId", uid).get().await()
             snap.documents.map { d ->
                 UserReview(
@@ -1609,6 +1678,80 @@ class AdminRepository {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    suspend fun saveUserReview(
+        uid: String,
+        text: String,
+        rating: Int = 5,
+        reviewId: String? = null
+    ): Pair<String, String> {
+        val cleanUid = uid.trim()
+        val cleanText = text.trim()
+        require(cleanUid.isNotBlank() && cleanText.isNotBlank()) {
+            "User ID and review text are required"
+        }
+        val safeRating = rating.coerceIn(1, 5)
+        val cachedUser = LocalAdminCache.loadUsersRawCache()[cleanUid]
+        val existingReviewsRaw = (cachedUser?.get("reviews") as? Map<*, *>)?.toMutableMap() ?: mutableMapOf<Any?, Any?>()
+        val existingIds = existingReviewsRaw.keys.mapNotNull { it?.toString() }.toSet()
+        val targetId = reviewId?.trim()?.takeIf { it.matches(Regex("^\\d{6}$")) }
+            ?: run {
+                var candidate = (100000..999999).random().toString()
+                var attempts = 0
+                while (existingIds.contains(candidate) && attempts < 50) {
+                    candidate = (100000..999999).random().toString()
+                    attempts++
+                }
+                candidate
+            }
+        val nowUtc = ChunkCodec.getIsoUtcTimestamp()
+        val compactEntry = mapOf("u" to nowUtc, "t" to cleanText, "r" to safeRating)
+        val firestorePayload = mapOf<String, Any>(
+            "reviews" to mapOf(
+                targetId to compactEntry,
+                "ru" to nowUtc
+            ),
+            "updatedAt" to nowUtc,
+            "lastActive" to nowUtc
+        )
+        db.collection("users").document(cleanUid).set(firestorePayload, SetOptions.merge()).await()
+        existingReviewsRaw[targetId] = compactEntry
+        existingReviewsRaw["ru"] = nowUtc
+        mergeUserIntoRawCache(
+            cleanUid,
+            mapOf(
+                "reviews" to existingReviewsRaw,
+                "updatedAt" to nowUtc,
+                "lastActive" to nowUtc
+            )
+        )
+        return targetId to nowUtc
+    }
+
+    suspend fun deleteUserReview(uid: String, reviewId: String) {
+        val cleanUid = uid.trim()
+        val cleanReviewId = reviewId.trim()
+        if (cleanUid.isBlank() || cleanReviewId.isBlank()) return
+        val nowUtc = ChunkCodec.getIsoUtcTimestamp()
+        db.collection("users").document(cleanUid).update(
+            mapOf(
+                "reviews.$cleanReviewId" to FieldValue.delete(),
+                "reviews.ru" to nowUtc,
+                "updatedAt" to nowUtc
+            )
+        ).await()
+        val cachedUser = LocalAdminCache.loadUsersRawCache()[cleanUid]
+        val existingReviewsRaw = (cachedUser?.get("reviews") as? Map<*, *>)?.toMutableMap() ?: mutableMapOf<Any?, Any?>()
+        existingReviewsRaw.remove(cleanReviewId)
+        existingReviewsRaw["ru"] = nowUtc
+        mergeUserIntoRawCache(
+            cleanUid,
+            mapOf(
+                "reviews" to existingReviewsRaw,
+                "updatedAt" to nowUtc
+            )
+        )
     }
 
     private fun extractFcmTokenFromDatedSlot(raw: Any?): String {

@@ -178,6 +178,8 @@ data class UserReview(
     val id: String = "",
     val userId: String = "",
     val userName: String = "",
+    val userEmail: String = "",
+    val city: String = "",
     val rating: Double = 5.0,
     val comment: String = "",
     val createdAt: String = ""

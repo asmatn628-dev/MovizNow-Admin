@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Badge
@@ -127,6 +128,7 @@ import com.moviznow.admin.ui.screens.LoginScreen
 import com.moviznow.admin.ui.screens.NotificationsScreen
 import com.moviznow.admin.ui.screens.OrdersScreen
 import com.moviznow.admin.ui.screens.RequestsAndReportsScreen
+import com.moviznow.admin.ui.screens.ReviewsScreen
 import com.moviznow.admin.ui.screens.SelectedContentScreen
 import com.moviznow.admin.ui.screens.SyncAndSettingsScreen
 import com.moviznow.admin.ui.screens.TaxonomyScreen
@@ -1087,6 +1089,12 @@ fun MovizNowAdminRoot(
                             onOpenErrorLinksScanner = { currentDest = AdminNavDestination.ERROR_LINKS },
                             onRetryUrls = vm::retryLinkCheckerUrls
                         )
+                        AdminNavDestination.REVIEWS -> ReviewsScreen(
+                            state = state,
+                            onRefreshReviews = { vm.refreshAllUserReviews() },
+                            onSaveReview = vm::saveUserReview,
+                            onDeleteReview = vm::deleteUserReview
+                        )
                         AdminNavDestination.NOTIFICATIONS -> NotificationsScreen(
                             state = state,
                             onSendNotification = { t, b, a, u, p, cid, ct, bl, bu, fcm, em ->
@@ -1299,6 +1307,7 @@ private fun iconForDest(dest: AdminNavDestination): ImageVector = when (dest) {
     AdminNavDestination.TAXONOMY -> Icons.Default.Category
     AdminNavDestination.ERROR_LINKS -> Icons.Default.LinkOff
     AdminNavDestination.REQUESTS_REPORTS -> Icons.Default.ReportProblem
+    AdminNavDestination.REVIEWS -> Icons.Default.Star
     AdminNavDestination.NOTIFICATIONS -> Icons.Default.Notifications
     AdminNavDestination.ANALYTICS_INCOME -> Icons.Default.Analytics
     AdminNavDestination.SETTINGS_SYNC -> Icons.Default.Settings
