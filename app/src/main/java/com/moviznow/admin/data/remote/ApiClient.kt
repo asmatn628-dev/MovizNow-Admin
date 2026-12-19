@@ -2079,7 +2079,7 @@ object ApiClient {
         return postJson("/api/sync/pull", payload)
     }
 
-    // ==================== ORDER SCREENSHOTS (GITHUB BRANCH) ====================
+    // ==================== ORDER SCREENSHOTS (CLOUDFLARE R2 PRIVATE STORAGE) ====================
 
     suspend fun fetchOrderScreenshotBytes(orderId: String, idToken: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         try {

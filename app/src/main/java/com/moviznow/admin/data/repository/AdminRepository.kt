@@ -2538,7 +2538,7 @@ class AdminRepository {
         userRef.set(updates, SetOptions.merge()).await()
         mergeUserIntoRawCache(userId, data + updates)
 
-        // Delete receipt image from GitHub order branch after leaving pending
+        // Delete receipt image from private Cloudflare R2 storage after leaving pending
         if (normalizedNewStatus != "pending") {
             val idToken = runCatching { auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
             if (!idToken.isNullOrBlank()) {
