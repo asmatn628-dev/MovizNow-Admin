@@ -129,7 +129,7 @@ fun ReviewsScreen(
                     fontSize = 18.sp
                 )
                 Text(
-                    text = "Stored in users/{uid}.reviews (6-digit IDs)",
+                    text = "Stored in users/{uid}.reviews (6-char IDs)",
                     color = MovizColors.TextSecondary,
                     fontSize = 12.sp
                 )

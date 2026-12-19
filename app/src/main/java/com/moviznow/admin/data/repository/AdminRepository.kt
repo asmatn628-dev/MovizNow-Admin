@@ -1695,16 +1695,9 @@ class AdminRepository {
         val cachedUser = LocalAdminCache.loadUsersRawCache()[cleanUid]
         val existingReviewsRaw = (cachedUser?.get("reviews") as? Map<*, *>)?.toMutableMap() ?: mutableMapOf<Any?, Any?>()
         val existingIds = existingReviewsRaw.keys.mapNotNull { it?.toString() }.toSet()
-        val targetId = reviewId?.trim()?.takeIf { it.matches(Regex("^\\d{6}$")) }
-            ?: run {
-                var candidate = (100000..999999).random().toString()
-                var attempts = 0
-                while (existingIds.contains(candidate) && attempts < 50) {
-                    candidate = (100000..999999).random().toString()
-                    attempts++
-                }
-                candidate
-            }
+        val validUserReviewIdRegex = Regex("^(\\d{6}|[A-Z0-9]{6})$")
+        val targetId = reviewId?.trim()?.takeIf { it.matches(validUserReviewIdRegex) }
+            ?: generateAlphanumericReviewId(existingIds)
         val nowUtc = ChunkCodec.getIsoUtcTimestamp()
         val compactEntry = mapOf("u" to nowUtc, "t" to cleanText, "r" to safeRating)
         val firestorePayload = mapOf<String, Any>(
@@ -1752,6 +1745,21 @@ class AdminRepository {
                 "updatedAt" to nowUtc
             )
         )
+    }
+
+    private fun generateAlphanumericReviewId(existingIds: Set<String>): String {
+        val letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val digits = "0123456789"
+        val alphanum = letters + digits
+        val used = existingIds.map { it.trim().uppercase() }.toSet()
+        repeat(200) {
+            val chars = mutableListOf(letters.random(), digits.random())
+            repeat(4) { chars.add(alphanum.random()) }
+            chars.shuffle()
+            val candidate = chars.joinToString("")
+            if (!used.contains(candidate)) return candidate
+        }
+        return "${letters.random()}${digits.random()}${(1000..9999).random()}"
     }
 
     private fun extractFcmTokenFromDatedSlot(raw: Any?): String {
