@@ -1698,7 +1698,7 @@ class AdminRepository {
         val validUserReviewIdRegex = Regex("^(\\d{6}|[A-Z0-9]{6})$")
         val targetId = reviewId?.trim()?.takeIf { it.matches(validUserReviewIdRegex) }
             ?: generateAlphanumericReviewId(existingIds)
-        val nowUtc = ChunkCodec.getIsoUtcTimestamp()
+        val nowUtc = ChunkCodec.getNowUtcIso()
         val compactEntry = mapOf("u" to nowUtc, "t" to cleanText, "r" to safeRating)
         val firestorePayload = mapOf<String, Any>(
             "reviews" to mapOf(
@@ -1726,7 +1726,7 @@ class AdminRepository {
         val cleanUid = uid.trim()
         val cleanReviewId = reviewId.trim()
         if (cleanUid.isBlank() || cleanReviewId.isBlank()) return
-        val nowUtc = ChunkCodec.getIsoUtcTimestamp()
+        val nowUtc = ChunkCodec.getNowUtcIso()
         db.collection("users").document(cleanUid).update(
             mapOf(
                 "reviews.$cleanReviewId" to FieldValue.delete(),

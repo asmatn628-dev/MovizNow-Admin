@@ -743,7 +743,8 @@ fun MovizNowAdminRoot(
                                     AdminNavDestination.USER_MANAGERS,
                                     AdminNavDestination.SELECTED_CONTENT,
                                     AdminNavDestination.ORDERS,
-                                    AdminNavDestination.REQUESTS_REPORTS -> vm.refreshUsersDelta()
+                                    AdminNavDestination.REQUESTS_REPORTS,
+                                    AdminNavDestination.REVIEWS -> vm.refreshUsersDelta()
                                     AdminNavDestination.CONTENT,
                                     AdminNavDestination.TAXONOMY,
                                     AdminNavDestination.ERROR_LINKS -> vm.refreshCatalogDelta()

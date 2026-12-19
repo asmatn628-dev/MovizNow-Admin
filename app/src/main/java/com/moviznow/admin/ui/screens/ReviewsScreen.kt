@@ -298,7 +298,7 @@ fun ReviewsScreen(
                                 val isSelected = selectedUid == user.uid
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.16f) else MovizColors.BgCard,
+                                    color = if (isSelected) MovizColors.Emerald.copy(alpha = 0.16f) else MovizColors.BgElevated,
                                     border = BorderStroke(
                                         1.dp,
                                         if (isSelected) MovizColors.Emerald else MovizColors.Border
@@ -384,7 +384,6 @@ fun ReviewsScreen(
             },
             confirmButton = {
                 LoadingButton(
-                    text = if (editingReview != null) "Save" else "Add",
                     isLoading = isSaving,
                     enabled = !isSaving && selectedUid.isNotBlank() && reviewText.isNotBlank(),
                     onClick = {
@@ -397,7 +396,9 @@ fun ReviewsScreen(
                             }
                         }
                     }
-                )
+                ) {
+                    Text(if (editingReview != null) "Save" else "Add")
+                }
             },
             dismissButton = {
                 TextButton(
@@ -453,7 +454,7 @@ private fun AdminReviewCard(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MovizColors.BgCard,
+        color = MovizColors.BgSurface,
         border = BorderStroke(1.dp, MovizColors.Border),
         modifier = Modifier.fillMaxWidth()
     ) {
