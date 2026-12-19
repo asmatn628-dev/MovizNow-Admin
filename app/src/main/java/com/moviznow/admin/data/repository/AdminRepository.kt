@@ -1664,17 +1664,7 @@ class AdminRepository {
                     return fromUserDoc
                 }
             }
-            val snap = db.collection("reviews").whereEqualTo("userId", uid).get().await()
-            snap.documents.map { d ->
-                UserReview(
-                    id = d.id,
-                    userId = d.getString("userId").orEmpty(),
-                    userName = d.getString("userName").orEmpty(),
-                    rating = (d.get("rating") as? Number)?.toDouble() ?: 5.0,
-                    comment = d.getString("comment").orEmpty(),
-                    createdAt = d.getString("createdAt").orEmpty()
-                )
-            }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+            emptyList()
         } catch (_: Exception) {
             emptyList()
         }
