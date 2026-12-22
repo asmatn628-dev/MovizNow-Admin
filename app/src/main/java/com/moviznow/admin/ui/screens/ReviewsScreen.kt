@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +55,7 @@ import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.ui.components.LoadingButton
+import com.moviznow.admin.ui.components.SelectableAlertDialog
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.viewmodel.AdminUiState
 
@@ -260,7 +260,7 @@ fun ReviewsScreen(
     }
 
     if (showEditorDialog) {
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { if (!isSaving) showEditorDialog = false },
             containerColor = MovizColors.BgSurface,
             titleContentColor = MovizColors.TextPrimary,
@@ -412,7 +412,7 @@ fun ReviewsScreen(
     }
 
     deleteCandidate?.let { rev ->
-        AlertDialog(
+        SelectableAlertDialog(
             onDismissRequest = { deleteCandidate = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Review #${rev.id}?", color = MovizColors.TextPrimary) },

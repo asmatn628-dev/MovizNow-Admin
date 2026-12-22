@@ -2766,20 +2766,29 @@ fun PhoneWhitelistManagerModal(
     var phoneInput by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
 
-    val userMaps by produceState(initialValue = Pair(emptyMap<String, UserProfile>(), emptyMap<String, UserProfile>()), users) {
+    val userMaps by produceState(initialValue = Triple(emptyMap<String, UserProfile>(), emptyMap<String, UserProfile>(), emptyMap<String, UserProfile>()), users) {
         value = withContext(Dispatchers.Default) {
             val byUid = users.associateBy { it.uid }
+            val byStd = buildMap<String, UserProfile> {
+                users.forEach { u ->
+                    if (u.uid.isBlank() || u.uid.startsWith("pending_") || u.status.equals("deleted", ignoreCase = true)) return@forEach
+                    val std = ChunkCodec.standardizePhone(u.phone)
+                    if (std.isNotBlank() && !containsKey(std)) put(std, u)
+                }
+            }
             val byPhone = buildMap<String, UserProfile> {
                 users.forEach { u ->
+                    if (u.uid.isBlank() || u.uid.startsWith("pending_") || u.status.equals("deleted", ignoreCase = true)) return@forEach
                     val pk = ChunkCodec.phoneMatchKey(u.phone)
                     if (pk.isNotBlank() && !containsKey(pk)) put(pk, u)
                 }
             }
-            byUid to byPhone
+            Triple(byUid, byStd, byPhone)
         }
     }
     val usersByUid = userMaps.first
-    val usersByPhoneKey = userMaps.second
+    val usersByStdPhone = userMaps.second
+    val usersByPhoneKey = userMaps.third
 
     val filtered by produceState(initialValue = entries, entries, usersByUid, usersByPhoneKey, search) {
         value = withContext(Dispatchers.Default) {
@@ -2788,10 +2797,16 @@ fun PhoneWhitelistManagerModal(
                 entries
             } else {
                 entries.filter { entry ->
-                    val phonePart = entry.substringBefore(":")
-                    val uidPart = entry.substringAfter(":", "").takeIf { it.isNotBlank() }
-                    val owner = (uidPart?.let { usersByUid[it] })
-                        ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
+                    val sepIdx = entry.indexOfFirst { it == ':' || it == '|' }
+                    val phonePart = if (sepIdx >= 0) entry.substring(0, sepIdx).trim() else entry.trim()
+                    val uidPart = if (sepIdx >= 0) entry.substring(sepIdx + 1).trim().takeIf { it.isNotBlank() } else null
+                    val hasRealUid = !uidPart.isNullOrBlank() && !uidPart.startsWith("pending_")
+                    val owner = if (hasRealUid) {
+                        usersByUid[uidPart]
+                    } else {
+                        ChunkCodec.standardizePhone(phonePart).takeIf { it.isNotBlank() }?.let { usersByStdPhone[it] }
+                            ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.length >= 10 }?.let { usersByPhoneKey[it] }
+                    }
                     entry.lowercase().contains(q) ||
                         owner?.effectiveName?.lowercase()?.contains(q) == true ||
                         owner?.email?.lowercase()?.contains(q) == true
@@ -2830,8 +2845,10 @@ fun PhoneWhitelistManagerModal(
                     Button(
                         onClick = {
                             if (phoneInput.isNotBlank()) {
+                                val std = ChunkCodec.standardizePhone(phoneInput)
                                 val pk = ChunkCodec.phoneMatchKey(phoneInput)
-                                val matchedUser = pk.takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
+                                val matchedUser = std.takeIf { it.isNotBlank() }?.let { usersByStdPhone[it] }
+                                    ?: pk.takeIf { it.length >= 10 }?.let { usersByPhoneKey[it] }
                                 onAddEntry(phoneInput, matchedUser?.uid)
                                 phoneInput = ""
                             }
@@ -2857,11 +2874,17 @@ fun PhoneWhitelistManagerModal(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(filtered) { entry ->
-                        val phonePart = entry.substringBefore(":")
-                        val uidPart = entry.substringAfter(":", "").takeIf { it.isNotBlank() }
-                        val ownerUser = remember(entry, usersByUid, usersByPhoneKey) {
-                            (uidPart?.let { usersByUid[it] })
-                                ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.isNotBlank() }?.let { usersByPhoneKey[it] }
+                        val sepIdx = entry.indexOfFirst { it == ':' || it == '|' }
+                        val phonePart = if (sepIdx >= 0) entry.substring(0, sepIdx).trim() else entry.trim()
+                        val uidPart = if (sepIdx >= 0) entry.substring(sepIdx + 1).trim().takeIf { it.isNotBlank() } else null
+                        val hasRealUid = !uidPart.isNullOrBlank() && !uidPart.startsWith("pending_")
+                        val ownerUser = remember(entry, usersByUid, usersByStdPhone, usersByPhoneKey) {
+                            if (hasRealUid) {
+                                usersByUid[uidPart]
+                            } else {
+                                ChunkCodec.standardizePhone(phonePart).takeIf { it.isNotBlank() }?.let { usersByStdPhone[it] }
+                                    ?: ChunkCodec.phoneMatchKey(phonePart).takeIf { it.length >= 10 }?.let { usersByPhoneKey[it] }
+                            }
                         }
                         Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -2873,8 +2896,8 @@ fun PhoneWhitelistManagerModal(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(phonePart, color = MovizColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                         StatusBadge(
-                                            text = if (ownerUser != null) "Registered" else "Pending Login",
-                                            color = if (ownerUser != null) MovizColors.Emerald else MovizColors.Amber
+                                            text = if (hasRealUid || ownerUser != null) "Registered" else "Pending Login",
+                                            color = if (hasRealUid || ownerUser != null) MovizColors.Emerald else MovizColors.Amber
                                         )
                                     }
                                     Text(

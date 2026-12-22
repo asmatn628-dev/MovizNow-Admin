@@ -75,7 +75,7 @@ import java.util.TimeZone
 fun SelectableDialog(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
-    selectable: Boolean = false,
+    selectable: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val safeProps = remember(properties) {

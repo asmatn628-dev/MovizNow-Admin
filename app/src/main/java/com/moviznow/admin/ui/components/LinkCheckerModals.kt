@@ -419,7 +419,7 @@ fun LinkCheckerModalDialog(
     SelectableDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        selectable = false
+        selectable = true
     ) {
         Surface(
             modifier = Modifier

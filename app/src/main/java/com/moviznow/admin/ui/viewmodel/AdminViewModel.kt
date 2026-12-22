@@ -2116,12 +2116,62 @@ class AdminViewModel(
             showToast("Enter a valid phone number")
             return
         }
+        val targetKey = ChunkCodec.phoneMatchKey(std)
         viewModelScope.launch {
             try {
-                repo.toggleWhitelistPhone(std, uid, true)
+                val activeUsers = _uiState.value.users
+                val inMemoryMatch = activeUsers.firstOrNull { u ->
+                    u.uid.isNotBlank() &&
+                        !u.uid.startsWith("pending_") &&
+                        !u.status.equals("deleted", ignoreCase = true) &&
+                        ChunkCodec.standardizePhone(u.phone) == std
+                } ?: if (targetKey.length >= 10) {
+                    activeUsers.firstOrNull { u ->
+                        u.uid.isNotBlank() &&
+                            !u.uid.startsWith("pending_") &&
+                            !u.status.equals("deleted", ignoreCase = true) &&
+                            ChunkCodec.phoneMatchKey(u.phone) == targetKey
+                    }
+                } else null
+
+                val resolvedUid = uid?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("pending_") }
+                    ?: inMemoryMatch?.uid
+                    ?: withContext(Dispatchers.IO) { repo.findLocalUserUidByPhone(std) }
+
+                repo.toggleWhitelistPhone(std, resolvedUid, true)
                 val updated = repo.fetchWhitelistedPhoneEntries(forceNetwork = false)
-                _uiState.update { it.copy(whitelistEntries = updated) }
-                showToast("Added $std to whitelist")
+                val updatedKeys = updated.mapNotNull { entry ->
+                    ChunkCodec.phoneMatchKey(entry).takeIf { it.isNotBlank() }
+                }.toSet()
+                _uiState.update { state ->
+                    state.copy(
+                        whitelistEntries = updated,
+                        users = state.users.map { u ->
+                            val uKey = ChunkCodec.phoneMatchKey(u.phone)
+                            val shouldBeWl = (resolvedUid != null && u.uid == resolvedUid) ||
+                                (uKey.isNotBlank() && uKey in updatedKeys)
+                            if (u.isWhitelisted != shouldBeWl) u.copy(isWhitelisted = shouldBeWl) else u
+                        }
+                    )
+                }
+                val savedEntryUid = updated.firstOrNull { entry ->
+                    val entryPhone = ChunkCodec.standardizePhone(entry)
+                    val entryKey = ChunkCodec.phoneMatchKey(entryPhone)
+                    entryPhone == std || (targetKey.length >= 10 && entryKey.length >= 10 && entryKey == targetKey)
+                }?.let { entry ->
+                    val sepIdx = entry.indexOfFirst { it == ':' || it == '|' }
+                    if (sepIdx >= 0) entry.substring(sepIdx + 1).trim().takeIf { it.isNotBlank() && !it.startsWith("pending_") } else null
+                } ?: resolvedUid
+
+                if (!savedEntryUid.isNullOrBlank()) {
+                    val matchedUser = _uiState.value.users.firstOrNull { it.uid == savedEntryUid }
+                    val label = matchedUser?.effectiveName?.takeIf { it.isNotBlank() }
+                        ?: matchedUser?.email?.takeIf { it.isNotBlank() }
+                        ?: "UID ${savedEntryUid.take(12)}"
+                    showToast("Added $std & connected to $label")
+                } else {
+                    showToast("Added $std to whitelist (pending login)")
+                }
             } catch (e: Exception) {
                 showToast("Add failed: ${e.message}")
             }
@@ -2133,7 +2183,19 @@ class AdminViewModel(
             try {
                 val updated = _uiState.value.whitelistEntries.filterNot { it == entry }
                 repo.saveWhitelistedPhoneEntries(updated)
-                _uiState.update { it.copy(whitelistEntries = updated) }
+                val updatedKeys = updated.mapNotNull { e ->
+                    ChunkCodec.phoneMatchKey(e).takeIf { it.isNotBlank() }
+                }.toSet()
+                _uiState.update { state ->
+                    state.copy(
+                        whitelistEntries = updated,
+                        users = state.users.map { u ->
+                            val uKey = ChunkCodec.phoneMatchKey(u.phone)
+                            val shouldBeWl = uKey.isNotBlank() && uKey in updatedKeys
+                            if (u.isWhitelisted != shouldBeWl) u.copy(isWhitelisted = shouldBeWl) else u
+                        }
+                    )
+                }
                 showToast("Removed from whitelist")
             } catch (e: Exception) {
                 showToast("Remove failed: ${e.message}")

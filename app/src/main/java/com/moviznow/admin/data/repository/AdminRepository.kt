@@ -444,7 +444,14 @@ class AdminRepository {
     suspend fun saveWhitelistedPhoneEntries(entries: List<String>) {
         val clean = entries.distinct()
         db.collection("settings").document("whitelisted_phones").set(
-            mapOf("numbers" to clean, "updatedAt" to ChunkCodec.getNowUtcIso()),
+            mapOf(
+                "numbers" to clean,
+                "updatedAt" to ChunkCodec.getNowUtcIso(),
+                "phoneToUid" to FieldValue.delete(),
+                "userMetadata" to FieldValue.delete(),
+                "phones" to FieldValue.delete(),
+                "whitelist" to FieldValue.delete()
+            ),
             SetOptions.merge()
         ).await()
         LocalAdminCache.saveWhitelistPhones(clean)
@@ -2137,28 +2144,118 @@ class AdminRepository {
         }
     }
 
+    fun findLocalUserUidByPhone(rawPhone: String): String? {
+        val std = ChunkCodec.standardizePhone(rawPhone)
+        if (std.isBlank()) return null
+        val targetKey = ChunkCodec.phoneMatchKey(std)
+        val cached = LocalAdminCache.loadUsersRawCache()
+        var suffixUid: String? = null
+        for ((uidKey, rawData) in cached) {
+            val uid = (rawData["uid"]?.toString()?.takeIf { it.isNotBlank() } ?: uidKey).trim()
+            if (uid.isBlank() || uid.startsWith("pending_")) continue
+            val status = rawData["status"]?.toString()?.trim()?.lowercase().orEmpty()
+            if (status == "deleted") continue
+            val candPhone = rawData["phone"]?.toString().orEmpty()
+            val candStd = ChunkCodec.standardizePhone(candPhone)
+            if (candStd.isBlank()) continue
+            if (candStd == std) return uid
+            if (suffixUid == null && targetKey.length >= 10) {
+                val candKey = ChunkCodec.phoneMatchKey(candStd)
+                if (candKey.length >= 10 && candKey == targetKey) {
+                    suffixUid = uid
+                }
+            }
+        }
+        return suffixUid
+    }
+
     suspend fun toggleWhitelistPhone(phone: String, uid: String?, whitelist: Boolean): Boolean {
         val std = ChunkCodec.standardizePhone(phone)
         if (std.isBlank()) return false
+        val targetKey = ChunkCodec.phoneMatchKey(std)
+        val effectiveUid = uid?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("pending_") }
+            ?: if (whitelist) withContext(Dispatchers.IO) { findLocalUserUidByPhone(std) } else null
+
         val docRef = db.collection("settings").document("whitelisted_phones")
-        val snap = docRef.get().await()
-        val existing = (snap.get("numbers") as? List<*>)?.mapNotNull { it?.toString() }?.toMutableList() ?: mutableListOf()
+        val snap = runCatching {
+            docRef.get(Source.SERVER).await()
+        }.getOrElse {
+            docRef.get().await()
+        }
+        val data = snap.data ?: emptyMap()
+        val rawNumbers = listOfNotNull(
+            data["numbers"] as? List<*>,
+            data["phones"] as? List<*>,
+            data["whitelist"] as? List<*>
+        ).flatten()
 
-        val filtered = existing.filterNot { entry ->
-            val entryPhone = ChunkCodec.standardizePhone(entry)
-            entryPhone == std
-        }.toMutableList()
+        val result = mutableListOf<String>()
+        var added = false
 
-        if (whitelist) {
-            val formatted = if (!uid.isNullOrBlank()) "$std:$uid" else std
-            filtered.add(formatted)
+        for (rawEntry in rawNumbers) {
+            val parsedPhone: String
+            val parsedUid: String?
+            when (rawEntry) {
+                is Map<*, *> -> {
+                    parsedPhone = ChunkCodec.standardizePhone((rawEntry["number"] ?: rawEntry["phone"])?.toString())
+                    parsedUid = rawEntry["uid"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                }
+                else -> {
+                    val str = rawEntry?.toString()?.trim().orEmpty()
+                    if (str.isBlank()) continue
+                    val sepIdx = str.indexOfFirst { it == ':' || it == '|' }
+                    parsedPhone = ChunkCodec.standardizePhone(if (sepIdx >= 0) str.substring(0, sepIdx) else str)
+                    parsedUid = if (sepIdx >= 0) str.substring(sepIdx + 1).trim().takeIf { it.isNotBlank() } else null
+                }
+            }
+            if (parsedPhone.isBlank()) continue
+            val entryKey = ChunkCodec.phoneMatchKey(parsedPhone)
+            val isPhoneMatch = parsedPhone == std || (targetKey.length >= 10 && entryKey.length >= 10 && entryKey == targetKey)
+            val isSameUid = !effectiveUid.isNullOrBlank() && parsedUid == effectiveUid
+
+            if (!whitelist) {
+                if (!isPhoneMatch) {
+                    result.add(if (!parsedUid.isNullOrBlank()) "$parsedPhone:$parsedUid" else parsedPhone)
+                }
+                continue
+            }
+
+            if (isSameUid) {
+                if (!added) {
+                    result.add("$std:$effectiveUid")
+                    added = true
+                }
+                continue
+            }
+
+            if (isPhoneMatch) {
+                val targetUid = effectiveUid ?: parsedUid?.takeIf { !it.startsWith("pending_") }
+                if (!added) {
+                    result.add(if (!targetUid.isNullOrBlank()) "$std:$targetUid" else std)
+                    added = true
+                }
+            } else {
+                result.add(if (!parsedUid.isNullOrBlank()) "$parsedPhone:$parsedUid" else parsedPhone)
+            }
         }
 
+        if (whitelist && !added) {
+            result.add(if (!effectiveUid.isNullOrBlank()) "$std:$effectiveUid" else std)
+        }
+
+        val deduped = result.distinct()
         docRef.set(
-            mapOf("numbers" to filtered, "updatedAt" to ChunkCodec.getNowUtcIso()),
+            mapOf(
+                "numbers" to deduped,
+                "updatedAt" to ChunkCodec.getNowUtcIso(),
+                "phoneToUid" to FieldValue.delete(),
+                "userMetadata" to FieldValue.delete(),
+                "phones" to FieldValue.delete(),
+                "whitelist" to FieldValue.delete()
+            ),
             SetOptions.merge()
         ).await()
-        LocalAdminCache.saveWhitelistPhones(filtered)
+        LocalAdminCache.saveWhitelistPhones(deduped)
         return whitelist
     }
 

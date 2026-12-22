@@ -308,7 +308,7 @@ fun ContentFormDialog(
     SelectableDialog(
         onDismissRequest = { if (!state.isSavingContent) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        selectable = false
+        selectable = true
     ) {
         Surface(
             modifier = Modifier
