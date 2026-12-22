@@ -334,7 +334,7 @@ fun GranularAssignContentDialog(
                                         colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
                                     )
                                     AsyncImage(
-                                        model = item.posterUrl,
+                                        model = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(item.posterUrl, item.id, item.updatedAt),
                                         contentDescription = item.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier

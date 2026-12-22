@@ -212,6 +212,7 @@ fun ContentScreen(
     onDeleteCollection: (String) -> Unit,
     onRefreshCatalogDelta: (Boolean) -> Unit = {},
     onSyncPendingContent: () -> Unit = {},
+    onOpenContentSyncTargets: () -> Unit = {},
     onDiscardPendingContent: () -> Unit = {},
     onOpenPendingReview: () -> Unit = {},
     onFetchYoutubeTitle: (String, (String) -> Unit) -> Unit = { _, _ -> },
@@ -498,6 +499,18 @@ fun ContentScreen(
                                         Text(" Export", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
+                                        onClick = onOpenContentSyncTargets,
+                                        enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, contentDescription = null, tint = MovizColors.Purple, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            if (state.isSyncingLocalGitHub || state.isSyncingLocalR2 || state.isSyncingContent) " Syncing..." else " Sync Targets",
+                                            fontSize = 12.sp,
+                                            color = MovizColors.Purple
+                                        )
+                                    }
+                                    OutlinedButton(
                                         onClick = { onRefreshCatalogDelta(false) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
@@ -538,6 +551,7 @@ fun ContentScreen(
                                                 LoadingButton(
                                                     onClick = onSyncPendingContent,
                                                     isLoading = state.isSyncingContent,
+                                                    enabled = !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
                                                     loadingText = "Syncing...",
                                                     colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -546,11 +560,25 @@ fun ContentScreen(
                                                     Text(" Sync Now", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                                 }
                                             }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = onOpenContentSyncTargets,
+                                                    enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("GitHub / R2 / All", fontSize = 11.sp, color = MovizColors.Sky)
+                                                }
                                                 OutlinedButton(onClick = onOpenPendingReview, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
                                                     Text("Review Queue", fontSize = 11.sp, color = MovizColors.TextPrimary)
                                                 }
-                                                TextButton(onClick = onDiscardPendingContent, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                                TextButton(
+                                                    onClick = onDiscardPendingContent,
+                                                    enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
                                                     Text("Discard All", fontSize = 11.sp, color = MovizColors.Red)
                                                 }
                                             }
@@ -624,9 +652,10 @@ fun ContentScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    if (sug.posterUrl.isNotBlank()) {
+                                                    val sugPoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(sug.posterUrl, sug.id, sug.updatedAt)
+                                                    if (sugPoster.isNotBlank()) {
                                                         AsyncImage(
-                                                            model = sug.posterUrl,
+                                                            model = sugPoster,
                                                             contentDescription = sug.title,
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
@@ -1099,9 +1128,12 @@ fun ContentScreen(
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(MovizColors.BgElevated)
                                             ) {
-                                                val posterReq = remember(item.posterUrl, context) {
+                                                val resolvedPosterUrl = remember(item.posterUrl, item.id, item.updatedAt) {
+                                                    com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(item.posterUrl, item.id, item.updatedAt)
+                                                }
+                                                val posterReq = remember(resolvedPosterUrl, context) {
                                                     ImageRequest.Builder(context)
-                                                        .data(item.posterUrl)
+                                                        .data(resolvedPosterUrl)
                                                         .size(180, 256)
                                                         .crossfade(false)
                                                         .build()
@@ -2167,9 +2199,10 @@ private fun ContentScreenModals(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (target.posterUrl.isNotBlank()) {
+                            val targetPoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(target.posterUrl, target.id, target.updatedAt)
+                            if (targetPoster.isNotBlank()) {
                                 AsyncImage(
-                                    model = target.posterUrl,
+                                    model = targetPoster,
                                     contentDescription = target.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.width(46.dp).height(66.dp).clip(RoundedCornerShape(8.dp))
@@ -2335,9 +2368,10 @@ private fun ContentScreenModals(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (target.posterUrl.isNotBlank()) {
+                        val targetPoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(target.posterUrl, target.id, target.updatedAt)
+                        if (targetPoster.isNotBlank()) {
                             AsyncImage(
-                                model = target.posterUrl,
+                                model = targetPoster,
                                 contentDescription = target.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.width(44.dp).height(64.dp).clip(RoundedCornerShape(8.dp))

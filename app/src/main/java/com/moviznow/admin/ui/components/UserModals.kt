@@ -1473,29 +1473,69 @@ fun UserEditModal(
                     Button(
                         onClick = {
                             val normalizedExpiry = ChunkCodec.normalizeExpiryForSave(expiryDate)
-                            val map = mutableMapOf<String, Any?>(
-                                "displayName" to displayName.trim(),
-                                "email" to email.trim(),
-                                "role" to role,
-                                "status" to status,
-                                "expiryDate" to (normalizedExpiry ?: "__DELETE_FIELD__"),
-                                "phone" to (phone.trim().ifBlank { "__DELETE_FIELD__" }),
-                                "city" to (city.trim().ifBlank { "__DELETE_FIELD__" }),
-                                "gender" to (gender.trim().ifBlank { "__DELETE_FIELD__" }),
-                                "dob" to (dob.trim().ifBlank { "__DELETE_FIELD__" }),
-                                "conshare" to conshare,
-                                "isUserManager" to isUserManager,
-                                "permissions" to permissions.toList(),
-                                "managedBy" to (managedBy.trim().ifBlank { "__DELETE_FIELD__" })
-                            )
-                            if ((normalizedExpiry ?: "") != ChunkCodec.normalizeExpiryForSave(user.expiryDate).orEmpty()) {
+                            val prevNormalizedExpiry = ChunkCodec.normalizeExpiryForSave(user.expiryDate)
+                            val cleanDisplayName = displayName.trim()
+                            val cleanEmail = email.trim()
+                            val cleanPhone = phone.trim()
+                            val stdPhone = if (cleanPhone.isBlank()) "" else ChunkCodec.standardizePhone(cleanPhone).ifBlank { cleanPhone }
+                            val prevStdPhone = user.phone?.trim()?.takeIf { it.isNotBlank() }
+                                ?.let { ChunkCodec.standardizePhone(it).ifBlank { it } }
+                                .orEmpty()
+                            val cleanCity = city.trim()
+                            val cleanGender = gender.trim()
+                            val cleanDob = dob.trim()
+                            val cleanManagedBy = managedBy.trim()
+
+                            val map = mutableMapOf<String, Any?>()
+                            if (cleanDisplayName != user.displayName.trim()) {
+                                map["displayName"] = cleanDisplayName
+                            }
+                            if (cleanEmail != user.email.trim()) {
+                                map["email"] = cleanEmail
+                            }
+                            if (role != user.role) {
+                                map["role"] = role
+                            }
+                            if (status != user.status) {
+                                map["status"] = status
+                            }
+                            val expiryChanged = (normalizedExpiry ?: "") != (prevNormalizedExpiry ?: "")
+                            if (expiryChanged) {
+                                map["expiryDate"] = (normalizedExpiry ?: "__DELETE_FIELD__")
                                 map["exN"] = "__DELETE_FIELD__"
                                 map["expiryNoticeSent"] = "__DELETE_FIELD__"
                                 map["expiryNoticeSentDate"] = "__DELETE_FIELD__"
                                 map["lastExpiryNoticeFor"] = "__DELETE_FIELD__"
                                 map["lastExpiryNoticeSentAt"] = "__DELETE_FIELD__"
                             }
-                            onQueueUpdate(user.uid, map, notifyOnSave)
+                            if (stdPhone != prevStdPhone) {
+                                map["phone"] = (stdPhone.ifBlank { "__DELETE_FIELD__" })
+                            }
+                            if (cleanCity != user.city.orEmpty().trim()) {
+                                map["city"] = (cleanCity.ifBlank { "__DELETE_FIELD__" })
+                            }
+                            if (cleanGender != user.gender.orEmpty().trim()) {
+                                map["gender"] = (cleanGender.ifBlank { "__DELETE_FIELD__" })
+                            }
+                            if (cleanDob != user.dob.orEmpty().trim()) {
+                                map["dob"] = (cleanDob.ifBlank { "__DELETE_FIELD__" })
+                            }
+                            if (conshare != user.conshare) {
+                                map["conshare"] = conshare
+                            }
+                            if (isUserManager != user.isUserManager) {
+                                map["isUserManager"] = isUserManager
+                            }
+                            if (permissions != user.permissions.toSet()) {
+                                map["permissions"] = permissions.toList()
+                            }
+                            if (cleanManagedBy != user.managedBy.orEmpty().trim()) {
+                                map["managedBy"] = (cleanManagedBy.ifBlank { "__DELETE_FIELD__" })
+                            }
+
+                            if (map.isNotEmpty() || notifyOnSave) {
+                                onQueueUpdate(user.uid, map, notifyOnSave)
+                            }
                             onDismiss()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
@@ -1798,20 +1838,32 @@ fun CreateOrEditUserModal(
                                     )
                                 }
                             } else {
-                                onQueueUpdate(
-                                    user.uid,
-                                    mapOf(
-                                        "displayName" to displayName.trim(),
-                                        "role" to role,
-                                        "status" to status,
-                                        "expiryDate" to (normalizedExpiry ?: "__DELETE_FIELD__"),
-                                        "phone" to (phone.trim().ifBlank { "__DELETE_FIELD__" }),
-                                        "city" to (city.trim().ifBlank { "__DELETE_FIELD__" }),
-                                        "conshare" to conshare,
-                                        "isUserManager" to isUserManager,
-                                        "managedBy" to (managedBy.trim().ifBlank { "__DELETE_FIELD__" })
-                                    )
-                                )
+                                val prevNormalizedExpiry = ChunkCodec.normalizeExpiryForSave(user.expiryDate)
+                                val cleanDisplayName = displayName.trim()
+                                val cleanPhone = phone.trim()
+                                val stdPhone = if (cleanPhone.isBlank()) "" else ChunkCodec.standardizePhone(cleanPhone).ifBlank { cleanPhone }
+                                val prevStdPhone = user.phone?.trim()?.takeIf { it.isNotBlank() }
+                                    ?.let { ChunkCodec.standardizePhone(it).ifBlank { it } }
+                                    .orEmpty()
+                                val cleanCity = city.trim()
+                                val cleanManagedBy = managedBy.trim()
+
+                                val map = mutableMapOf<String, Any?>()
+                                if (cleanDisplayName != user.displayName.trim()) map["displayName"] = cleanDisplayName
+                                if (role != user.role) map["role"] = role
+                                if (status != user.status) map["status"] = status
+                                if ((normalizedExpiry ?: "") != (prevNormalizedExpiry ?: "")) {
+                                    map["expiryDate"] = (normalizedExpiry ?: "__DELETE_FIELD__")
+                                }
+                                if (stdPhone != prevStdPhone) map["phone"] = (stdPhone.ifBlank { "__DELETE_FIELD__" })
+                                if (cleanCity != user.city.orEmpty().trim()) map["city"] = (cleanCity.ifBlank { "__DELETE_FIELD__" })
+                                if (conshare != user.conshare) map["conshare"] = conshare
+                                if (isUserManager != user.isUserManager) map["isUserManager"] = isUserManager
+                                if (cleanManagedBy != user.managedBy.orEmpty().trim()) map["managedBy"] = (cleanManagedBy.ifBlank { "__DELETE_FIELD__" })
+
+                                if (map.isNotEmpty()) {
+                                    onQueueUpdate(user.uid, map)
+                                }
                                 onDismiss()
                             }
                         },

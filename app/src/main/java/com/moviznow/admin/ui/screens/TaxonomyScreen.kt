@@ -109,6 +109,7 @@ fun TaxonomyScreen(
     state: AdminUiState,
     onRefreshCatalogDelta: (Boolean) -> Unit,
     onSyncPendingContent: () -> Unit,
+    onOpenContentSyncTargets: () -> Unit = {},
     onDiscardPendingContent: () -> Unit,
     onOpenPendingReview: () -> Unit,
     onSaveGenre: (String?, String) -> Unit,
@@ -159,34 +160,42 @@ fun TaxonomyScreen(
                 border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = "${totalContentTaxPending} unsynced catalog/taxonomy edit(s)",
+                        color = MovizColors.Emerald,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "${totalContentTaxPending} unsynced catalog/taxonomy edit(s)",
-                            color = MovizColors.Emerald,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(onClick = onOpenPendingReview, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Text("Review", fontSize = 11.sp, color = MovizColors.Sky)
-                            }
-                            TextButton(onClick = onDiscardPendingContent, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Text("Discard", fontSize = 11.sp, color = MovizColors.Red)
-                            }
-                            Button(
-                                onClick = onSyncPendingContent,
-                                enabled = !state.isSyncingContent,
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(if (state.isSyncingContent) " Syncing..." else " Sync", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
+                        Button(
+                            onClick = onSyncPendingContent,
+                            enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text(if (state.isSyncingContent) " Syncing..." else " Sync", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenContentSyncTargets,
+                            enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("GitHub / R2 / All", fontSize = 11.sp, color = MovizColors.Sky)
+                        }
+                        TextButton(onClick = onOpenPendingReview, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Text("Review", fontSize = 11.sp, color = MovizColors.TextPrimary)
+                        }
+                        TextButton(
+                            onClick = onDiscardPendingContent,
+                            enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2,
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text("Discard", fontSize = 11.sp, color = MovizColors.Red)
                         }
                     }
                 }
@@ -237,6 +246,12 @@ fun TaxonomyScreen(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Text("Full", fontSize = 11.sp, color = MovizColors.Amber)
+            }
+            IconButton(
+                onClick = onOpenContentSyncTargets,
+                enabled = !state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2
+            ) {
+                Icon(Icons.Default.CloudUpload, contentDescription = "Sync Targets (GitHub / R2 / Firestore)", tint = MovizColors.Purple)
             }
         }
 

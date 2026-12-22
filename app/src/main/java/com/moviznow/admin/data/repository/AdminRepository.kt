@@ -43,6 +43,7 @@ import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WebDeviceInfo
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1695,8 +1696,7 @@ class AdminRepository {
                 targetId to compactEntry,
                 "ru" to nowUtc
             ),
-            "updatedAt" to nowUtc,
-            "lastActive" to nowUtc
+            "updatedAt" to nowUtc
         )
         db.collection("users").document(cleanUid).set(firestorePayload, SetOptions.merge()).await()
         existingReviewsRaw[targetId] = compactEntry
@@ -1705,8 +1705,7 @@ class AdminRepository {
             cleanUid,
             mapOf(
                 "reviews" to existingReviewsRaw,
-                "updatedAt" to nowUtc,
-                "lastActive" to nowUtc
+                "updatedAt" to nowUtc
             )
         )
         return targetId to nowUtc
@@ -3287,21 +3286,22 @@ class AdminRepository {
         val nextCachedChunks = LocalAdminCache.loadCatalogChunks()
 
         if (commitContent) {
-            val sorted = allContent.sortedWith(
-                compareByDescending<ContentItem> { it.order }
-                    .thenByDescending { it.createdAt }
-            )
-            val movies = sorted.filter { it.type == "movie" }
-            val series = sorted.filter { it.type == "series" }
+            val sorted = allContent
+                .sortedWith(
+                    compareByDescending<ContentItem> { it.order }
+                        .thenByDescending { it.createdAt }
+                )
+                .distinctBy { it.id }
+            val (series, movies) = sorted.partition { CatalogSyncPayloadBuilder.isSeriesItem(it) }
 
             val newChunkDocs = linkedMapOf<String, MutableMap<String, Map<String, Any>>>()
             movies.chunked(ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE).forEachIndexed { idx, slice ->
                 val cid = "movie_chunk_$idx"
                 val map = linkedMapOf<String, Map<String, Any>>()
                 slice.forEach { item ->
-                    val withChunk = item.copy(chunkId = cid)
+                    val withChunk = item.copy(type = "movie", chunkId = cid)
                     finalContentOut.add(withChunk)
-                    map[withChunk.id] = ChunkCodec.minifyContent(withChunk)
+                    map[withChunk.id] = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(withChunk)
                 }
                 newChunkDocs[cid] = map
             }
@@ -3309,9 +3309,9 @@ class AdminRepository {
                 val cid = "series_chunk_$idx"
                 val map = linkedMapOf<String, Map<String, Any>>()
                 slice.forEach { item ->
-                    val withChunk = item.copy(chunkId = cid)
+                    val withChunk = item.copy(type = "series", chunkId = cid)
                     finalContentOut.add(withChunk)
-                    map[withChunk.id] = ChunkCodec.minifyContent(withChunk)
+                    map[withChunk.id] = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(withChunk)
                 }
                 newChunkDocs[cid] = map
             }
@@ -3348,13 +3348,16 @@ class AdminRepository {
         }
 
         if (commitTaxonomy) {
-            val serializedGenres = genres.mapIndexed { idx, g ->
+            val sortedGenres = genres.sortedBy { it.order }
+            val sortedLanguages = languages.sortedBy { it.order }
+            val sortedQualities = qualities.sortedBy { it.order }
+            val serializedGenres = sortedGenres.mapIndexed { idx, g ->
                 mapOf("id" to g.id, "name" to g.name, "order" to (idx + 1))
             }
-            val serializedLangs = languages.mapIndexed { idx, l ->
+            val serializedLangs = sortedLanguages.mapIndexed { idx, l ->
                 mapOf("id" to l.id, "name" to l.name, "order" to (idx + 1))
             }
-            val serializedQuals = qualities.mapIndexed { idx, q ->
+            val serializedQuals = sortedQualities.mapIndexed { idx, q ->
                 buildMap<String, Any> {
                     put("id", q.id)
                     put("name", q.name)
@@ -3377,7 +3380,7 @@ class AdminRepository {
             opCount++
 
             // Keep top-level taxonomy collections in sync too
-            genres.forEachIndexed { idx, g ->
+            sortedGenres.forEachIndexed { idx, g ->
                 flushIfNeeded()
                 batch.set(db.collection("genres").document(g.id), mapOf("id" to g.id, "name" to g.name, "order" to (idx + 1)))
                 opCount++
@@ -3387,7 +3390,7 @@ class AdminRepository {
                 batch.delete(db.collection("genres").document(gid))
                 opCount++
             }
-            languages.forEachIndexed { idx, l ->
+            sortedLanguages.forEachIndexed { idx, l ->
                 flushIfNeeded()
                 batch.set(db.collection("languages").document(l.id), mapOf("id" to l.id, "name" to l.name, "order" to (idx + 1)))
                 opCount++
@@ -3397,7 +3400,7 @@ class AdminRepository {
                 batch.delete(db.collection("languages").document(lid))
                 opCount++
             }
-            qualities.forEachIndexed { idx, q ->
+            sortedQualities.forEachIndexed { idx, q ->
                 flushIfNeeded()
                 val qMap = mutableMapOf<String, Any>("id" to q.id, "name" to q.name, "order" to (idx + 1))
                 if (!q.color.isNullOrBlank()) qMap["color"] = q.color
@@ -3415,16 +3418,18 @@ class AdminRepository {
         }
 
         if (commitCollections) {
+            val sortedCollections = collections.sortedBy { it.order }
             val colItemsMap = linkedMapOf<String, Map<String, Any>>()
-            collections.forEachIndexed { idx, col ->
+            sortedCollections.forEachIndexed { idx, col ->
+                val nowCol = ChunkCodec.getNowUtcIso()
                 colItemsMap[col.id] = mapOf(
                     "id" to col.id,
                     "title" to col.title,
                     "description" to (col.description ?: ""),
                     "contentIds" to col.contentIds,
                     "order" to (idx + 1),
-                    "createdAt" to col.createdAt.ifBlank { ChunkCodec.getNowUtcIso() },
-                    "updatedAt" to ChunkCodec.getNowUtcIso()
+                    "createdAt" to col.createdAt.ifBlank { nowCol },
+                    "updatedAt" to col.updatedAt.ifBlank { nowCol }
                 )
             }
             val existingColDocs = db.collection("collection_chunks").get().await().documents
@@ -3463,12 +3468,12 @@ class AdminRepository {
             LocalAdminCache.lastCatalogRefreshAt = System.currentTimeMillis()
         }
         if (commitTaxonomy) {
-            LocalAdminCache.saveGenres(genres)
-            LocalAdminCache.saveLanguages(languages)
-            LocalAdminCache.saveQualities(qualities)
+            LocalAdminCache.saveGenres(genres.sortedBy { it.order }.mapIndexed { idx, g -> g.copy(order = idx + 1) })
+            LocalAdminCache.saveLanguages(languages.sortedBy { it.order }.mapIndexed { idx, l -> l.copy(order = idx + 1) })
+            LocalAdminCache.saveQualities(qualities.sortedBy { it.order }.mapIndexed { idx, q -> q.copy(order = idx + 1) })
         }
         if (commitCollections) {
-            LocalAdminCache.saveCollections(collections)
+            LocalAdminCache.saveCollections(collections.sortedBy { it.order }.mapIndexed { idx, c -> c.copy(order = idx + 1) })
         }
 
         return finalContentOut.sortedWith(

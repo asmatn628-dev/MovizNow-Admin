@@ -118,7 +118,9 @@ import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.data.security.GitHubAuthSecurity
 import com.moviznow.admin.data.updater.AdminUpdateManager
+import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
 import com.moviznow.admin.ui.components.AppUpdateDialog
+import com.moviznow.admin.ui.components.ContentSyncTargetsDialog
 import com.moviznow.admin.ui.components.PendingChangesReviewDialog
 import com.moviznow.admin.ui.screens.AnalyticsAndIncomeScreen
 import com.moviznow.admin.ui.screens.ContentScreen
@@ -190,6 +192,7 @@ fun MovizNowAdminRoot(
     val scope = rememberCoroutineScope()
     var currentDest by remember { mutableStateOf(AdminNavDestination.DASHBOARD) }
     var showPendingReviewModal by remember { mutableStateOf(false) }
+    var showContentSyncTargetsModal by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -333,6 +336,11 @@ fun MovizNowAdminRoot(
             }
             drawerState.isOpen -> {
                 scope.launch { drawerState.close() }
+            }
+            showContentSyncTargetsModal -> {
+                if (!state.isSyncingContent && !state.isSyncingLocalGitHub && !state.isSyncingLocalR2) {
+                    showContentSyncTargetsModal = false
+                }
             }
             showPendingReviewModal -> {
                 showPendingReviewModal = false
@@ -1001,6 +1009,7 @@ fun MovizNowAdminRoot(
                             onDeleteCollection = vm::deleteCollection,
                             onRefreshCatalogDelta = { forceFull -> vm.refreshCatalogDelta(forceFull) },
                             onSyncPendingContent = vm::syncPendingContentChanges,
+                            onOpenContentSyncTargets = { showContentSyncTargetsModal = true },
                             onDiscardPendingContent = vm::discardPendingContentChanges,
                             onOpenPendingReview = { showPendingReviewModal = true },
                             onFetchYoutubeTitle = vm::fetchYoutubeTitleForUrl,
@@ -1023,6 +1032,7 @@ fun MovizNowAdminRoot(
                             state = state,
                             onRefreshCatalogDelta = { forceFull -> vm.refreshCatalogDelta(forceFull) },
                             onSyncPendingContent = vm::syncPendingContentChanges,
+                            onOpenContentSyncTargets = { showContentSyncTargetsModal = true },
                             onDiscardPendingContent = vm::discardPendingContentChanges,
                             onOpenPendingReview = { showPendingReviewModal = true },
                             onSaveGenre = vm::saveGenre,
@@ -1157,13 +1167,49 @@ fun MovizNowAdminRoot(
                     items = state.pendingChangeItems,
                     isSyncingUsers = state.isSyncingUsers,
                     isSyncingContent = state.isSyncingContent,
+                    isSyncingLocalGitHub = state.isSyncingLocalGitHub,
+                    isSyncingLocalR2 = state.isSyncingLocalR2,
                     onDismiss = { showPendingReviewModal = false },
                     onDiscardSingle = vm::discardSinglePendingChange,
                     onDiscardAllContent = vm::discardPendingContentChanges,
                     onDiscardAllUsers = vm::discardPendingUserChanges,
                     onSyncContent = vm::syncPendingContentChanges,
                     onSyncUsers = vm::syncPendingUserChanges,
-                    onSyncAll = vm::syncAllPendingChanges
+                    onSyncAll = vm::syncAllPendingChanges,
+                    onOpenContentSyncTargets = { showContentSyncTargetsModal = true }
+                )
+            }
+
+            if (!isAppLocked && showContentSyncTargetsModal) {
+                val seriesCount = remember(state.contentList) { state.contentList.count { CatalogSyncPayloadBuilder.isSeriesItem(it) } }
+                val movieCount = state.contentList.size - seriesCount
+                ContentSyncTargetsDialog(
+                    contentCount = state.contentList.size,
+                    movieCount = movieCount,
+                    seriesCount = seriesCount,
+                    genresCount = state.genres.size,
+                    languagesCount = state.languages.size,
+                    qualitiesCount = state.qualities.size,
+                    collectionsCount = state.collections.size,
+                    pendingContentCount = state.pendingContentChangesCount + state.pendingTaxonomyChangesCount,
+                    defaultGitHubRepo = state.appSettings.githubRepo,
+                    defaultGitHubPat = state.appSettings.githubToken,
+                    isSyncingGitHub = state.isSyncingLocalGitHub,
+                    isSyncingR2 = state.isSyncingLocalR2,
+                    isSyncingFirestore = state.isSyncingContent,
+                    lastSummary = state.lastContentSyncSummary,
+                    onDismiss = { showContentSyncTargetsModal = false },
+                    onClearSummary = vm::clearLastContentSyncSummary,
+                    onSyncTargets = { syncGitHub, syncR2, syncFirestore, repoOverride, patOverride, forceFullFirestore ->
+                        vm.syncContentLocalToTargets(
+                            syncGitHub = syncGitHub,
+                            syncR2 = syncR2,
+                            syncFirestore = syncFirestore,
+                            repoOverride = repoOverride,
+                            patOverride = patOverride,
+                            forceFullFirestore = forceFullFirestore
+                        )
+                    }
                 )
             }
 

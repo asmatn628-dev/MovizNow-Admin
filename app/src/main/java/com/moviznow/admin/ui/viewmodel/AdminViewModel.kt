@@ -8,6 +8,8 @@ import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.PosterUrlUtils
 import com.moviznow.admin.data.local.LocalContactsManager
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
@@ -136,6 +138,9 @@ data class AdminUiState(
     val collections: List<AppCollection> = emptyList(),
     val pendingContentBundle: LocalAdminCache.PendingContentBundle = LocalAdminCache.PendingContentBundle(),
     val isSyncingContent: Boolean = false,
+    val isSyncingLocalGitHub: Boolean = false,
+    val isSyncingLocalR2: Boolean = false,
+    val lastContentSyncSummary: String? = null,
     val domainSettings: DomainSettings = DomainSettings(),
     val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
 
@@ -1364,6 +1369,7 @@ class AdminViewModel(
     }
 
     fun queueUserUpdate(uid: String, fields: Map<String, Any?>) {
+        if (fields.isEmpty()) return
         val normFields = normalizeQueuedFields(fields)
         val stagedPhone = normFields["phone"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
         if (stagedPhone != null) {
@@ -1376,10 +1382,26 @@ class AdminViewModel(
             }
         }
         _uiState.update { state ->
+            val prevUser = state.users.find { it.uid == uid }
+            if (prevUser != null && normFields["__DELETE_USER__"] != true) {
+                val mBaseline = LocalAdminCache.loadPendingMembershipBaseline().toMutableMap()
+                val existingEntry = mBaseline[uid]
+                if (existingEntry == null) {
+                    mBaseline[uid] = LocalAdminCache.PendingMembershipBaseline(
+                        snapshot = ChunkCodec.normalizeMembershipSnapshot(prevUser),
+                        rawExpiryDate = prevUser.expiryDate,
+                        skipNotif = false
+                    )
+                    LocalAdminCache.savePendingMembershipBaseline(mBaseline)
+                } else if (existingEntry.skipNotif) {
+                    mBaseline[uid] = existingEntry.copy(skipNotif = false)
+                    LocalAdminCache.savePendingMembershipBaseline(mBaseline)
+                }
+            }
             if (normFields.containsKey("assignedContent")) {
                 val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
                 if (!baseline.containsKey(uid)) {
-                    val prevIds = state.users.find { it.uid == uid }?.assignedContent ?: emptyList()
+                    val prevIds = prevUser?.assignedContent ?: emptyList()
                     baseline[uid] = prevIds
                     LocalAdminCache.savePendingAssignedBaseline(baseline)
                 }
@@ -1395,20 +1417,41 @@ class AdminViewModel(
         showToast("Staged user change for sync")
     }
 
-    fun queueBulkUserUpdates(updatesMap: Map<String, Map<String, Any?>>) {
+    fun queueBulkUserUpdates(updatesMap: Map<String, Map<String, Any?>>, skipMembershipNotif: Boolean = false) {
         if (updatesMap.isEmpty()) return
         val normalizedMap = updatesMap.mapValues { (_, fields) -> normalizeQueuedFields(fields) }
         _uiState.update { state ->
             val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
             var baselineDirty = false
+            val mBaseline = LocalAdminCache.loadPendingMembershipBaseline().toMutableMap()
+            var mBaselineDirty = false
+            val usersById = state.users.associateBy { it.uid }
             normalizedMap.forEach { (uid, fields) ->
+                val prevUser = usersById[uid]
+                if (prevUser != null && fields["__DELETE_USER__"] != true) {
+                    val existingEntry = mBaseline[uid]
+                    if (existingEntry == null) {
+                        mBaseline[uid] = LocalAdminCache.PendingMembershipBaseline(
+                            snapshot = ChunkCodec.normalizeMembershipSnapshot(prevUser),
+                            rawExpiryDate = prevUser.expiryDate,
+                            skipNotif = skipMembershipNotif
+                        )
+                        mBaselineDirty = true
+                    } else if (!skipMembershipNotif && existingEntry.skipNotif) {
+                        mBaseline[uid] = existingEntry.copy(skipNotif = false)
+                        mBaselineDirty = true
+                    }
+                }
                 if (fields.containsKey("assignedContent") && !baseline.containsKey(uid)) {
-                    baseline[uid] = state.users.find { it.uid == uid }?.assignedContent ?: emptyList()
+                    baseline[uid] = prevUser?.assignedContent ?: emptyList()
                     baselineDirty = true
                 }
             }
             if (baselineDirty) {
                 LocalAdminCache.savePendingAssignedBaseline(baseline)
+            }
+            if (mBaselineDirty) {
+                LocalAdminCache.savePendingMembershipBaseline(mBaseline)
             }
             val updatedUsers = state.users.map { u ->
                 val f = normalizedMap[u.uid]
@@ -1487,12 +1530,14 @@ class AdminViewModel(
         val usersByUid = _uiState.value.users.associateBy { it.uid }
         val contentById = _uiState.value.contentList.associateBy { it.id }
         val assignedBaseline = LocalAdminCache.loadPendingAssignedBaseline()
+        val membershipBaseline = LocalAdminCache.loadPendingMembershipBaseline()
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingUsers = true) }
             try {
                 repo.commitPendingUserUpdates(pending)
                 LocalAdminCache.savePendingUserUpdates(emptyMap())
                 LocalAdminCache.savePendingAssignedBaseline(emptyMap())
+                LocalAdminCache.savePendingMembershipBaseline(emptyMap())
                 val deletedUids = pending.filterValues { it["__DELETE_USER__"] == true }.keys
                 _uiState.update { state ->
                     val nextUsers = if (deletedUids.isEmpty()) {
@@ -1514,24 +1559,27 @@ class AdminViewModel(
                     )
                 }
                 pending.forEach { (uid, fields) ->
-                    val newExp = fields["expiryDate"]?.toString()?.takeIf { it.isNotBlank() && it != "__DELETE_FIELD__" }
-                    if (newExp != null) {
-                        val u = usersByUid[uid]
-                        if (u != null) {
-                            launch {
-                                runCatching {
-                                    val resolvedEmail = (fields["email"]?.toString() ?: u.email)
-                                        .takeIf { ChunkCodec.isValidGmailAddress(it) }
-                                    ApiClient.notifyMembershipUpdate(
-                                        userId = uid,
-                                        userEmail = resolvedEmail,
-                                        userDisplayName = fields["displayName"]?.toString() ?: u.displayName,
-                                        newExpiryDate = newExp,
-                                        previousExpiryDate = null,
-                                        role = fields["role"]?.toString() ?: u.role,
-                                        status = fields["status"]?.toString() ?: u.status,
-                                        adminName = adminName
-                                    )
+                    if (fields["__DELETE_USER__"] != true) {
+                        val baselineEntry = membershipBaseline[uid]
+                        val afterUser = usersByUid[uid]
+                        if (baselineEntry != null && !baselineEntry.skipNotif && afterUser != null) {
+                            val afterSnap = ChunkCodec.normalizeMembershipSnapshot(afterUser)
+                            if (ChunkCodec.hasMembershipChanged(baselineEntry.snapshot, afterSnap)) {
+                                launch {
+                                    runCatching {
+                                        val resolvedEmail = (fields["email"]?.toString() ?: afterUser.email)
+                                            .takeIf { ChunkCodec.isValidGmailAddress(it) }
+                                        ApiClient.notifyMembershipUpdate(
+                                            userId = uid,
+                                            userEmail = resolvedEmail,
+                                            userDisplayName = fields["displayName"]?.toString() ?: afterUser.effectiveName,
+                                            newExpiryDate = afterUser.expiryDate,
+                                            previousExpiryDate = baselineEntry.rawExpiryDate,
+                                            role = afterSnap.role,
+                                            status = afterSnap.status,
+                                            adminName = adminName
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1586,6 +1634,7 @@ class AdminViewModel(
     fun discardPendingUserChanges() {
         LocalAdminCache.savePendingUserUpdates(emptyMap())
         LocalAdminCache.savePendingAssignedBaseline(emptyMap())
+        LocalAdminCache.savePendingMembershipBaseline(emptyMap())
         viewModelScope.launch {
             val cached = runCatching { repo.deltaRefreshUsers(cacheOnly = true) }.getOrNull()
             _uiState.update { state ->
@@ -2520,7 +2569,7 @@ class AdminViewModel(
         allUsers.filter { it.managedBy == managerUid && it.status != "pending" }.forEach { u ->
             updates[u.uid] = mapOf("status" to "expired", "previousStatus" to (u.status.ifBlank { "active" }))
         }
-        queueBulkUserUpdates(updates)
+        queueBulkUserUpdates(updates, skipMembershipNotif = true)
         showToast("Removed ${mgr.effectiveName} & staged managed user updates")
     }
 
@@ -3235,18 +3284,79 @@ class AdminViewModel(
         }
     }
 
+    private fun reconcileCommittedBundle(
+        current: LocalAdminCache.PendingContentBundle,
+        committed: LocalAdminCache.PendingContentBundle,
+        didCommitContent: Boolean,
+        didCommitTaxonomy: Boolean,
+        didCommitCollections: Boolean
+    ): LocalAdminCache.PendingContentBundle {
+        return current.copy(
+            contentUpdates = if (didCommitContent) {
+                current.contentUpdates.filter { (id, item) -> committed.contentUpdates[id] != item }
+            } else current.contentUpdates,
+            deletedContentIds = if (didCommitContent) {
+                current.deletedContentIds - committed.deletedContentIds
+            } else current.deletedContentIds,
+            contentReordered = if (didCommitContent && committed.contentReordered) false else current.contentReordered,
+            genreUpdates = if (didCommitTaxonomy) {
+                current.genreUpdates.filter { (id, g) -> committed.genreUpdates[id] != g }
+            } else current.genreUpdates,
+            deletedGenreIds = if (didCommitTaxonomy) {
+                current.deletedGenreIds - committed.deletedGenreIds
+            } else current.deletedGenreIds,
+            genresReordered = if (didCommitTaxonomy && committed.genresReordered) false else current.genresReordered,
+            languageUpdates = if (didCommitTaxonomy) {
+                current.languageUpdates.filter { (id, l) -> committed.languageUpdates[id] != l }
+            } else current.languageUpdates,
+            deletedLanguageIds = if (didCommitTaxonomy) {
+                current.deletedLanguageIds - committed.deletedLanguageIds
+            } else current.deletedLanguageIds,
+            languagesReordered = if (didCommitTaxonomy && committed.languagesReordered) false else current.languagesReordered,
+            qualityUpdates = if (didCommitTaxonomy) {
+                current.qualityUpdates.filter { (id, q) -> committed.qualityUpdates[id] != q }
+            } else current.qualityUpdates,
+            deletedQualityIds = if (didCommitTaxonomy) {
+                current.deletedQualityIds - committed.deletedQualityIds
+            } else current.deletedQualityIds,
+            qualitiesReordered = if (didCommitTaxonomy && committed.qualitiesReordered) false else current.qualitiesReordered,
+            collectionUpdates = if (didCommitCollections) {
+                current.collectionUpdates.filter { (id, col) -> committed.collectionUpdates[id] != col }
+            } else current.collectionUpdates,
+            deletedCollectionIds = if (didCommitCollections) {
+                current.deletedCollectionIds - committed.deletedCollectionIds
+            } else current.deletedCollectionIds,
+            collectionsReordered = if (didCommitCollections && committed.collectionsReordered) false else current.collectionsReordered
+        )
+    }
+
     fun syncPendingContentChanges() {
         val st = _uiState.value
         val bundle = st.pendingContentBundle
-        if (!bundle.hasAny || st.isSyncingContent) return
+        if (!bundle.hasAny || st.isSyncingContent || st.isSyncingLocalGitHub || st.isSyncingLocalR2) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingContent = true) }
             try {
-                val commitContent = bundle.contentUpdates.isNotEmpty() || bundle.deletedContentIds.isNotEmpty() || bundle.contentReordered
-                val commitTaxonomy = bundle.genreUpdates.isNotEmpty() || bundle.deletedGenreIds.isNotEmpty() || bundle.genresReordered ||
+                val wantContent = bundle.contentUpdates.isNotEmpty() || bundle.deletedContentIds.isNotEmpty() || bundle.contentReordered
+                val wantTaxonomy = bundle.genreUpdates.isNotEmpty() || bundle.deletedGenreIds.isNotEmpty() || bundle.genresReordered ||
                     bundle.languageUpdates.isNotEmpty() || bundle.deletedLanguageIds.isNotEmpty() || bundle.languagesReordered ||
                     bundle.qualityUpdates.isNotEmpty() || bundle.deletedQualityIds.isNotEmpty() || bundle.qualitiesReordered
-                val commitCols = bundle.collectionUpdates.isNotEmpty() || bundle.deletedCollectionIds.isNotEmpty() || bundle.collectionsReordered
+                val wantCols = bundle.collectionUpdates.isNotEmpty() || bundle.deletedCollectionIds.isNotEmpty() || bundle.collectionsReordered
+
+                val hasLocalTaxonomy = st.genres.isNotEmpty() || st.languages.isNotEmpty() || st.qualities.isNotEmpty()
+                val hasDeletedTax = bundle.deletedGenreIds.isNotEmpty() ||
+                    bundle.deletedLanguageIds.isNotEmpty() ||
+                    bundle.deletedQualityIds.isNotEmpty()
+
+                val commitContent = wantContent && (st.contentList.isNotEmpty() || bundle.deletedContentIds.isNotEmpty())
+                val commitTaxonomy = wantTaxonomy && (hasLocalTaxonomy || hasDeletedTax)
+                val commitCols = wantCols && (st.collections.isNotEmpty() || bundle.deletedCollectionIds.isNotEmpty())
+
+                if (!commitContent && !commitTaxonomy && !commitCols) {
+                    _uiState.update { it.copy(isSyncingContent = false) }
+                    showToast("Skipped Firestore sync: local catalog data is empty.")
+                    return@launch
+                }
 
                 val finalContent = repo.commitPendingContentAndTaxonomyBatch(
                     allContent = st.contentList,
@@ -3261,20 +3371,393 @@ class AdminViewModel(
                     deletedLanguageIds = bundle.deletedLanguageIds,
                     deletedQualityIds = bundle.deletedQualityIds
                 )
-                val emptyBundle = LocalAdminCache.PendingContentBundle()
-                LocalAdminCache.savePendingContentBundle(emptyBundle)
-                _uiState.update {
-                    it.copy(
+                var remainingCount = 0
+                _uiState.update { cur ->
+                    val mergedBundle = reconcileCommittedBundle(
+                        current = cur.pendingContentBundle,
+                        committed = bundle,
+                        didCommitContent = commitContent,
+                        didCommitTaxonomy = commitTaxonomy,
+                        didCommitCollections = commitCols
+                    )
+                    LocalAdminCache.savePendingContentBundle(mergedBundle)
+                    remainingCount = mergedBundle.contentCount + mergedBundle.taxonomyCount
+                    val nextContent = if (commitContent) {
+                        applyPendingBundleOverlay(
+                            mergedBundle,
+                            finalContent,
+                            cur.genres,
+                            cur.languages,
+                            cur.qualities,
+                            cur.collections
+                        ).content
+                    } else cur.contentList
+                    cur.copy(
                         isSyncingContent = false,
-                        contentList = finalContent,
-                        pendingContentBundle = emptyBundle
+                        contentList = nextContent,
+                        pendingContentBundle = mergedBundle
                     )
                 }
-                showToast("Synced all catalog & taxonomy changes to Firestore!")
+                showToast(
+                    if (remainingCount > 0) "Synced catalog changes to Firestore ($remainingCount pending kept queued)"
+                    else "Synced all catalog & taxonomy changes to Firestore!"
+                )
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSyncingContent = false) }
                 showToast("Catalog sync failed: ${e.message}")
             }
+        }
+    }
+
+    fun clearLastContentSyncSummary() {
+        _uiState.update { it.copy(lastContentSyncSummary = null) }
+    }
+
+    fun syncContentLocalToGitHub(
+        repoOverride: String? = null,
+        patOverride: String? = null
+    ) {
+        syncContentLocalToTargets(
+            syncGitHub = true,
+            syncR2 = false,
+            syncFirestore = false,
+            repoOverride = repoOverride,
+            patOverride = patOverride
+        )
+    }
+
+    fun syncContentLocalToR2() {
+        syncContentLocalToTargets(
+            syncGitHub = false,
+            syncR2 = true,
+            syncFirestore = false
+        )
+    }
+
+    private fun isAuthFailure(e: Throwable): Boolean {
+        val msg = e.message?.lowercase().orEmpty()
+        if (msg.contains("bad credentials") || msg.contains("personal access token") || msg.contains("github")) {
+            return false
+        }
+        return msg.contains("authentication token") ||
+            msg.contains("id token") ||
+            msg.contains("unauthenticated") ||
+            msg.contains("invalid or expired authentication")
+    }
+
+    private suspend fun getFirebaseIdToken(forceRefresh: Boolean): String {
+        return runCatching {
+            MovizNowFirebase.auth.currentUser?.getIdToken(forceRefresh)?.await()?.token.orEmpty()
+        }.getOrDefault("")
+    }
+
+    private suspend fun <T> executeWithTokenRefresh(
+        currentToken: String,
+        block: suspend (String) -> T
+    ): Pair<T, String> {
+        return try {
+            block(currentToken) to currentToken
+        } catch (e: Exception) {
+            if (!isAuthFailure(e)) throw e
+            val refreshed = getFirebaseIdToken(forceRefresh = true)
+            if (refreshed.isBlank()) throw e
+            block(refreshed) to refreshed
+        }
+    }
+
+    fun syncContentLocalToTargets(
+        syncGitHub: Boolean,
+        syncR2: Boolean,
+        syncFirestore: Boolean,
+        repoOverride: String? = null,
+        patOverride: String? = null,
+        forceFullFirestore: Boolean = false
+    ) {
+        if (!syncGitHub && !syncR2 && !syncFirestore) {
+            showToast("Select at least one sync target")
+            return
+        }
+        val st = _uiState.value
+        if (st.isSyncingContent || st.isSyncingLocalGitHub || st.isSyncingLocalR2) {
+            showToast("A content sync is already running...")
+            return
+        }
+
+        val hasLocalContent = st.contentList.isNotEmpty()
+        val hasLocalTaxonomy = st.genres.isNotEmpty() || st.languages.isNotEmpty() || st.qualities.isNotEmpty()
+        val hasLocalCollections = st.collections.isNotEmpty()
+        val hasPendingDeletes = st.pendingContentBundle.deletedContentIds.isNotEmpty() ||
+            st.pendingContentBundle.deletedGenreIds.isNotEmpty() ||
+            st.pendingContentBundle.deletedLanguageIds.isNotEmpty() ||
+            st.pendingContentBundle.deletedQualityIds.isNotEmpty() ||
+            st.pendingContentBundle.deletedCollectionIds.isNotEmpty()
+
+        if (!hasLocalContent && !hasLocalTaxonomy && !hasLocalCollections && (!syncFirestore || !hasPendingDeletes)) {
+            showToast("Local catalog is empty. Reload catalog before syncing.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSyncingContent = syncFirestore,
+                    isSyncingLocalGitHub = syncGitHub,
+                    isSyncingLocalR2 = syncR2,
+                    lastContentSyncSummary = null
+                )
+            }
+
+            val results = mutableListOf<String>()
+            var anyFailed = false
+            val snapshotContentList = st.contentList
+            var committedFirestoreContent: List<ContentItem>? = null
+            var didCommitFsContent = false
+            var didCommitFsTaxonomy = false
+            var didCommitFsCollections = false
+            val snapshotBundle = st.pendingContentBundle
+
+            // Distinguish null (use saved setting) from "" (explicitly cleared -> use server default)
+            val resolvedRepo = if (repoOverride != null) {
+                repoOverride.trim().takeIf { it.isNotBlank() }
+            } else {
+                st.appSettings.githubRepo.trim().takeIf { it.isNotBlank() }
+            }
+            val resolvedPat = if (patOverride != null) {
+                patOverride.trim().takeIf { it.isNotBlank() }
+            } else {
+                st.appSettings.githubToken.trim().takeIf { it.isNotBlank() }
+            }
+
+            var idToken = if (syncGitHub || syncR2) {
+                getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+            } else ""
+
+            if ((syncGitHub || syncR2) && idToken.isBlank()) {
+                val msg = "Authentication required. Please sign in again."
+                _uiState.update {
+                    it.copy(
+                        isSyncingContent = false,
+                        isSyncingLocalGitHub = false,
+                        isSyncingLocalR2 = false,
+                        lastContentSyncSummary = msg
+                    )
+                }
+                showToast(msg)
+                return@launch
+            }
+
+            // 1. Local -> GitHub
+            if (syncGitHub) {
+                try {
+                    val (inspectRes, tokenAfterInspect) = executeWithTokenRefresh(idToken) { tok ->
+                        ApiClient.inspectGitHubChunks(
+                            repo = resolvedRepo,
+                            pat = resolvedPat,
+                            idToken = tok
+                        ).getOrThrow()
+                    }
+                    idToken = tokenAfterInspect
+
+                    val payload = withContext(Dispatchers.IO) {
+                        CatalogSyncPayloadBuilder.build(
+                            allContent = snapshotContentList,
+                            genres = st.genres,
+                            languages = st.languages,
+                            qualities = st.qualities,
+                            collections = st.collections,
+                            remoteVersionJson = inspectRes.versionJson,
+                            remoteExistingFiles = inspectRes.existingFiles,
+                            includeContent = hasLocalContent,
+                            includeTaxonomy = hasLocalTaxonomy,
+                            includeCollections = hasLocalCollections
+                        )
+                    }
+
+                    if (payload.fileCount == 0 && payload.deleteCount == 0) {
+                        val reason = payload.skippedReasons.joinToString(", ").ifBlank { "no local data" }
+                        results.add("GitHub: Skipped ($reason)")
+                    } else {
+                        val (syncRes, tokenAfterSync) = executeWithTokenRefresh(idToken) { tok ->
+                            ApiClient.syncGitHubChunks(
+                                repo = resolvedRepo,
+                                pat = resolvedPat,
+                                files = payload.files,
+                                deletePaths = payload.deletePaths,
+                                versionUpdates = payload.versionUpdates,
+                                idToken = tok,
+                                commitMessage = "chore(data): sync ${payload.fileCount} catalog file(s) from Android Admin"
+                            ).getOrThrow()
+                        }
+                        idToken = tokenAfterSync
+
+                        val shaNote = syncRes.commitSha?.take(7)?.let { " ($it)" }.orEmpty()
+                        val delNote = if (syncRes.deletedPaths.isNotEmpty()) ", -${syncRes.deletedPaths.size} old" else ""
+                        val skipNote = if (payload.skippedReasons.isNotEmpty()) " [Skipped: ${payload.skippedReasons.joinToString(", ")}]" else ""
+                        results.add("GitHub: OK (${syncRes.syncedPaths.size} files$delNote)$shaNote$skipNote")
+                    }
+                } catch (e: Exception) {
+                    anyFailed = true
+                    results.add("GitHub: Failed (${e.message ?: "unknown error"})")
+                } finally {
+                    _uiState.update { it.copy(isSyncingLocalGitHub = false) }
+                }
+            }
+
+            // 2. Local -> Cloudflare R2
+            if (syncR2) {
+                try {
+                    val (inspectRes, tokenAfterInspect) = executeWithTokenRefresh(idToken) { tok ->
+                        ApiClient.inspectR2Chunks(idToken = tok).getOrThrow()
+                    }
+                    idToken = tokenAfterInspect
+
+                    val payload = withContext(Dispatchers.IO) {
+                        CatalogSyncPayloadBuilder.build(
+                            allContent = snapshotContentList,
+                            genres = st.genres,
+                            languages = st.languages,
+                            qualities = st.qualities,
+                            collections = st.collections,
+                            remoteVersionJson = inspectRes.versionJson,
+                            remoteExistingFiles = inspectRes.existingFiles,
+                            includeContent = hasLocalContent,
+                            includeTaxonomy = hasLocalTaxonomy,
+                            includeCollections = hasLocalCollections
+                        )
+                    }
+
+                    if (payload.fileCount == 0 && payload.deleteCount == 0) {
+                        val reason = payload.skippedReasons.joinToString(", ").ifBlank { "no local data" }
+                        results.add("R2: Skipped ($reason)")
+                    } else {
+                        val (syncRes, tokenAfterSync) = executeWithTokenRefresh(idToken) { tok ->
+                            ApiClient.syncR2Chunks(
+                                files = payload.files,
+                                deletePaths = payload.deletePaths,
+                                versionUpdates = payload.versionUpdates,
+                                idToken = tok
+                            ).getOrThrow()
+                        }
+                        idToken = tokenAfterSync
+
+                        val delNote = if (syncRes.deletedPaths.isNotEmpty()) ", -${syncRes.deletedPaths.size} old" else ""
+                        val skipNote = if (payload.skippedReasons.isNotEmpty()) " [Skipped: ${payload.skippedReasons.joinToString(", ")}]" else ""
+                        results.add("R2: OK (${syncRes.syncedPaths.size} files$delNote)$skipNote")
+                    }
+                } catch (e: Exception) {
+                    anyFailed = true
+                    results.add("R2: Failed (${e.message ?: "unknown error"})")
+                } finally {
+                    _uiState.update { it.copy(isSyncingLocalR2 = false) }
+                }
+            }
+
+            // 3. Local -> Firestore (LocalAdminCache is updated strictly inside commitPendingContentAndTaxonomyBatch)
+            if (syncFirestore) {
+                try {
+                    val bundle = snapshotBundle
+                    val wantContent = forceFullFirestore || !bundle.hasAny ||
+                        bundle.contentUpdates.isNotEmpty() || bundle.deletedContentIds.isNotEmpty() || bundle.contentReordered
+                    val wantTaxonomy = forceFullFirestore || !bundle.hasAny ||
+                        bundle.genreUpdates.isNotEmpty() || bundle.deletedGenreIds.isNotEmpty() || bundle.genresReordered ||
+                        bundle.languageUpdates.isNotEmpty() || bundle.deletedLanguageIds.isNotEmpty() || bundle.languagesReordered ||
+                        bundle.qualityUpdates.isNotEmpty() || bundle.deletedQualityIds.isNotEmpty() || bundle.qualitiesReordered
+                    val wantCols = forceFullFirestore || !bundle.hasAny ||
+                        bundle.collectionUpdates.isNotEmpty() || bundle.deletedCollectionIds.isNotEmpty() || bundle.collectionsReordered
+
+                    val hasDeletedTax = bundle.deletedGenreIds.isNotEmpty() ||
+                        bundle.deletedLanguageIds.isNotEmpty() ||
+                        bundle.deletedQualityIds.isNotEmpty()
+
+                    val commitContent = wantContent && (snapshotContentList.isNotEmpty() || bundle.deletedContentIds.isNotEmpty())
+                    val commitTaxonomy = wantTaxonomy && (hasLocalTaxonomy || hasDeletedTax)
+                    val commitCols = wantCols && (hasLocalCollections || bundle.deletedCollectionIds.isNotEmpty())
+
+                    val fsSkipped = mutableListOf<String>()
+                    if (wantContent && !commitContent) fsSkipped.add("content")
+                    if (wantTaxonomy && !commitTaxonomy) fsSkipped.add("metadata")
+                    if (wantCols && !commitCols) fsSkipped.add("collections")
+
+                    if (!commitContent && !commitTaxonomy && !commitCols) {
+                        val reason = fsSkipped.joinToString(", ").ifBlank { "no local data" }
+                        results.add("Firestore: Skipped ($reason local empty)")
+                    } else {
+                        val finalContent = repo.commitPendingContentAndTaxonomyBatch(
+                            allContent = snapshotContentList,
+                            genres = st.genres,
+                            languages = st.languages,
+                            qualities = st.qualities,
+                            collections = st.collections,
+                            commitContent = commitContent,
+                            commitTaxonomy = commitTaxonomy,
+                            commitCollections = commitCols,
+                            deletedGenreIds = bundle.deletedGenreIds,
+                            deletedLanguageIds = bundle.deletedLanguageIds,
+                            deletedQualityIds = bundle.deletedQualityIds
+                        )
+                        committedFirestoreContent = finalContent
+                        didCommitFsContent = commitContent
+                        didCommitFsTaxonomy = commitTaxonomy
+                        didCommitFsCollections = commitCols
+                        if (fsSkipped.isEmpty()) {
+                            results.add("Firestore: OK")
+                        } else {
+                            results.add("Firestore: OK [Skipped: ${fsSkipped.joinToString(", ")} local empty]")
+                        }
+                    }
+                } catch (e: Exception) {
+                    anyFailed = true
+                    results.add("Firestore: Failed (${e.message ?: "unknown error"})")
+                } finally {
+                    _uiState.update { it.copy(isSyncingContent = false) }
+                }
+            }
+
+            val fsContent = committedFirestoreContent
+            var finalMergedBundle: LocalAdminCache.PendingContentBundle? = null
+            _uiState.update { cur ->
+                val mergedBundle = if (didCommitFsContent || didCommitFsTaxonomy || didCommitFsCollections) {
+                    reconcileCommittedBundle(
+                        current = cur.pendingContentBundle,
+                        committed = snapshotBundle,
+                        didCommitContent = didCommitFsContent,
+                        didCommitTaxonomy = didCommitFsTaxonomy,
+                        didCommitCollections = didCommitFsCollections
+                    )
+                } else {
+                    cur.pendingContentBundle
+                }
+                finalMergedBundle = mergedBundle
+                val nextContent = if (didCommitFsContent && fsContent != null) {
+                    applyPendingBundleOverlay(
+                        mergedBundle,
+                        fsContent,
+                        cur.genres,
+                        cur.languages,
+                        cur.qualities,
+                        cur.collections
+                    ).content
+                } else {
+                    cur.contentList
+                }
+                val pendingNote = if (mergedBundle.hasAny) " • Pending Firestore edits kept queued" else ""
+                val summary = results.joinToString(" | ") + pendingNote
+                cur.copy(
+                    isSyncingContent = false,
+                    isSyncingLocalGitHub = false,
+                    isSyncingLocalR2 = false,
+                    contentList = nextContent,
+                    pendingContentBundle = mergedBundle,
+                    lastContentSyncSummary = summary
+                )
+            }
+            if ((didCommitFsContent || didCommitFsTaxonomy || didCommitFsCollections) && finalMergedBundle != null) {
+                LocalAdminCache.savePendingContentBundle(finalMergedBundle!!)
+            }
+            val finalSummary = _uiState.value.lastContentSyncSummary.orEmpty()
+            showToast(if (anyFailed) "Sync finished with errors: $finalSummary" else finalSummary)
         }
     }
 
@@ -3302,6 +3785,10 @@ class AdminViewModel(
                     val baseline = LocalAdminCache.loadPendingAssignedBaseline().toMutableMap()
                     if (baseline.remove(id) != null) {
                         LocalAdminCache.savePendingAssignedBaseline(baseline)
+                    }
+                    val mBaseline = LocalAdminCache.loadPendingMembershipBaseline().toMutableMap()
+                    if (mBaseline.remove(id) != null) {
+                        LocalAdminCache.savePendingMembershipBaseline(mBaseline)
                     }
                     state.copy(pendingUserUpdates = nextMap)
                 }
@@ -3385,8 +3872,29 @@ class AdminViewModel(
                 val assignedId = item.id.ifBlank {
                     "${if (item.type == "series") "ser" else "mov"}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
                 }
+                val hadR2Poster = existingItem != null && PosterUrlUtils.isR2PosterSentinel(existingItem.posterUrl)
+                var finalPosterUrl = item.posterUrl.trim()
+                var shouldDeleteOldR2Poster = false
+                if (PosterUrlUtils.isLocalGalleryUri(finalPosterUrl)) {
+                    val ctx = LocalAdminCache.appContextOrNull()
+                        ?: throw IllegalStateException("App context unavailable for poster upload")
+                    val idToken = MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                    if (idToken.isBlank()) {
+                        throw IllegalStateException("Please sign in again before uploading a poster")
+                    }
+                    val jpegBytes = withContext(Dispatchers.IO) {
+                        PosterUrlUtils.compressGalleryPosterToJpeg(ctx, finalPosterUrl)
+                    }
+                    val uploadRes = ApiClient.uploadPosterToR2(assignedId, jpegBytes, idToken)
+                    if (uploadRes.isFailure) {
+                        throw (uploadRes.exceptionOrNull() ?: Exception("Poster upload to R2 failed"))
+                    }
+                    finalPosterUrl = PosterUrlUtils.R2_POSTER_SENTINEL
+                } else if (hadR2Poster && !PosterUrlUtils.isR2PosterSentinel(finalPosterUrl)) {
+                    shouldDeleteOldR2Poster = true
+                }
                 val computed = ChunkCodec.computeUnifiedSaveState(
-                    item = item.copy(id = assignedId),
+                    item = item.copy(id = assignedId, posterUrl = finalPosterUrl),
                     existingMaxOrder = maxOrder,
                     previousStatus = existingItem?.status
                 ).let {
@@ -3400,6 +3908,16 @@ class AdminViewModel(
                         deletedContentIds = _uiState.value.pendingContentBundle.deletedContentIds - computed.id
                     )
                     LocalAdminCache.savePendingContentBundle(nextBundle)
+                }
+                if (shouldDeleteOldR2Poster) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val token = runCatching {
+                            MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                        }.getOrDefault("")
+                        if (token.isNotBlank()) {
+                            ApiClient.deletePosterFromR2(assignedId, token)
+                        }
+                    }
                 }
                 _uiState.update { state ->
                     val exists = state.contentList.any { it.id == computed.id }
@@ -3461,6 +3979,9 @@ class AdminViewModel(
 
     fun bulkDeleteContent(ids: Set<String>) {
         if (ids.isEmpty()) return
+        val r2IdsToDelete = _uiState.value.contentList
+            .filter { ids.contains(it.id) && PosterUrlUtils.isR2PosterSentinel(it.posterUrl) }
+            .map { it.id }
         _uiState.update { st ->
             val nextBundle = st.pendingContentBundle.copy(
                 contentUpdates = st.pendingContentBundle.contentUpdates - ids,
@@ -3471,6 +3992,18 @@ class AdminViewModel(
                 contentList = st.contentList.filterNot { ids.contains(it.id) },
                 pendingContentBundle = nextBundle
             )
+        }
+        if (r2IdsToDelete.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val token = runCatching {
+                    MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                }.getOrDefault("")
+                if (token.isNotBlank()) {
+                    r2IdsToDelete.forEach { contentId ->
+                        ApiClient.deletePosterFromR2(contentId, token)
+                    }
+                }
+            }
         }
         showToast("Staged deletion for ${ids.size} item(s)")
     }
@@ -3561,7 +4094,11 @@ class AdminViewModel(
             status = mergedStatus,
             secondTitle = primary.secondTitle ?: others.firstNotNullOfOrNull { it.secondTitle },
             description = primary.description.ifBlank { others.firstNotNullOfOrNull { o -> o.description.ifBlank { null } }.orEmpty() },
-            posterUrl = primary.posterUrl.ifBlank { others.firstNotNullOfOrNull { o -> o.posterUrl.ifBlank { null } }.orEmpty() },
+            posterUrl = primary.posterUrl.ifBlank {
+                others.firstNotNullOfOrNull { o ->
+                    o.posterUrl.takeIf { it.isNotBlank() && !PosterUrlUtils.isR2PosterSentinel(it) }
+                }.orEmpty()
+            },
             backdropUrl = primary.backdropUrl ?: others.firstNotNullOfOrNull { it.backdropUrl },
             trailerUrl = primary.trailerUrl.ifBlank { others.firstNotNullOfOrNull { o -> o.trailerUrl.ifBlank { null } }.orEmpty() },
             trailers = (primary.trailers + others.flatMap { it.trailers }).distinctBy { it.url },
@@ -3578,6 +4115,9 @@ class AdminViewModel(
         val maxOrder = _uiState.value.contentList.maxOfOrNull { it.order } ?: 0
         val saved = ChunkCodec.computeUnifiedSaveState(mergedItem, maxOrder)
         val removedIds = others.map { it.id }.toSet()
+        val deletedR2Ids = others
+            .filter { PosterUrlUtils.isR2PosterSentinel(it.posterUrl) }
+            .map { it.id }
         _uiState.update { st ->
             val nextBundle = st.pendingContentBundle.copy(
                 contentUpdates = (st.pendingContentBundle.contentUpdates - removedIds) + (saved.id to saved),
@@ -3589,7 +4129,20 @@ class AdminViewModel(
                 pendingContentBundle = nextBundle
             )
         }
-        showToast("Staged merge of ${candidates.size} items into '${saved.title}'")
+        if (deletedR2Ids.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val token = runCatching {
+                    MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                }.getOrDefault("")
+                if (token.isNotBlank()) {
+                    deletedR2Ids.forEach { contentId ->
+                        ApiClient.deletePosterFromR2(contentId, token)
+                    }
+                }
+            }
+        }
+        val skippedR2Note = if (deletedR2Ids.isNotEmpty()) " (custom R2 poster on duplicate was not copied)" else ""
+        showToast("Staged merge of ${candidates.size} items into '${saved.title}'$skippedR2Note")
     }
 
     fun addContentToCollection(contentId: String, collectionTitle: String) {
@@ -4221,7 +4774,7 @@ class AdminViewModel(
                                 year = item.year,
                                 type = item.type,
                                 imdbId = item.imdbLink?.let { Regex("""tt\d+""").find(it)?.value },
-                                posterUrl = item.posterUrl,
+                                posterUrl = PosterUrlUtils.resolvePosterUrl(item.posterUrl, item.id, item.updatedAt),
                                 backdropUrl = item.backdropUrl,
                                 description = item.description,
                                 cast = item.cast,
@@ -4862,7 +5415,7 @@ class AdminViewModel(
                     title = finalTitle,
                     body = finalBody,
                     contentId = content.id,
-                    posterUrl = content.posterUrl.ifBlank { null },
+                    posterUrl = PosterUrlUtils.resolvePosterUrl(content.posterUrl, content.id, content.updatedAt).ifBlank { null },
                     type = content.type,
                     targetAudience = cleanAudience,
                     buttonLabel = "▶ Watch Now",
@@ -6236,6 +6789,7 @@ class AdminViewModel(
     }
 
     fun deleteContent(item: ContentItem) {
+        val shouldDeleteR2Poster = PosterUrlUtils.isR2PosterSentinel(item.posterUrl)
         _uiState.update { state ->
             val nextBundle = state.pendingContentBundle.copy(
                 contentUpdates = state.pendingContentBundle.contentUpdates - item.id,
@@ -6246,6 +6800,16 @@ class AdminViewModel(
                 contentList = state.contentList.filterNot { it.id == item.id },
                 pendingContentBundle = nextBundle
             )
+        }
+        if (shouldDeleteR2Poster) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val token = runCatching {
+                    MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                }.getOrDefault("")
+                if (token.isNotBlank()) {
+                    ApiClient.deletePosterFromR2(item.id, token)
+                }
+            }
         }
         showToast("Staged deletion of '${item.title}' (tap Sync Changes to commit)")
     }

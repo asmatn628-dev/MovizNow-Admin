@@ -3,6 +3,7 @@ package com.moviznow.admin.data.remote
 import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
+import com.moviznow.admin.data.util.PosterUrlUtils
 import com.moviznow.admin.data.model.CatalogPostItem
 import com.moviznow.admin.data.model.CatalogPostsPageResult
 import com.moviznow.admin.data.model.DomainSettings
@@ -62,6 +63,8 @@ data class ProviderScrapeResponse(
     val hasMore: Boolean = false
 )
 
+class ApiHttpException(val statusCode: Int, message: String) : Exception(message)
+
 object ApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -69,6 +72,12 @@ object ApiClient {
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val syncClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val catalogClient = OkHttpClient.Builder()
@@ -86,7 +95,8 @@ object ApiClient {
 
     fun getBaseUrl(): String = DomainOverrideSupport.resolveBaseUrl(defaultBaseUrl)
 
-    suspend fun postJson(
+    private suspend fun postJsonWithClient(
+        httpClient: OkHttpClient,
         path: String,
         body: JSONObject,
         headers: Map<String, String> = emptyMap()
@@ -98,7 +108,7 @@ object ApiClient {
                 .post(body.toString().toRequestBody(jsonMediaType))
                 .header("Accept", "application/json")
             headers.forEach { (k, v) -> builder.header(k, v) }
-            client.newCall(builder.build()).execute().use { res ->
+            httpClient.newCall(builder.build()).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 val json = try {
                     if (raw.trim().startsWith("{")) JSONObject(raw)
@@ -117,7 +127,7 @@ object ApiClient {
                         .ifBlank { json.optString("message") }
                         .ifBlank { json.optJSONObject("error")?.optString("message").orEmpty() }
                         .ifBlank { friendlyHttp }
-                    Result.failure(Exception(errMsg))
+                    Result.failure(ApiHttpException(res.code, errMsg))
                 } else {
                     Result.success(json)
                 }
@@ -126,6 +136,12 @@ object ApiClient {
             Result.failure(e)
         }
     }
+
+    suspend fun postJson(
+        path: String,
+        body: JSONObject,
+        headers: Map<String, String> = emptyMap()
+    ): Result<JSONObject> = postJsonWithClient(client, path, body, headers)
 
     suspend fun patchJson(
         path: String,
@@ -354,7 +370,8 @@ object ApiClient {
             } else "/"
 
         val rawPoster = posterUrl?.trim()?.takeIf { it.isNotBlank() }?.let { p ->
-            if (p.startsWith("//")) "https:$p" else p
+            val resolved = PosterUrlUtils.resolvePosterUrl(p, contentId)
+            if (resolved.startsWith("//")) "https:$resolved" else resolved
         }
         val cleanPoster = rawPoster?.takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
@@ -417,9 +434,10 @@ object ApiClient {
             put("title", movieTitle)
             put("movieTitle", movieTitle)
             if (!secondTitle.isNullOrBlank()) put("secondTitle", secondTitle)
-            if (moviePoster.isNotBlank()) {
-                put("posterUrl", moviePoster)
-                put("moviePoster", moviePoster)
+            val resolvedEmailPoster = PosterUrlUtils.resolvePosterUrl(moviePoster, contentId)
+            if (resolvedEmailPoster.isNotBlank()) {
+                put("posterUrl", resolvedEmailPoster)
+                put("moviePoster", resolvedEmailPoster)
             }
             if (movieDescription.isNotBlank()) {
                 put("description", movieDescription)
@@ -551,7 +569,7 @@ object ApiClient {
             put("userId", userId)
             if (!userEmail.isNullOrBlank()) put("userEmail", userEmail)
             if (!userDisplayName.isNullOrBlank()) put("userDisplayName", userDisplayName)
-            put("newExpiryDate", newExpiryDate?.takeIf { it.isNotBlank() } ?: "Lifetime")
+            put("newExpiryDate", newExpiryDate?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty())
             if (!previousExpiryDate.isNullOrBlank()) put("previousExpiryDate", previousExpiryDate)
             put("role", role)
             put("status", status)
@@ -2122,5 +2140,221 @@ object ApiClient {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun uploadPosterToR2(
+        contentId: String,
+        jpegBytes: ByteArray,
+        idToken: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val safeId = PosterUrlUtils.sanitizeContentId(contentId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Invalid content ID for poster upload"))
+            val encodedId = URLEncoder.encode(safeId, "UTF-8").replace("+", "%20")
+            val body = jpegBytes.toRequestBody("image/jpeg".toMediaType())
+            val req = Request.Builder()
+                .url("${getBaseUrl()}/api/r2/poster/$encodedId")
+                .header("Authorization", "Bearer $idToken")
+                .header("Accept", "application/json")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                val json = try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw) else JSONObject()
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                if (!res.isSuccessful || !json.optBoolean("success", false)) {
+                    val errMsg = json.optString("error").ifBlank { "Poster upload HTTP ${res.code}" }
+                    Result.failure(Exception(errMsg))
+                } else {
+                    Result.success(json.optString("posterValue", PosterUrlUtils.R2_POSTER_SENTINEL))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePosterFromR2(contentId: String, idToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val safeId = PosterUrlUtils.sanitizeContentId(contentId)
+                ?: return@withContext Result.success(Unit)
+            val encodedId = URLEncoder.encode(safeId, "UTF-8").replace("+", "%20")
+            val req = Request.Builder()
+                .url("${getBaseUrl()}/api/r2/poster/$encodedId")
+                .header("Authorization", "Bearer $idToken")
+                .header("Accept", "application/json")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful && res.code != 404) {
+                    Result.failure(Exception("Delete poster HTTP ${res.code}"))
+                } else {
+                    Result.success(Unit)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ==================== CATALOG CHUNK SYNC (GITHUB & CLOUDFLARE R2) ====================
+
+    data class RemoteChunkInspectResult(
+        val targetLabel: String,
+        val versionFileExists: Boolean,
+        val versionJson: JSONObject,
+        val existingFiles: List<String>,
+        val settingsFileExists: Boolean
+    )
+
+    data class RemoteChunkSyncResult(
+        val targetLabel: String,
+        val syncedPaths: List<String>,
+        val deletedPaths: List<String>,
+        val versionJson: JSONObject,
+        val commitSha: String? = null,
+        val batches: Int? = null,
+        val idIndexUpdated: Boolean? = null
+    )
+
+    private fun parseInspectResponse(json: JSONObject, defaultLabel: String): RemoteChunkInspectResult {
+        val existingList = mutableListOf<String>()
+        val arr = json.optJSONArray("existingFiles")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i).trim()
+                if (name.isNotBlank()) existingList.add(name)
+            }
+        }
+        val label = json.optString("repo").ifBlank { json.optString("workerUrl") }.ifBlank { defaultLabel }
+        return RemoteChunkInspectResult(
+            targetLabel = label,
+            versionFileExists = json.optBoolean("versionFileExists", false),
+            versionJson = json.optJSONObject("versionJson") ?: JSONObject(),
+            existingFiles = existingList,
+            settingsFileExists = json.optBoolean("settingsFileExists", false)
+        )
+    }
+
+    private fun parseSyncResponse(json: JSONObject, defaultLabel: String): RemoteChunkSyncResult {
+        val synced = mutableListOf<String>()
+        json.optJSONArray("syncedPaths")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i).trim()
+                if (p.isNotBlank()) synced.add(p)
+            }
+        }
+        val deleted = mutableListOf<String>()
+        json.optJSONArray("deletedPaths")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i).trim()
+                if (p.isNotBlank()) deleted.add(p)
+            }
+        }
+        val label = json.optString("repo").ifBlank { json.optString("workerUrl") }.ifBlank { defaultLabel }
+        return RemoteChunkSyncResult(
+            targetLabel = label,
+            syncedPaths = synced,
+            deletedPaths = deleted,
+            versionJson = json.optJSONObject("versionJson") ?: JSONObject(),
+            commitSha = json.optString("commitSha").takeIf { it.isNotBlank() && it != "null" },
+            batches = if (json.has("batches") && !json.isNull("batches")) json.optInt("batches") else null,
+            idIndexUpdated = if (json.has("idIndexUpdated") && !json.isNull("idIndexUpdated")) json.optBoolean("idIndexUpdated") else null
+        )
+    }
+
+    private fun normalizeGitHubRepo(raw: String?): String {
+        return raw?.trim()
+            ?.removePrefix("https://github.com/")
+            ?.removePrefix("http://github.com/")
+            ?.removeSuffix(".git")
+            ?.trim('/')
+            .orEmpty()
+    }
+
+    suspend fun inspectGitHubChunks(
+        repo: String? = null,
+        pat: String? = null,
+        idToken: String
+    ): Result<RemoteChunkInspectResult> {
+        val cleanRepo = normalizeGitHubRepo(repo)
+        val body = JSONObject().apply {
+            val cleanPat = pat?.trim().orEmpty()
+            if (cleanRepo.isNotBlank()) put("repo", cleanRepo)
+            if (cleanPat.isNotBlank()) put("pat", cleanPat)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/github/inspect-chunks", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "GitHub inspect failed" })
+            }
+            parseInspectResponse(json, cleanLabelOrDefault(cleanRepo, "GitHub"))
+        }
+    }
+
+    suspend fun syncGitHubChunks(
+        repo: String? = null,
+        pat: String? = null,
+        files: JSONArray,
+        deletePaths: JSONArray,
+        versionUpdates: JSONObject,
+        idToken: String,
+        commitMessage: String? = null
+    ): Result<RemoteChunkSyncResult> {
+        val cleanRepo = normalizeGitHubRepo(repo)
+        val body = JSONObject().apply {
+            val cleanPat = pat?.trim().orEmpty()
+            if (cleanRepo.isNotBlank()) put("repo", cleanRepo)
+            if (cleanPat.isNotBlank()) put("pat", cleanPat)
+            put("files", files)
+            put("deletePaths", deletePaths)
+            put("versionUpdates", versionUpdates)
+            if (!commitMessage.isNullOrBlank()) put("commitMessage", commitMessage.trim())
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/github/sync-chunks", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "GitHub sync failed" })
+            }
+            parseSyncResponse(json, cleanLabelOrDefault(cleanRepo, "GitHub"))
+        }
+    }
+
+    suspend fun inspectR2Chunks(idToken: String): Result<RemoteChunkInspectResult> {
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/r2/inspect-chunks", JSONObject(), headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "R2 inspect failed" })
+            }
+            parseInspectResponse(json, "Cloudflare R2")
+        }
+    }
+
+    suspend fun syncR2Chunks(
+        files: JSONArray,
+        deletePaths: JSONArray,
+        versionUpdates: JSONObject,
+        idToken: String
+    ): Result<RemoteChunkSyncResult> {
+        val body = JSONObject().apply {
+            put("files", files)
+            put("deletePaths", deletePaths)
+            put("versionUpdates", versionUpdates)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/r2/sync-chunks", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "R2 sync failed" })
+            }
+            parseSyncResponse(json, "Cloudflare R2")
+        }
+    }
+
+    private fun cleanLabelOrDefault(value: String?, fallback: String): String {
+        val trimmed = value?.trim().orEmpty()
+        return if (trimmed.isNotBlank()) trimmed else fallback
     }
 }

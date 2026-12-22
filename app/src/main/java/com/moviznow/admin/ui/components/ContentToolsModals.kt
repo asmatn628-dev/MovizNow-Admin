@@ -88,6 +88,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1202,7 +1203,12 @@ fun ContentShareDialog(
                     }
                     Button(
                         onClick = {
-                            if (activeContent.posterUrl.isBlank()) {
+                            val resolvedSharePoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(
+                                activeContent.posterUrl,
+                                activeContent.id,
+                                activeContent.updatedAt
+                            )
+                            if (resolvedSharePoster.isBlank()) {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, editableText)
@@ -1216,7 +1222,7 @@ fun ContentShareDialog(
                                     runCatching {
                                         val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
                                         val outFile = File(dir, "poster_${System.currentTimeMillis()}.jpg")
-                                        val conn = (URL(activeContent.posterUrl).openConnection() as HttpURLConnection).apply {
+                                        val conn = (URL(resolvedSharePoster).openConnection() as HttpURLConnection).apply {
                                             connectTimeout = 10000
                                             readTimeout = 10000
                                             doInput = true
@@ -1662,17 +1668,21 @@ fun PendingChangesReviewDialog(
     items: List<PendingChangeItem>,
     isSyncingUsers: Boolean,
     isSyncingContent: Boolean,
+    isSyncingLocalGitHub: Boolean = false,
+    isSyncingLocalR2: Boolean = false,
     onDismiss: () -> Unit,
     onDiscardSingle: (category: String, id: String) -> Unit,
     onDiscardAllContent: () -> Unit,
     onDiscardAllUsers: () -> Unit,
     onSyncContent: () -> Unit,
     onSyncUsers: () -> Unit,
-    onSyncAll: () -> Unit
+    onSyncAll: () -> Unit,
+    onOpenContentSyncTargets: (() -> Unit)? = null
 ) {
     val userItems = remember(items) { items.filter { it.category == "user" } }
     val contentItems = remember(items) { items.filter { it.category != "user" } }
-    val isBusy = isSyncingUsers || isSyncingContent
+    val isAnyContentSyncing = isSyncingContent || isSyncingLocalGitHub || isSyncingLocalR2
+    val isBusy = isSyncingUsers || isAnyContentSyncing
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -1816,6 +1826,18 @@ fun PendingChangesReviewDialog(
                             onClick = onSyncContent,
                             enabled = !isBusy
                         ) { Text(if (isSyncingContent) "Syncing..." else "Sync Content (${contentItems.size})", color = MovizColors.Emerald, fontSize = 11.sp) }
+                        if (onOpenContentSyncTargets != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenContentSyncTargets()
+                                },
+                                enabled = !isBusy,
+                                border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.5f))
+                            ) {
+                                Text("GitHub / R2 / All", color = MovizColors.Sky, fontSize = 11.sp)
+                            }
+                        }
                     }
                     if (items.isNotEmpty()) {
                         Button(
@@ -1835,3 +1857,386 @@ fun PendingChangesReviewDialog(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ContentSyncTargetsDialog(
+    contentCount: Int,
+    movieCount: Int,
+    seriesCount: Int,
+    genresCount: Int,
+    languagesCount: Int,
+    qualitiesCount: Int,
+    collectionsCount: Int,
+    pendingContentCount: Int,
+    defaultGitHubRepo: String,
+    defaultGitHubPat: String,
+    isSyncingGitHub: Boolean,
+    isSyncingR2: Boolean,
+    isSyncingFirestore: Boolean,
+    lastSummary: String?,
+    onDismiss: () -> Unit,
+    onClearSummary: () -> Unit,
+    onSyncTargets: (
+        syncGitHub: Boolean,
+        syncR2: Boolean,
+        syncFirestore: Boolean,
+        repoOverride: String?,
+        patOverride: String?,
+        forceFullFirestore: Boolean
+    ) -> Unit
+) {
+    var syncGitHub by remember { mutableStateOf(true) }
+    var syncR2 by remember { mutableStateOf(true) }
+    var syncFirestore by remember(pendingContentCount) { mutableStateOf(pendingContentCount > 0) }
+    var showGitHubOverrides by remember { mutableStateOf(false) }
+    var repoInput by remember(defaultGitHubRepo) { mutableStateOf(defaultGitHubRepo) }
+    var patInput by remember(defaultGitHubPat) { mutableStateOf(defaultGitHubPat) }
+
+    val isBusy = isSyncingGitHub || isSyncingR2 || isSyncingFirestore
+    val selectedCount = listOf(syncGitHub, syncR2, syncFirestore).count { it }
+    val movieChunks = if (movieCount <= 0) 0 else ((movieCount + ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE - 1) / ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE)
+    val seriesChunks = if (seriesCount <= 0) 0 else ((seriesCount + ChunkCodec.CONTENT_CHUNK_SERIES_SIZE - 1) / ChunkCodec.CONTENT_CHUNK_SERIES_SIZE)
+    val activeTargets = listOfNotNull(
+        if (isSyncingGitHub) "GitHub" else null,
+        if (isSyncingR2) "R2" else null,
+        if (isSyncingFirestore) "Firestore" else null
+    )
+    val activeStatusText = if (activeTargets.isEmpty()) null else "Syncing to ${activeTargets.joinToString(", ")}..."
+
+    SelectableDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MovizColors.BgSurface,
+            border = BorderStroke(1.dp, MovizColors.Border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Sync Contents (Local → Targets)",
+                            color = MovizColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            "Push local catalog chunks, metadata & collections",
+                            color = MovizColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss, enabled = !isBusy) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "$contentCount items ($movieCount movies • $seriesCount series)",
+                            color = MovizColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "$movieChunks movie chunk(s) • $seriesChunks series chunk(s) • $genresCount genres • $languagesCount langs • $qualitiesCount qualities • $collectionsCount collections",
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                        if (contentCount == 0) {
+                            Text(
+                                "Local content list is empty — content chunks will be skipped to protect remote data.",
+                                color = MovizColors.Amber,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (pendingContentCount > 0) {
+                            Text(
+                                "$pendingContentCount pending Firestore edit(s) queued locally",
+                                color = MovizColors.Amber,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Target: GitHub
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (syncGitHub) MovizColors.Sky.copy(alpha = 0.12f) else MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, if (syncGitHub) MovizColors.Sky.copy(alpha = 0.55f) else MovizColors.Border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isBusy) { syncGitHub = !syncGitHub }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Checkbox(
+                                checked = syncGitHub,
+                                onCheckedChange = { if (!isBusy) syncGitHub = it },
+                                enabled = !isBusy,
+                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Sky)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("GitHub Repository", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(
+                                    repoInput.trim().ifBlank { "Server default (moviznow/MovizNow)" },
+                                    color = MovizColors.Sky,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isSyncingGitHub) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Sky)
+                            } else {
+                                TextButton(
+                                    onClick = { showGitHubOverrides = !showGitHubOverrides },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(if (showGitHubOverrides) "Hide" else "Edit", fontSize = 11.sp, color = MovizColors.TextSecondary)
+                                }
+                            }
+                        }
+                        if (showGitHubOverrides) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = repoInput,
+                                onValueChange = { repoInput = it },
+                                label = { Text("Repo (owner/repo, optional)") },
+                                singleLine = true,
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = patInput,
+                                onValueChange = { patInput = it },
+                                label = { Text("GitHub PAT (leave blank for server default)") },
+                                singleLine = true,
+                                enabled = !isBusy,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (patInput.isBlank() && defaultGitHubPat.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    "Cleared — will use server default GitHub token",
+                                    color = MovizColors.Sky,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Target: Cloudflare R2
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (syncR2) MovizColors.Purple.copy(alpha = 0.12f) else MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, if (syncR2) MovizColors.Purple.copy(alpha = 0.55f) else MovizColors.Border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isBusy) { syncR2 = !syncR2 }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Checkbox(
+                            checked = syncR2,
+                            onCheckedChange = { if (!isBusy) syncR2 = it },
+                            enabled = !isBusy,
+                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Purple)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Cloudflare R2 Storage", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                "Updates data/*.json, version.json & id_index.json",
+                                color = MovizColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isSyncingR2) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Purple)
+                        }
+                    }
+                }
+
+                // Target: Firestore
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (syncFirestore) MovizColors.Emerald.copy(alpha = 0.12f) else MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, if (syncFirestore) MovizColors.Emerald.copy(alpha = 0.55f) else MovizColors.Border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isBusy) { syncFirestore = !syncFirestore }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Checkbox(
+                            checked = syncFirestore,
+                            onCheckedChange = { if (!isBusy) syncFirestore = it },
+                            enabled = !isBusy,
+                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Firestore Database", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                if (pendingContentCount > 0) {
+                                    "Commits $pendingContentCount pending edit(s) & clears queue"
+                                } else {
+                                    "Full local catalog rewrite (uses more Firestore writes)"
+                                },
+                                color = if (pendingContentCount > 0) MovizColors.Emerald else MovizColors.Amber,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isSyncingFirestore) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Emerald)
+                        }
+                    }
+                }
+
+                if (activeStatusText != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MovizColors.Amber)
+                        Text(activeStatusText, color = MovizColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (!lastSummary.isNullOrBlank()) {
+                    val hasError = lastSummary.contains("Failed", ignoreCase = true) || lastSummary.contains("required", ignoreCase = true)
+                    val hasSkipped = lastSummary.contains("Skipped", ignoreCase = true)
+                    val summaryColor = when {
+                        hasError -> MovizColors.Red
+                        hasSkipped -> MovizColors.Amber
+                        else -> MovizColors.Emerald
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = summaryColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, summaryColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = lastSummary,
+                                color = summaryColor,
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onClearSummary, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss status", tint = summaryColor, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    "Note: Syncing only to GitHub or R2 keeps pending Firestore edits queued locally until you sync to Firestore.",
+                    color = MovizColors.TextMuted,
+                    fontSize = 10.sp
+                )
+
+                HorizontalDivider(color = MovizColors.Border)
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onSyncTargets(
+                                true,
+                                false,
+                                false,
+                                repoInput.trim(),
+                                patInput.trim(),
+                                false
+                            )
+                        },
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("GitHub Only", color = MovizColors.Sky, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onSyncTargets(false, true, false, null, null, false) },
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("R2 Only", color = MovizColors.Purple, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onSyncTargets(false, false, true, null, null, pendingContentCount == 0) },
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Firestore Only", color = MovizColors.Emerald, fontSize = 11.sp)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onSyncTargets(
+                            syncGitHub,
+                            syncR2,
+                            syncFirestore,
+                            repoInput.trim(),
+                            patInput.trim(),
+                            syncFirestore && pendingContentCount == 0
+                        )
+                    },
+                    enabled = !isBusy && selectedCount > 0,
+                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                    } else {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        if (isBusy) " Syncing..." else " Sync Selected ($selectedCount)",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+

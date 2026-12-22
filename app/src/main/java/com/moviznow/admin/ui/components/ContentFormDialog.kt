@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -99,6 +102,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.util.PosterUrlUtils
 import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.DomainSettings
 import com.moviznow.admin.data.model.Episode
@@ -161,6 +165,13 @@ fun ContentFormDialog(
     var year by remember { mutableStateOf(initial.year.toString()) }
     var releaseDate by remember { mutableStateOf(initial.releaseDate.orEmpty()) }
     var posterUrl by remember { mutableStateOf(initial.posterUrl) }
+    val galleryPosterLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            posterUrl = uri.toString()
+        }
+    }
     var backdropUrl by remember { mutableStateOf(initial.backdropUrl.orEmpty()) }
     var description by remember { mutableStateOf(initial.description) }
     var trailerUrl by remember { mutableStateOf(initial.trailerUrl) }
@@ -805,11 +816,18 @@ fun ContentFormDialog(
 
                 // 7. Poster & Backdrop with previews (Web Section 7)
                 item(key = "sec_images") {
+                val resolvedPosterPreview = remember(posterUrl, initial.id, initial.updatedAt) {
+                    if (PosterUrlUtils.isLocalGalleryUri(posterUrl)) {
+                        posterUrl
+                    } else {
+                        PosterUrlUtils.resolvePosterUrl(posterUrl, initial.id, initial.updatedAt)
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (posterUrl.isNotBlank()) {
-                        val pReq = remember(posterUrl, context) {
-                            ImageRequest.Builder(context).data(posterUrl).size(120, 170).crossfade(false).build()
+                    if (resolvedPosterPreview.isNotBlank()) {
+                        val pReq = remember(resolvedPosterPreview, context) {
+                            ImageRequest.Builder(context).data(resolvedPosterPreview).size(120, 170).crossfade(false).build()
                         }
                         AsyncImage(
                             model = pReq,
@@ -818,7 +836,41 @@ fun ContentFormDialog(
                             modifier = Modifier.width(44.dp).height(62.dp).clip(RoundedCornerShape(6.dp))
                         )
                     }
-                    OutlinedTextField(value = posterUrl, onValueChange = { posterUrl = it }, label = { SingleLineFieldLabel("Poster URL") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = posterUrl,
+                        onValueChange = { posterUrl = it },
+                        label = { SingleLineFieldLabel("Poster URL or r2") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { galleryPosterLauncher.launch("image/*") },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MovizColors.BgElevated)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.UploadFile,
+                            contentDescription = "Pick Poster from Gallery",
+                            tint = MovizColors.Emerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                if (posterUrl.isNotBlank()) {
+                    val posterHint = when {
+                        PosterUrlUtils.isLocalGalleryUri(posterUrl) -> "Ready to upload to R2 on Save"
+                        PosterUrlUtils.isR2PosterSentinel(posterUrl) -> "Stored in R2 (/posters/${initial.id.ifBlank { "new" }}.jpg)"
+                        else -> "Using image URL"
+                    }
+                    Text(
+                        text = posterHint,
+                        color = MovizColors.Emerald,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (backdropUrl.isNotBlank()) {

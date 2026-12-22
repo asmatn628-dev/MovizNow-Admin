@@ -252,7 +252,7 @@ fun NotificationsScreen(
     fun reuseHistoryItemInComposer(item: AppNotification) {
         title = item.title
         body = item.body
-        posterUrl = item.posterUrl.orEmpty()
+        posterUrl = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(item.posterUrl, item.contentId)
         contentId = item.contentId
         contentType = state.contentList.find { it.id == item.contentId }?.type
             ?: item.buttonUrl?.let { url ->
@@ -1104,9 +1104,10 @@ fun NotificationsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.Top
                                 ) {
-                                    if (!notif.posterUrl.isNullOrBlank()) {
+                                    val resolvedNotifPoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(notif.posterUrl, notif.contentId)
+                                    if (resolvedNotifPoster.isNotBlank()) {
                                         AsyncImage(
-                                            model = notif.posterUrl,
+                                            model = resolvedNotifPoster,
                                             contentDescription = notif.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -1331,7 +1332,7 @@ fun NotificationsScreen(
                     }
                     else -> "🍿 Watch or download $typeLabel on MovizNow!"
                 }
-                posterUrl = item.posterUrl
+                posterUrl = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(item.posterUrl, item.id, item.updatedAt)
                 contentId = item.id
                 contentType = item.type
                 enableCustomAction = true

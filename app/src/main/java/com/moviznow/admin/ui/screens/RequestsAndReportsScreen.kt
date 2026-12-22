@@ -718,9 +718,10 @@ fun RequestsAndReportsScreen(
             title = { Text(content.title, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (content.posterUrl.isNotBlank()) {
+                    val linkedPoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(content.posterUrl, content.id, content.updatedAt)
+                    if (linkedPoster.isNotBlank()) {
                         AsyncImage(
-                            model = content.posterUrl,
+                            model = linkedPoster,
                             contentDescription = content.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

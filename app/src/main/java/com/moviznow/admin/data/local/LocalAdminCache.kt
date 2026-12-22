@@ -14,6 +14,7 @@ import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.UserProfile
+import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -45,6 +46,7 @@ object LocalAdminCache {
     private const val FILE_PENDING_CONTENT = "pending_content_state.json"
     private const val FILE_PENDING_USERS = "pending_user_updates.json"
     private const val FILE_PENDING_ASSIGNED_BASELINE = "pending_assigned_content_baseline.json"
+    private const val FILE_PENDING_MEMBERSHIP_BASELINE = "pending_membership_baseline.json"
     private const val FILE_SETTINGS_RAW = "settings_app_raw.json"
     private const val FILE_DOMAINS = "settings_domains.json"
     private const val FILE_INCOME = "income_cache.json"
@@ -894,7 +896,7 @@ object LocalAdminCache {
         val root = JSONObject().apply {
             val cu = JSONObject()
             bundle.contentUpdates.forEach { (id, item) ->
-                val map = ChunkCodec.minifyContent(item).toMutableMap()
+                val map = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(item).toMutableMap()
                 item.chunkId?.let { map["chunkId"] = it }
                 map["type"] = item.type
                 cu.put(id, ChunkCodec.mapToJson(map))
@@ -994,6 +996,61 @@ object LocalAdminCache {
             obj.put(uid, JSONArray(ids))
         }
         writeJsonText(FILE_PENDING_ASSIGNED_BASELINE, obj.toString())
+    }
+
+    data class PendingMembershipBaseline(
+        val snapshot: ChunkCodec.MembershipSnapshot,
+        val rawExpiryDate: String?,
+        val skipNotif: Boolean = false
+    )
+
+    fun loadPendingMembershipBaseline(): Map<String, PendingMembershipBaseline> {
+        val raw = readJsonText(FILE_PENDING_MEMBERSHIP_BASELINE) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = mutableMapOf<String, PendingMembershipBaseline>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val uid = keys.next()
+                val entry = obj.optJSONObject(uid) ?: continue
+                val expiryInput = entry.optString("expiryInput", "")
+                val status = entry.optString("status", "pending").ifBlank { "pending" }
+                val role = entry.optString("role", "user").ifBlank { "user" }
+                val rawExp = entry.optString("rawExpiryDate", "").takeIf { it.isNotBlank() && it != "null" }
+                val skip = entry.optBoolean("skipNotif", false)
+                out[uid] = PendingMembershipBaseline(
+                    snapshot = ChunkCodec.MembershipSnapshot(
+                        expiryInput = expiryInput,
+                        status = status,
+                        role = role
+                    ),
+                    rawExpiryDate = rawExp,
+                    skipNotif = skip
+                )
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun savePendingMembershipBaseline(baseline: Map<String, PendingMembershipBaseline>) {
+        val obj = JSONObject()
+        baseline.forEach { (uid, entry) ->
+            obj.put(
+                uid,
+                JSONObject().apply {
+                    put("expiryInput", entry.snapshot.expiryInput)
+                    put("status", entry.snapshot.status)
+                    put("role", entry.snapshot.role)
+                    if (!entry.rawExpiryDate.isNullOrBlank()) {
+                        put("rawExpiryDate", entry.rawExpiryDate)
+                    }
+                    if (entry.skipNotif) {
+                        put("skipNotif", true)
+                    }
+                }
+            )
+        }
+        writeJsonText(FILE_PENDING_MEMBERSHIP_BASELINE, obj.toString())
     }
 
     private fun jsonArrToSet(arr: JSONArray?): Set<String> {

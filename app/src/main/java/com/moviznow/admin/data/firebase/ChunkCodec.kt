@@ -487,6 +487,32 @@ object ChunkCodec {
         }
     }
 
+    data class MembershipSnapshot(
+        val expiryInput: String,
+        val status: String,
+        val role: String
+    )
+
+    fun normalizeMembershipSnapshot(user: UserProfile): MembershipSnapshot {
+        val norm = normalizeUser(user)
+        val status = norm.status.trim().lowercase(Locale.US).ifBlank { "pending" }
+        val role = norm.role.trim().lowercase(Locale.US).ifBlank { "user" }
+        val expiryInput = if (status == "deleted") "" else getExpiryDateInputValue(norm.expiryDate)
+        return MembershipSnapshot(
+            expiryInput = expiryInput,
+            status = status,
+            role = role
+        )
+    }
+
+    fun hasMembershipChanged(before: MembershipSnapshot?, after: MembershipSnapshot?): Boolean {
+        if (before == null || after == null) return false
+        if (after.status == "deleted") return false
+        return before.expiryInput != after.expiryInput ||
+            before.status != after.status ||
+            before.role != after.role
+    }
+
     // ==================== UNIFIED EMAIL & PUSH HELPERS (WEB PARITY) ====================
 
     fun isValidGmailAddress(email: String?): Boolean {
