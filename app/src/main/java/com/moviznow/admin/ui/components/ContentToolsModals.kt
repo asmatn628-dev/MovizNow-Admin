@@ -2592,74 +2592,81 @@ private fun DiffComparisonRow(
         }
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Text(
+                item.label,
+                color = MovizColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = badgeColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
             ) {
                 Text(
-                    item.label,
-                    color = MovizColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
+                    badgeText,
+                    color = badgeColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
-                if (item.localCount != null || item.remoteCount != null) {
-                    val countStr = buildString {
-                        append("(")
-                        append(if (item.localCount != null) "Local: ${item.localCount}" else "Local: —")
-                        if (item.remoteCount != null) {
-                            append(", $targetShortName: ${item.remoteCount}")
-                        }
-                        append(")")
-                    }
-                    Text(countStr, color = MovizColors.TextMuted, fontSize = 10.sp)
+            }
+        }
+
+        if (item.localCount != null || item.remoteCount != null) {
+            val countStr = buildString {
+                append(if (item.localCount != null) "Local: ${item.localCount} items" else "Local: —")
+                if (item.remoteCount != null) {
+                    append(" • $targetShortName: ${item.remoteCount}")
                 }
             }
             Text(
-                "Local: ${item.localVersion.ifBlank { "—" }}",
-                color = targetAccent,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                "$targetShortName: ${item.remoteVersion.ifBlank { "Not set" }}",
-                color = MovizColors.TextSecondary,
-                fontFamily = FontFamily.Monospace,
+                countStr,
+                color = MovizColors.TextMuted,
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = badgeColor.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
-        ) {
-            Text(
-                badgeText,
-                color = badgeColor,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
+        Text(
+            "Local: ${item.localVersion.ifBlank { "—" }}",
+            color = targetAccent,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "$targetShortName: ${item.remoteVersion.ifBlank { "Not set" }}",
+            color = MovizColors.TextSecondary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2722,7 +2729,7 @@ private fun PlayStoreSyncCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Row(
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -2735,7 +2742,7 @@ private fun PlayStoreSyncCard(
                         tint = targetAccent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2744,7 +2751,10 @@ private fun PlayStoreSyncCard(
                                 "Play Store Update",
                                 color = MovizColors.TextPrimary,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
@@ -2756,6 +2766,8 @@ private fun PlayStoreSyncCard(
                                     color = MovizColors.TextMuted,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 9.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
@@ -2765,7 +2777,8 @@ private fun PlayStoreSyncCard(
                             color = MovizColors.TextSecondary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
-                            maxLines = 1,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -2780,6 +2793,8 @@ private fun PlayStoreSyncCard(
                         color = badgeColor,
                         fontWeight = FontWeight.Bold,
                         fontSize = 9.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
