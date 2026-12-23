@@ -1208,7 +1208,14 @@ fun MovizNowAdminRoot(
                     canSyncAppSettings = canSyncSettings,
                     includeAppSettings = state.includeFirestoreSettingsSync,
                     targetSyncStates = state.targetSyncStates,
+                    localPlayStoreState = state.localPlayStoreState,
                     onToggleIncludeAppSettings = vm::toggleIncludeFirestoreSettingsSync,
+                    onUpdatePlayStoreField = { playVersion, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew, seedTarget ->
+                        vm.updateLocalPlayStoreField(playVersion, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew, seedTarget)
+                    },
+                    onSyncPlayStore = { target, isPush, repoOverride, patOverride ->
+                        vm.syncSinglePlayStoreAction(target, isPush, repoOverride, patOverride)
+                    },
                     onInspectTarget = { target, repoOverride, patOverride ->
                         vm.inspectTargetCatalog(target, repoOverride, patOverride)
                     },

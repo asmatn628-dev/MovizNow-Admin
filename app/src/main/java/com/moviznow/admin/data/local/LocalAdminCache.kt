@@ -15,6 +15,7 @@ import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.PlayStoreVersionState
 import com.moviznow.admin.data.util.SavedRemoteSyncRecord
 import com.moviznow.admin.data.util.SyncTargetType
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -63,7 +64,11 @@ object LocalAdminCache {
     private const val FILE_SYNCED_DIGESTS_R2 = "synced_digests_r2.json"
     private const val FILE_SYNCED_DIGESTS_FIRESTORE = "synced_digests_firestore.json"
     private const val FILE_SYNCED_FIRESTORE_CHUNK_HASHES = "synced_firestore_chunk_hashes.json"
+    private const val FILE_PLAYSTORE_CACHE = "playstore_version_cache.json"
+    private const val FILE_R2_USER_REVIEWS_CACHE = "r2_user_reviews_cache.json"
+    private const val FILE_USERS_REVIEWS_STATE = "users_reviews_state.json"
     private const val KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC = "include_firestore_settings_sync"
+    private const val KEY_PENDING_SETTINGS_UPDATES = "admin_pending_settings_updates"
 
     @Volatile
     private var appContext: Context? = null
@@ -249,6 +254,10 @@ object LocalAdminCache {
         get() = prefs?.getBoolean(KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC, true) ?: true
         set(value) { prefs?.edit()?.putBoolean(KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC, value)?.apply() }
 
+    var pendingSettingsUpdates: Boolean
+        get() = prefs?.getBoolean(KEY_PENDING_SETTINGS_UPDATES, false) ?: false
+        set(value) { prefs?.edit()?.putBoolean(KEY_PENDING_SETTINGS_UPDATES, value)?.apply() }
+
     private fun targetDigestFileName(target: SyncTargetType): String = when (target) {
         SyncTargetType.GITHUB -> FILE_SYNCED_DIGESTS_GITHUB
         SyncTargetType.R2 -> FILE_SYNCED_DIGESTS_R2
@@ -268,7 +277,17 @@ object LocalAdminCache {
                 if (digest.isNotBlank()) {
                     val ver = entry.optString("remoteVersion").trim()
                         .ifBlank { entry.optString("githubVersion").trim() }
-                    out[k] = SavedRemoteSyncRecord(digest = digest, remoteVersion = ver)
+                    val playVer = entry.optString("playVersion").trim()
+                        .takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                    val playBuild = if (entry.has("playBuild") && !entry.isNull("playBuild")) {
+                        entry.optInt("playBuild", 0).takeIf { it > 0 }
+                    } else null
+                    out[k] = SavedRemoteSyncRecord(
+                        digest = digest,
+                        remoteVersion = ver,
+                        playVersion = playVer,
+                        playBuild = playBuild
+                    )
                 }
             }
             out
@@ -286,11 +305,97 @@ object LocalAdminCache {
                         if (rec.remoteVersion.isNotBlank()) {
                             put("remoteVersion", rec.remoteVersion)
                         }
+                        if (rec.playVersion.isNotBlank()) {
+                            put("playVersion", rec.playVersion)
+                        }
+                        if (rec.playBuild != null && rec.playBuild > 0) {
+                            put("playBuild", rec.playBuild)
+                        }
                     }
                 )
             }
         }
         writeJsonText(targetDigestFileName(target), obj.toString())
+    }
+
+    fun loadLocalPlayStoreState(): PlayStoreVersionState? {
+        val raw = readJsonText(FILE_PLAYSTORE_CACHE) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val playVersion = obj.optString("playVersion").trim().takeIf { it != "null" }.orEmpty()
+            val playBuild = if (obj.has("playBuild") && !obj.isNull("playBuild")) {
+                obj.optInt("playBuild", 0).takeIf { it > 0 }
+            } else null
+            val playWhatsNew = obj.optString("playWhatsNew").takeIf { it != "null" }.orEmpty()
+            val whatsNewEdited = obj.optBoolean("whatsNewEdited", false)
+            val updatedAt = obj.optString("updatedAt").trim().takeIf { it != "null" }.orEmpty()
+            if (playVersion.isBlank() && playBuild == null && playWhatsNew.isBlank() && !whatsNewEdited) {
+                return@runCatching null
+            }
+            PlayStoreVersionState(
+                playVersion = playVersion,
+                playBuild = playBuild,
+                playWhatsNew = playWhatsNew,
+                whatsNewEdited = whatsNewEdited,
+                updatedAt = updatedAt
+            )
+        }.getOrNull()
+    }
+
+    fun saveLocalPlayStoreState(state: PlayStoreVersionState?) {
+        if (state == null) {
+            runCatching { file(FILE_PLAYSTORE_CACHE)?.takeIf { it.exists() }?.delete() }
+            return
+        }
+        val obj = JSONObject().apply {
+            put("playVersion", state.playVersion)
+            if (state.playBuild != null && state.playBuild > 0) {
+                put("playBuild", state.playBuild)
+            }
+            if (state.playWhatsNew.isNotEmpty() || state.whatsNewEdited) {
+                put("playWhatsNew", state.playWhatsNew)
+            }
+            if (state.whatsNewEdited) {
+                put("whatsNewEdited", true)
+            }
+            if (state.updatedAt.isNotBlank()) {
+                put("updatedAt", state.updatedAt)
+            }
+        }
+        writeJsonText(FILE_PLAYSTORE_CACHE, obj.toString())
+    }
+
+    fun saveR2UserReviewsCache(reviewsJson: String) {
+        writeJsonText(FILE_R2_USER_REVIEWS_CACHE, reviewsJson)
+    }
+
+    fun loadR2UserReviewsCache(): String? = readJsonText(FILE_R2_USER_REVIEWS_CACHE)
+
+    data class UsersReviewsTrackState(
+        val digest: String = "",
+        val version: String = "",
+        val count: Int = 0
+    )
+
+    fun loadUsersReviewsTrackState(): UsersReviewsTrackState? {
+        val raw = readJsonText(FILE_USERS_REVIEWS_STATE) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            UsersReviewsTrackState(
+                digest = obj.optString("digest").trim(),
+                version = obj.optString("version").trim(),
+                count = obj.optInt("count", 0)
+            )
+        }.getOrNull()
+    }
+
+    fun saveUsersReviewsTrackState(state: UsersReviewsTrackState) {
+        val obj = JSONObject().apply {
+            put("digest", state.digest)
+            put("version", state.version)
+            put("count", state.count)
+        }
+        writeJsonText(FILE_USERS_REVIEWS_STATE, obj.toString())
     }
 
     fun loadSyncedFirestoreChunkSignatures(): MutableMap<String, String> {

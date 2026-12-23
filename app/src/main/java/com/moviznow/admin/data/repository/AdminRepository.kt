@@ -609,6 +609,7 @@ class AdminRepository {
         LocalAdminCache.saveUsersRawCache(cachedRaw)
         if (!cacheOnly) {
             runCatching { resolveAndroidOnlyRegistryTokensIfNeeded(cachedRaw) }
+            runCatching { syncAdminReviewsMetaFromCachedUsers(nowUtc = ChunkCodec.toUtcIso(now)) }
         }
         if (maxUpdatedUtc.isNotBlank()) {
             val parsedMs = ChunkCodec.parseVersionTime(maxUpdatedUtc)
@@ -1633,9 +1634,10 @@ class AdminRepository {
         val result = mutableListOf<UserReview>()
         revMap.forEach { (rawId, rawEntry) ->
             val id = rawId?.toString()?.trim().orEmpty()
+            if (id.isBlank() || id.equals("ru", ignoreCase = true)) return@forEach
             val entry = rawEntry as? Map<*, *> ?: return@forEach
             val text = ((entry["t"] as? String) ?: (entry["text"] as? String)).orEmpty().trim()
-            if (id.isBlank() || text.isBlank()) return@forEach
+            if (text.isBlank()) return@forEach
             val updatedAt = ((entry["u"] as? String) ?: (entry["date"] as? String)).orEmpty().trim()
             val rating = ((entry["r"] as? Number) ?: (entry["rating"] as? Number))?.toDouble() ?: 5.0
             result.add(
@@ -1652,6 +1654,122 @@ class AdminRepository {
             )
         }
         return result.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+    }
+
+    data class CanonicalUserReviewsMetaResult(
+        val reviews: List<UserReview>,
+        val count: Int,
+        val latestUserReviewAt: String,
+        val effectiveVersion: String,
+        val sourceDigest: String
+    )
+
+    fun syncAdminReviewsMetaFromCachedUsers(
+        targetLocalMeta: MutableMap<String, Any?>? = null,
+        fallbackVersion: String = "",
+        nowUtc: String = ChunkCodec.getNowUtcIso()
+    ): CanonicalUserReviewsMetaResult {
+        val cachedRaw = LocalAdminCache.loadUsersRawCache()
+        val collected = mutableListOf<UserReview>()
+        var latestUserReviewAt = ""
+        var latestUserReviewMs = 0L
+
+        fun considerTs(rawTs: Any?) {
+            val ts = rawTs?.toString()?.trim().orEmpty()
+            if (ts.isBlank()) return
+            val ms = ChunkCodec.parseVersionTime(ts)
+            if (ms > latestUserReviewMs) {
+                latestUserReviewMs = ms
+                latestUserReviewAt = ts
+            } else if (latestUserReviewAt.isBlank() && ms > 0L) {
+                latestUserReviewAt = ts
+            }
+        }
+
+        cachedRaw.forEach { (uid, raw) ->
+            val revMap = raw["reviews"] as? Map<*, *>
+            considerTs(revMap?.get("ru"))
+            considerTs(raw["ru"])
+            if ((raw["status"] as? String)?.equals("deleted", ignoreCase = true) == true) return@forEach
+            val parsed = parseUserReviewsFromRawMap(uid, raw)
+            parsed.forEach { rev ->
+                collected.add(rev)
+                considerTs(rev.createdAt)
+            }
+        }
+
+        val sortedAll = collected.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+        val compactById = linkedMapOf<String, Map<String, Any>>()
+        for (rev in sortedAll) {
+            val compact = CatalogSyncEngine.toCompactPublishedReview(rev) ?: continue
+            val rid = compact["id"]?.toString().orEmpty()
+            if (rid.isNotBlank()) compactById[rid] = compact
+        }
+        val compactList = compactById.values.sortedWith(
+            compareByDescending<Map<String, Any>> { CatalogSyncEngine.parsePureVersionTime(it["u"]) }
+                .thenBy { it["id"]?.toString().orEmpty() }
+        )
+        val sourceDigest = CatalogSyncEngine.sha256Hex(CatalogSyncEngine.canonicalizeJson(compactList))
+        val prevState = LocalAdminCache.loadUsersReviewsTrackState()
+        val localMeta = targetLocalMeta ?: LocalAdminCache.loadChunkMetaVersions()
+        val prevVersion = CatalogSyncEngine.extractVersionString(localMeta["userReviews"])
+            .ifBlank { CatalogSyncEngine.extractVersionString(localMeta["reviews"]) }
+            .ifBlank { prevState?.version.orEmpty() }
+        val prevSourceDigest = prevState?.digest.orEmpty()
+        val hasPrevState = prevSourceDigest.isNotBlank()
+        val latestAdvanced = latestUserReviewAt.isNotBlank() &&
+            (prevVersion.isBlank() || CatalogSyncEngine.parsePureVersionTime(latestUserReviewAt) > CatalogSyncEngine.parsePureVersionTime(prevVersion))
+        val usersReviewsChanged = if (hasPrevState) {
+            prevSourceDigest != sourceDigest || latestAdvanced
+        } else {
+            compactList.isNotEmpty() || latestUserReviewAt.isNotBlank()
+        }
+
+        var nextVersion = prevVersion
+        if (usersReviewsChanged) {
+            nextVersion = when {
+                latestAdvanced -> latestUserReviewAt
+                hasPrevState && prevSourceDigest != sourceDigest ->
+                    CatalogSyncEngine.nextMonotonicUtcVersion(prevVersion, nowUtc)
+                nextVersion.isBlank() && latestUserReviewAt.isNotBlank() -> latestUserReviewAt
+                else -> nextVersion
+            }
+        } else if (nextVersion.isBlank() && latestUserReviewAt.isNotBlank()) {
+            nextVersion = latestUserReviewAt
+        }
+
+        val resolvedMetaVersion = nextVersion.ifBlank { latestUserReviewAt }.ifBlank { fallbackVersion }
+        if (resolvedMetaVersion.isNotBlank() &&
+            (usersReviewsChanged ||
+                (compactList.isNotEmpty() && CatalogSyncEngine.extractVersionString(localMeta["userReviews"]).isBlank()) ||
+                targetLocalMeta != null)
+        ) {
+            val metaEntry = mapOf(
+                "updatedAt" to resolvedMetaVersion,
+                "count" to compactList.size
+            )
+            localMeta["reviews"] = metaEntry
+            localMeta["userReviews"] = metaEntry
+            if (targetLocalMeta == null) {
+                LocalAdminCache.saveChunkMetaVersions(localMeta)
+            }
+        }
+
+        LocalAdminCache.saveUsersReviewsTrackState(
+            LocalAdminCache.UsersReviewsTrackState(
+                digest = sourceDigest,
+                version = resolvedMetaVersion,
+                count = compactList.size
+            )
+        )
+
+        return CanonicalUserReviewsMetaResult(
+            reviews = sortedAll,
+            count = compactList.size,
+            latestUserReviewAt = latestUserReviewAt,
+            effectiveVersion = resolvedMetaVersion,
+            sourceDigest = sourceDigest
+        )
     }
 
     fun getAllCachedUserReviews(): List<UserReview> {
@@ -1677,6 +1795,7 @@ class AdminRepository {
                 val fromUserDoc = parseUserReviewsFromRawMap(uid, userData)
                 if (fromUserDoc.isNotEmpty()) {
                     mergeUserIntoRawCache(uid, mapOf("reviews" to userData["reviews"]))
+                    runCatching { syncAdminReviewsMetaFromCachedUsers() }
                     return fromUserDoc
                 }
             }
@@ -1723,6 +1842,7 @@ class AdminRepository {
                 "updatedAt" to nowUtc
             )
         )
+        syncAdminReviewsMetaFromCachedUsers(nowUtc = nowUtc)
         return targetId to nowUtc
     }
 
@@ -1749,6 +1869,7 @@ class AdminRepository {
                 "updatedAt" to nowUtc
             )
         )
+        syncAdminReviewsMetaFromCachedUsers(nowUtc = nowUtc)
     }
 
     private fun generateAlphanumericReviewId(existingIds: Set<String>): String {
@@ -3283,6 +3404,8 @@ class AdminRepository {
     }
 
     suspend fun saveCollection(col: AppCollection) {
+        val currentMeta = runCatching { fetchChunkMetaRaw() }.getOrDefault(emptyMap())
+        val utcVer = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
         val id = col.id.ifBlank { "col_${System.currentTimeMillis()}" }
         val payload = mapOf(
             "id" to id,
@@ -3290,17 +3413,24 @@ class AdminRepository {
             "description" to (col.description ?: ""),
             "contentIds" to col.contentIds,
             "order" to col.order,
-            "createdAt" to col.createdAt.ifBlank { ChunkCodec.getNowUtcIso() },
-            "updatedAt" to ChunkCodec.getNowUtcIso()
+            "createdAt" to col.createdAt.ifBlank { utcVer },
+            "updatedAt" to utcVer
         )
-        db.collection("collection_chunks").document("collection_chunk_0").set(
-            mapOf("items" to mapOf(id to payload), "updatedAt" to ChunkCodec.getNowUtcIso()),
+        val colDocRef = db.collection("collection_chunks").document("collection_chunk_0")
+        val existingSnap = runCatching { colDocRef.get().await() }.getOrNull()
+        val existingItems = (existingSnap?.data?.get("items") as? Map<*, *>)?.toMutableMap() ?: mutableMapOf()
+        existingItems[id] = payload
+        colDocRef.set(
+            mapOf("items" to mapOf(id to payload), "updatedAt" to utcVer),
             SetOptions.merge()
         ).await()
-        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf(
+                    "updatedAt" to utcVer,
+                    "latestChunkId" to "collection_chunk_0",
+                    "count" to existingItems.size
+                ),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -3308,6 +3438,8 @@ class AdminRepository {
     }
 
     suspend fun saveCollectionsOrder(reordered: List<AppCollection>) {
+        val currentMeta = runCatching { fetchChunkMetaRaw() }.getOrDefault(emptyMap())
+        val utcVer = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
         val itemsMap = mutableMapOf<String, Any>()
         reordered.forEachIndexed { idx, col ->
             val orderVal = idx + 1
@@ -3317,18 +3449,21 @@ class AdminRepository {
                 "description" to (col.description ?: ""),
                 "contentIds" to col.contentIds,
                 "order" to orderVal,
-                "createdAt" to col.createdAt.ifBlank { ChunkCodec.getNowUtcIso() },
-                "updatedAt" to ChunkCodec.getNowUtcIso()
+                "createdAt" to col.createdAt.ifBlank { utcVer },
+                "updatedAt" to utcVer
             )
         }
         db.collection("collection_chunks").document("collection_chunk_0").set(
-            mapOf("items" to itemsMap, "updatedAt" to ChunkCodec.getNowUtcIso()),
+            mapOf("items" to itemsMap, "updatedAt" to utcVer),
             SetOptions.merge()
         ).await()
-        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf(
+                    "updatedAt" to utcVer,
+                    "latestChunkId" to "collection_chunk_0",
+                    "count" to itemsMap.size
+                ),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -3336,17 +3471,31 @@ class AdminRepository {
     }
 
     suspend fun deleteCollection(id: String) {
+        val currentMeta = runCatching { fetchChunkMetaRaw() }.getOrDefault(emptyMap())
+        val utcVer = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
         val snap = db.collection("collection_chunks").get().await()
+        var remainingCount = 0
         for (doc in snap.documents) {
             val items = doc.data?.get("items") as? Map<*, *> ?: continue
             if (items.containsKey(id)) {
-                db.collection("collection_chunks").document(doc.id).update("items.$id", FieldValue.delete()).await()
+                db.collection("collection_chunks").document(doc.id).update(
+                    mapOf(
+                        "items.$id" to FieldValue.delete(),
+                        "updatedAt" to utcVer
+                    )
+                ).await()
+                remainingCount += (items.size - 1).coerceAtLeast(0)
+            } else {
+                remainingCount += items.size
             }
         }
-        val utcVer = ChunkCodec.getNewerUtcIso()
         db.collection("chunk_meta").document("versions").set(
             mapOf(
-                "collections" to mapOf("updatedAt" to utcVer, "latestChunkId" to "collection_chunk_0"),
+                "collections" to mapOf(
+                    "updatedAt" to utcVer,
+                    "latestChunkId" to "collection_chunk_0",
+                    "count" to remainingCount
+                ),
                 "collections_version" to System.currentTimeMillis()
             ),
             SetOptions.merge()
@@ -3428,11 +3577,11 @@ class AdminRepository {
 
             newChunkDocs.forEach { (cid, itemsMap) ->
                 flushIfNeeded()
+                val nextUtc = ChunkCodec.getNewerUtcIso(currentMeta[cid])
                 val docRef = db.collection("content_chunks").document(cid)
-                batch.set(docRef, mapOf("items" to itemsMap, "updatedAt" to ChunkCodec.getNowUtcIso()))
+                batch.set(docRef, mapOf("items" to itemsMap, "updatedAt" to nextUtc))
                 opCount++
 
-                val nextUtc = ChunkCodec.getNewerUtcIso(currentMeta[cid])
                 metaUpdates[cid] = mapOf("updatedAt" to nextUtc, "count" to itemsMap.size)
                 nextCachedChunks[cid] = itemsMap.toMutableMap()
             }
@@ -3471,6 +3620,7 @@ class AdminRepository {
                 }
             }
 
+            val nextMetaUtc = ChunkCodec.getNewerUtcIso(currentMeta["metadata"])
             flushIfNeeded()
             batch.set(
                 db.collection("content_chunks").document("metadata"),
@@ -3478,7 +3628,7 @@ class AdminRepository {
                     "genres" to serializedGenres,
                     "languages" to serializedLangs,
                     "qualities" to serializedQuals,
-                    "updatedAt" to ChunkCodec.getNowUtcIso()
+                    "updatedAt" to nextMetaUtc
                 ),
                 SetOptions.merge()
             )
@@ -3518,8 +3668,11 @@ class AdminRepository {
                 opCount++
             }
 
-            val nextMetaUtc = ChunkCodec.getNewerUtcIso(currentMeta["metadata"])
             metaUpdates["metadata"] = mapOf("updatedAt" to nextMetaUtc)
+            val nowMetaMs = System.currentTimeMillis()
+            metaUpdates["genres_version"] = nowMetaMs
+            metaUpdates["languages_version"] = nowMetaMs
+            metaUpdates["qualities_version"] = nowMetaMs
         }
 
         if (commitCollections) {
@@ -3545,15 +3698,19 @@ class AdminRepository {
                     opCount++
                 }
             }
+            val nextColUtc = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
             flushIfNeeded()
             batch.set(
                 db.collection("collection_chunks").document("collection_chunk_0"),
-                mapOf("items" to colItemsMap, "updatedAt" to ChunkCodec.getNowUtcIso())
+                mapOf("items" to colItemsMap, "updatedAt" to nextColUtc)
             )
             opCount++
 
-            val nextColUtc = ChunkCodec.getNewerUtcIso(currentMeta["collections"])
-            metaUpdates["collections"] = mapOf("updatedAt" to nextColUtc, "latestChunkId" to "collection_chunk_0")
+            metaUpdates["collections"] = mapOf(
+                "updatedAt" to nextColUtc,
+                "latestChunkId" to "collection_chunk_0",
+                "count" to sortedCollections.size
+            )
             metaUpdates["collections_version"] = System.currentTimeMillis()
         }
 
@@ -4006,6 +4163,8 @@ class AdminRepository {
                     stagedLocalVersions["settings"] = effectiveVer
                     pushedCount++
                 }
+
+                LocalSyncCategory.REVIEWS, LocalSyncCategory.PLAYSTORE -> Unit
             }
         }
 
@@ -4024,9 +4183,10 @@ class AdminRepository {
             batch.commit().await()
         }
         if (metaUpdates.isNotEmpty()) {
-            metaUpdates["lastGlobalUpdate"] = ChunkCodec.getNowUtcIso()
+            val nextGlobal = ChunkCodec.getNewerUtcIso(remoteVersions["lastGlobalUpdate"])
+            metaUpdates["lastGlobalUpdate"] = nextGlobal
             db.collection("chunk_meta").document("versions").set(metaUpdates, SetOptions.merge()).await()
-            nextRemoteVersions["lastGlobalUpdate"] = metaUpdates["lastGlobalUpdate"]
+            nextRemoteVersions["lastGlobalUpdate"] = nextGlobal
         }
 
         FirestoreSelectivePushResult(
@@ -4666,96 +4826,94 @@ class AdminRepository {
         forceNetwork: Boolean = false,
         cacheOnly: Boolean = false
     ): Pair<AppSettings, Map<String, Any?>> = withContext(Dispatchers.IO) {
-        if (!forceNetwork) {
-            LocalAdminCache.loadAppSettingsRaw()?.let { cached ->
-                return@withContext parseAppSettingsFromData(cached) to cached
-            }
-            if (cacheOnly) {
-                return@withContext AppSettings() to emptyMap()
-            }
+        val cached = LocalAdminCache.loadAppSettingsRaw()
+        if (!forceNetwork && cached != null) {
+            return@withContext parseAppSettingsFromData(cached) to cached
         }
-        val snap = db.collection("settings").document("app_settings").get().await()
-        val data = snap.data ?: emptyMap()
-        LocalAdminCache.saveAppSettingsRaw(data)
-        parseAppSettingsFromData(data) to data
+        if (cacheOnly) {
+            return@withContext if (cached != null) parseAppSettingsFromData(cached) to cached else AppSettings() to emptyMap()
+        }
+
+        val adminSnap = runCatching {
+            db.collection("settings").document("admin_settings").get().await()
+        }.getOrNull()
+        val appSnap = runCatching {
+            db.collection("settings").document("app_settings").get().await()
+        }.getOrNull()
+
+        val appData = appSnap?.data ?: emptyMap()
+        val adminRawData = adminSnap?.data
+        val adminOnly = if (adminRawData != null && adminRawData.isNotEmpty()) {
+            CatalogSyncEngine.extractAdminOnlyAppSettingsMap(adminRawData)
+        } else {
+            CatalogSyncEngine.extractAdminOnlyAppSettingsMap(appData)
+        }
+
+        val cachedPub = CatalogSyncEngine.sanitizePublicAppSettingsMap(cached)
+        val remotePub = CatalogSyncEngine.sanitizePublicAppSettingsMap(appData)
+        val cachedTs = CatalogSyncEngine.extractVersionString(cached?.get("updatedAt"))
+        val remoteTs = CatalogSyncEngine.extractVersionString(appData["updatedAt"])
+
+        val merged = linkedMapOf<String, Any?>()
+        if (cachedPub.isNotEmpty() && (
+                remotePub.isEmpty() ||
+                    LocalAdminCache.pendingSettingsUpdates ||
+                    CatalogSyncEngine.isPureTimestampOutdated(cachedTs, remoteTs)
+                )
+        ) {
+            merged.putAll(cachedPub)
+        } else if (remotePub.isNotEmpty()) {
+            merged.putAll(remotePub)
+        } else if (cachedPub.isNotEmpty()) {
+            merged.putAll(cachedPub)
+        }
+        merged.putAll(adminOnly)
+
+        if (merged.isEmpty()) {
+            return@withContext if (cached != null) parseAppSettingsFromData(cached) to cached else AppSettings() to emptyMap()
+        }
+        LocalAdminCache.saveAppSettingsRaw(merged)
+        parseAppSettingsFromData(merged) to merged
     }
 
-    suspend fun saveAppSettings(settings: AppSettings) {
-        val serializedBanks = settings.bankAccounts.map { b ->
-            buildMap<String, Any> {
-                put("id", b.id.ifBlank { "bank_${System.currentTimeMillis()}" })
-                put("name", b.name.trim())
-                put("accountNumber", b.accountNumber.trim())
-                put("accountTitle", b.accountTitle.trim())
-                put("color", b.color)
-                b.labelColor?.takeIf { it.isNotBlank() }?.let { put("labelColor", it) }
-                b.textColor?.takeIf { it.isNotBlank() }?.let { put("textColor", it) }
-                b.iconUrl?.takeIf { it.isNotBlank() }?.let { put("iconUrl", it) }
-            }
+    data class SaveSettingsResult(
+        val rawMap: Map<String, Any?>,
+        val publicMap: Map<String, Any?>,
+        val updatedAt: String
+    )
+
+    suspend fun saveAppSettings(settings: AppSettings): SaveSettingsResult = withContext(Dispatchers.IO) {
+        val cachedRaw = LocalAdminCache.loadAppSettingsRaw() ?: emptyMap()
+        val localMeta = LocalAdminCache.loadChunkMetaVersions()
+        val newSettingsVer = CatalogSyncEngine.nextMonotonicUtcVersion(
+            localMeta["settings"],
+            cachedRaw["updatedAt"]
+        )
+        val fullMap = CatalogSyncEngine.buildRawSettingsMapFromState(settings, cachedRaw)
+        val adminOnly = CatalogSyncEngine.extractAdminOnlyAppSettingsMap(fullMap).apply {
+            put("adminUpdatedAt", newSettingsVer)
         }
-        val emailMap = mapOf(
-            "resendApiKey" to settings.emailSettings.resendApiKey.trim(),
-            "emailProvider" to settings.emailSettings.emailProvider,
-            "smtpHost" to settings.emailSettings.smtpHost.trim(),
-            "smtpPort" to settings.emailSettings.smtpPort,
-            "smtpUser" to settings.emailSettings.smtpUser.trim(),
-            "smtpPass" to settings.emailSettings.smtpPass,
-            "smtpSecure" to settings.emailSettings.smtpSecure,
-            "senderName" to settings.emailSettings.senderName.trim(),
-            "senderEmail" to settings.emailSettings.senderEmail.trim(),
-            "enableWelcomeEmail" to settings.emailSettings.enableWelcomeEmail,
-            "enableNewContentEmail" to settings.emailSettings.enableNewContentEmail
+        val publicOnly = CatalogSyncEngine.sanitizePublicAppSettingsMap(
+            fullMap,
+            updatedAtOverride = newSettingsVer
         )
-        val saMap = mapOf(
-            "sourceKey" to settings.serviceAccounts.sourceKey,
-            "targets" to settings.serviceAccounts.targets.map { t ->
-                mapOf(
-                    "id" to t.id.ifBlank { "tgt_${System.currentTimeMillis()}" },
-                    "title" to t.title,
-                    "key" to t.key,
-                    "databaseId" to t.databaseId.ifBlank { "moviznow-app" }
-                )
-            }
-        )
-        val updates = mutableMapOf<String, Any>(
-            "headerText" to settings.headerText,
-            "membershipFee" to settings.membershipFee,
-            "movieFee" to settings.movieFee,
-            "seasonFee" to settings.seasonFee,
-            "supportNumber" to settings.supportNumber,
-            "accountTitle" to settings.accountTitle,
-            "accountNumber" to settings.accountNumber,
-            "defaultAppImage" to settings.defaultAppImage,
-            "paymentDetails" to settings.paymentDetails,
-            "itemsPerPage" to settings.itemsPerPage,
-            "recentViewLimit" to settings.recentViewLimit,
-            "recommendedLimit" to settings.recommendedLimit,
-            "isTrialEnabled" to settings.isTrialEnabled,
-            "isPhoneLoginEnabled" to settings.isPhoneLoginEnabled,
-            "isAdminContactEnabled" to settings.isAdminContactEnabled,
-            "isPaymentEnabled" to settings.isPaymentEnabled,
-            "isMaintenanceModeEnabled" to settings.isMaintenanceModeEnabled,
-            "maintenanceMessage" to settings.maintenanceMessage,
-            "whatsappChannelLink" to settings.whatsappChannelLink,
-            "whatsappClipsLink" to settings.whatsappClipsLink,
-            "scrollingText" to settings.scrollingText,
-            "apkDownloadUrl" to settings.apkDownloadUrl,
-            "apkVersion" to settings.apkVersion,
-            "bankAccounts" to serializedBanks,
-            "hiddenAdminTabs" to settings.hiddenAdminTabs,
-            "adminTabsOrder" to settings.adminTabsOrder,
-            "emailSettings" to emailMap,
-            "serviceAccounts" to saMap,
-            "githubToken" to settings.githubToken,
-            "githubRepo" to settings.githubRepo,
-            "updatedAt" to ChunkCodec.getNowUtcIso()
-        )
-        if (!settings.maintenanceEndTime.isNullOrBlank()) {
-            updates["maintenanceEndTime"] = settings.maintenanceEndTime
+
+        db.collection("settings").document("admin_settings").set(adminOnly).await()
+
+        val mergedRaw = linkedMapOf<String, Any?>().apply {
+            putAll(publicOnly)
+            putAll(adminOnly)
+            put("updatedAt", newSettingsVer)
         }
-        db.collection("settings").document("app_settings").set(updates, SetOptions.merge()).await()
-        val cachedRaw = (LocalAdminCache.loadAppSettingsRaw() ?: emptyMap()).toMutableMap()
-        cachedRaw.putAll(updates)
-        LocalAdminCache.saveAppSettingsRaw(cachedRaw)
+        LocalAdminCache.saveAppSettingsRaw(mergedRaw)
+        localMeta["settings"] = mapOf("updatedAt" to newSettingsVer)
+        LocalAdminCache.saveChunkMetaVersions(localMeta)
+        LocalAdminCache.pendingSettingsUpdates = true
+
+        SaveSettingsResult(
+            rawMap = mergedRaw,
+            publicMap = publicOnly,
+            updatedAt = newSettingsVer
+        )
     }
 }

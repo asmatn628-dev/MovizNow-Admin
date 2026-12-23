@@ -2483,6 +2483,24 @@ object ApiClient {
         }
     }
 
+    suspend fun syncR2Settings(
+        settingsJson: JSONObject,
+        updatedAt: String,
+        idToken: String
+    ): Result<JSONObject> {
+        val body = JSONObject().apply {
+            put("settings", settingsJson)
+            if (updatedAt.isNotBlank()) put("updatedAt", updatedAt.trim())
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/r2/sync-settings", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "R2 settings sync failed" })
+            }
+            json
+        }
+    }
+
     private fun cleanLabelOrDefault(value: String?, fallback: String): String {
         val trimmed = value?.trim().orEmpty()
         return if (trimmed.isNotBlank()) trimmed else fallback

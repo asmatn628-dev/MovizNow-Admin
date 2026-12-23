@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
@@ -46,9 +47,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -115,6 +118,7 @@ import com.moviznow.admin.data.util.CatalogSyncEngine
 import com.moviznow.admin.data.util.CatalogSyncMode
 import com.moviznow.admin.data.util.LocalRemoteDiffItem
 import com.moviznow.admin.data.util.LocalSyncCategory
+import com.moviznow.admin.data.util.PlayStoreVersionState
 import com.moviznow.admin.data.util.SyncAction
 import com.moviznow.admin.data.util.SyncDiffStatus
 import com.moviznow.admin.data.util.SyncTargetType
@@ -1885,7 +1889,22 @@ fun ContentSyncTargetsDialog(
     canSyncAppSettings: Boolean,
     includeAppSettings: Boolean,
     targetSyncStates: Map<SyncTargetType, TargetCatalogSyncState>,
+    localPlayStoreState: PlayStoreVersionState? = null,
     onToggleIncludeAppSettings: (Boolean) -> Unit,
+    onUpdatePlayStoreField: (
+        playVersion: String?,
+        playBuildRaw: String?,
+        playWhatsNew: String?,
+        markWhatsNewEdited: Boolean,
+        resetWhatsNew: Boolean,
+        seedTarget: SyncTargetType?
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onSyncPlayStore: (
+        target: SyncTargetType,
+        isPush: Boolean,
+        repoOverride: String?,
+        patOverride: String?
+    ) -> Unit = { _, _, _, _ -> },
     onInspectTarget: (target: SyncTargetType, repoOverride: String?, patOverride: String?) -> Unit,
     onRunTargetAction: (
         target: SyncTargetType,
@@ -1924,6 +1943,21 @@ fun ContentSyncTargetsDialog(
         } else {
             activeState.diffItems
         }
+    }
+    val playStoreDiffItem = remember(visibleDiffItems, activeTarget) {
+        if (activeTarget == SyncTargetType.FIRESTORE) null
+        else visibleDiffItems.firstOrNull { it.category == LocalSyncCategory.PLAYSTORE }
+    }
+    val regularDiffItems = remember(visibleDiffItems, playStoreDiffItem) {
+        if (playStoreDiffItem != null) {
+            visibleDiffItems.filter { it.category != LocalSyncCategory.PLAYSTORE }
+        } else {
+            visibleDiffItems
+        }
+    }
+    val remotePlayStoreState = remember(activeTarget, activeState.remoteVersionJson) {
+        if (activeTarget == SyncTargetType.FIRESTORE) null
+        else CatalogSyncEngine.extractPlayStoreFromVersionJson(activeState.remoteVersionJson)
     }
 
     val syncPlan = remember(visibleDiffItems) { CatalogSyncEngine.getBidirectionalSyncPlan(visibleDiffItems) }
@@ -2343,8 +2377,25 @@ fun ContentSyncTargetsDialog(
                     }
                 }
 
+                // Play Store Version Card (R2 / GitHub only)
+                if (playStoreDiffItem != null) {
+                    PlayStoreSyncCard(
+                        targetShortName = activeTarget.shortName,
+                        targetAccent = accentColor,
+                        diffItem = playStoreDiffItem,
+                        localPlayStore = localPlayStoreState,
+                        remotePlayStore = remotePlayStoreState,
+                        busy = busy,
+                        onChangeField = { playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew ->
+                            onUpdatePlayStoreField(playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew, activeTarget)
+                        },
+                        onQuickPush = { onSyncPlayStore(activeTarget, true, repoArg, patArg) },
+                        onQuickPull = { onSyncPlayStore(activeTarget, false, repoArg, patArg) }
+                    )
+                }
+
                 // Per-Chunk Comparison List
-                if (visibleDiffItems.isNotEmpty()) {
+                if (regularDiffItems.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MovizColors.BgElevated,
@@ -2357,7 +2408,7 @@ fun ContentSyncTargetsDialog(
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(vertical = 4.dp)
                         ) {
-                            items(visibleDiffItems, key = { it.key }) { item ->
+                            items(regularDiffItems, key = { it.key }) { item ->
                                 DiffComparisonRow(
                                     item = item,
                                     targetShortName = activeTarget.shortName,
@@ -2611,4 +2662,254 @@ private fun DiffComparisonRow(
         }
     }
 }
+
+@Composable
+private fun PlayStoreSyncCard(
+    targetShortName: String,
+    targetAccent: Color,
+    diffItem: LocalRemoteDiffItem,
+    localPlayStore: PlayStoreVersionState?,
+    remotePlayStore: PlayStoreVersionState?,
+    busy: Boolean,
+    onChangeField: (
+        playVersion: String?,
+        playBuildRaw: String?,
+        playWhatsNew: String?,
+        markWhatsNewEdited: Boolean,
+        resetWhatsNew: Boolean
+    ) -> Unit,
+    onQuickPush: () -> Unit,
+    onQuickPull: () -> Unit
+) {
+    var whatsNewExpanded by remember { mutableStateOf(false) }
+
+    val (badgeText, badgeColor) = when (diffItem.status) {
+        SyncDiffStatus.IN_SYNC -> "In Sync" to MovizColors.Emerald
+        SyncDiffStatus.MISSING -> "Push • Local Only" to targetAccent
+        SyncDiffStatus.REMOVED -> "Pull • Missing Locally" to MovizColors.Indigo
+        SyncDiffStatus.OUTDATED -> if (diffItem.syncAction == SyncAction.PULL) {
+            "Pull • $targetShortName Newer" to MovizColors.Indigo
+        } else {
+            "Push • Local Newer" to MovizColors.Amber
+        }
+    }
+
+    val versionValue = localPlayStore?.playVersion.orEmpty()
+    val buildValue = localPlayStore?.playBuild?.toString().orEmpty()
+    val whatsNewEdited = localPlayStore?.whatsNewEdited == true
+    val whatsNewValue = if (whatsNewEdited) {
+        localPlayStore?.playWhatsNew.orEmpty()
+    } else {
+        localPlayStore?.playWhatsNew?.takeIf { it.isNotBlank() } ?: remotePlayStore?.playWhatsNew.orEmpty()
+    }
+    val localSummary = CatalogSyncEngine.formatPlayStoreSummary(localPlayStore)
+    val remoteSummary = CatalogSyncEngine.formatPlayStoreSummary(remotePlayStore)
+    val isValidForPush = CatalogSyncEngine.isValidPlayStoreForPush(localPlayStore)
+    val hasPartialInput = (versionValue.isNotBlank() || buildValue.isNotBlank()) && !isValidForPush
+    val canQuickPush = diffItem.syncAction == SyncAction.PUSH && isValidForPush
+    val canQuickPull = diffItem.syncAction == SyncAction.PULL && remoteSummary.isNotBlank()
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = targetAccent.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, targetAccent.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PhoneAndroid,
+                        contentDescription = null,
+                        tint = targetAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Play Store Update",
+                                color = MovizColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MovizColors.BgElevated,
+                                border = BorderStroke(1.dp, MovizColors.Border)
+                            ) {
+                                Text(
+                                    "version.json",
+                                    color = MovizColors.TextMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            "Local: ${localSummary.ifBlank { "Not set" }} • $targetShortName: ${remoteSummary.ifBlank { "Not set" }}",
+                            color = MovizColors.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        badgeText,
+                        color = badgeColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = versionValue,
+                    onValueChange = { onChangeField(it, null, null, false, false) },
+                    label = { Text("Version", fontSize = 10.sp) },
+                    placeholder = { Text("e.g. 5.5.3", fontSize = 11.sp) },
+                    singleLine = true,
+                    enabled = !busy,
+                    textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = buildValue,
+                    onValueChange = { v ->
+                        val digits = v.filter { it.isDigit() }
+                        onChangeField(null, digits, null, false, false)
+                    },
+                    label = { Text("Build #", fontSize = 10.sp) },
+                    placeholder = { Text("e.g. 553", fontSize = 11.sp) },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+
+            if (hasPartialInput) {
+                Text(
+                    "Enter both Play Store version and numeric build number to push.",
+                    color = MovizColors.Amber,
+                    fontSize = 10.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { whatsNewExpanded = !whatsNewExpanded }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        if (whatsNewExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MovizColors.TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        "What's New",
+                        color = MovizColors.TextPrimary,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        if (whatsNewEdited) "(modified)" else "(kept unchanged)",
+                        color = if (whatsNewEdited) MovizColors.Amber else MovizColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+                if (whatsNewEdited) {
+                    TextButton(
+                        onClick = { onChangeField(null, null, null, false, true) },
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Reset", fontSize = 10.sp, color = MovizColors.TextSecondary)
+                    }
+                }
+            }
+
+            if (whatsNewExpanded) {
+                OutlinedTextField(
+                    value = whatsNewValue,
+                    onValueChange = { onChangeField(null, null, it, true, false) },
+                    label = { Text("Release notes (optional)", fontSize = 10.sp) },
+                    enabled = !busy,
+                    minLines = 2,
+                    maxLines = 4,
+                    textStyle = TextStyle(fontSize = 11.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (canQuickPull || canQuickPush) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    if (canQuickPull) {
+                        OutlinedButton(
+                            onClick = onQuickPull,
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, MovizColors.Indigo.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Indigo, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pull Version", fontSize = 11.sp, color = MovizColors.Indigo)
+                        }
+                    }
+                    if (canQuickPush) {
+                        Button(
+                            onClick = onQuickPush,
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = targetAccent, contentColor = Color(0xFF022C22)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Update Version", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

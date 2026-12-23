@@ -8,6 +8,7 @@ import com.moviznow.admin.data.model.ContentItem
 import com.moviznow.admin.data.model.Genre
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.UserReview
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -23,7 +24,9 @@ enum class LocalSyncCategory {
     CONTENT,
     METADATA,
     COLLECTIONS,
-    SETTINGS
+    REVIEWS,
+    SETTINGS,
+    PLAYSTORE
 }
 
 enum class SyncDiffStatus {
@@ -56,7 +59,17 @@ enum class CatalogSyncMode {
 
 data class SavedRemoteSyncRecord(
     val digest: String,
-    val remoteVersion: String = ""
+    val remoteVersion: String = "",
+    val playVersion: String = "",
+    val playBuild: Int? = null
+)
+
+data class PlayStoreVersionState(
+    val playVersion: String = "",
+    val playBuild: Int? = null,
+    val playWhatsNew: String = "",
+    val whatsNewEdited: Boolean = false,
+    val updatedAt: String = ""
 )
 
 data class RemoteTargetDigestEntry(
@@ -143,11 +156,27 @@ data class LocalFullSettingsSnapshot(
     val pending: Boolean
 )
 
+data class LocalReviewsSnapshot(
+    val hasData: Boolean,
+    val compactReviews: List<Map<String, Any>>,
+    val count: Int,
+    val latestUpdatedAt: String,
+    val digest: String
+)
+
 data class LocalCatalogSnapshots(
     val contentChunks: Map<String, LocalContentChunkSnapshot>,
     val metadata: LocalMetadataSnapshot,
     val collections: LocalCollectionsSnapshot,
     val settings: LocalFullSettingsSnapshot,
+    val reviews: LocalReviewsSnapshot = LocalReviewsSnapshot(
+        hasData = false,
+        compactReviews = emptyList(),
+        count = 0,
+        latestUpdatedAt = "",
+        digest = ""
+    ),
+    val playStore: PlayStoreVersionState? = null,
     val localMetaVersions: Map<String, Any?>,
     val syncedFirestoreChunkSignatures: Map<String, String>,
     val pendingChunkIds: Set<String>
@@ -181,6 +210,8 @@ data class SelectiveUploadPayload(
 )
 
 object CatalogSyncEngine {
+    const val VERSION_JSON_PATH = "data/version.json"
+    const val PLAYSTORE_DIFF_KEY = "playstore"
     const val DIRECT_METADATA_PATH = "data/metadata.json"
     const val DIRECT_COLLECTIONS_PATH = "data/collections.json"
     const val DIRECT_APP_SETTINGS_PATH = "data/appsettings.json"
@@ -424,7 +455,325 @@ object CatalogSyncEngine {
                     else -> emptyMap()
                 }
             }
+            LocalSyncCategory.REVIEWS -> {
+                val rawList: List<Any?> = when (raw) {
+                    is JSONArray -> (0 until raw.length()).map { raw.opt(it) }
+                    is List<*> -> raw
+                    is JSONObject -> {
+                        val itemsArr = raw.optJSONArray("items")
+                        val reviewsArr = raw.optJSONArray("reviews")
+                        val itemsObj = raw.optJSONObject("items")
+                        when {
+                            itemsArr != null -> (0 until itemsArr.length()).map { itemsArr.opt(it) }
+                            reviewsArr != null -> (0 until reviewsArr.length()).map { reviewsArr.opt(it) }
+                            itemsObj != null -> {
+                                val out = mutableListOf<Any?>()
+                                val keys = itemsObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val obj = itemsObj.optJSONObject(k) ?: continue
+                                    val m = ChunkCodec.jsonToMap(obj).toMutableMap()
+                                    if (m["id"]?.toString().isNullOrBlank()) m["id"] = k
+                                    out.add(m)
+                                }
+                                out
+                            }
+                            else -> emptyList()
+                        }
+                    }
+                    is Map<*, *> -> {
+                        val itemsVal = raw["items"]
+                        val reviewsVal = raw["reviews"]
+                        when {
+                            itemsVal is List<*> -> itemsVal
+                            reviewsVal is List<*> -> reviewsVal
+                            itemsVal is Map<*, *> -> itemsVal.entries.mapNotNull { (k, v) ->
+                                val vm = (v as? Map<*, *>) ?: return@mapNotNull null
+                                val m = vm.entries.associate { it.key.toString() to it.value }.toMutableMap()
+                                if (m["id"]?.toString().isNullOrBlank() && k != null) m["id"] = k.toString()
+                                m
+                            }
+                            else -> emptyList()
+                        }
+                    }
+                    else -> emptyList()
+                }
+                val outMap = linkedMapOf<String, Any?>()
+                for (entry in rawList) {
+                    val compact = toCompactPublishedReview(entry) ?: continue
+                    val id = compact["id"]?.toString().orEmpty()
+                    if (id.isNotBlank()) outMap[id] = compact
+                }
+                outMap
+            }
+            LocalSyncCategory.PLAYSTORE -> {
+                val m = when (raw) {
+                    is JSONObject -> ChunkCodec.jsonToMap(raw)
+                    is Map<*, *> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        raw as Map<String, Any?>
+                    }
+                    else -> emptyMap()
+                }
+                m
+            }
         }
+    }
+
+    /**
+     * Converts any review entry into strict public R2/GitHub compact format: { id, t, r, u, n, c? }.
+     * Strips private userId/uid/userEmail fields.
+     */
+    fun toCompactPublishedReview(entry: Any?): Map<String, Any>? {
+        val m: Map<String, Any?> = when (entry) {
+            is UserReview -> mapOf(
+                "id" to entry.id,
+                "t" to entry.comment,
+                "r" to entry.rating,
+                "u" to entry.createdAt,
+                "n" to entry.userName,
+                "c" to entry.city
+            )
+            is JSONObject -> ChunkCodec.jsonToMap(entry)
+            is Map<*, *> -> entry.entries.mapNotNull { (k, v) -> k?.toString()?.let { it to v } }.toMap()
+            else -> return null
+        }
+        val id = m["id"]?.toString()?.trim().orEmpty()
+        if (id.isBlank()) return null
+        val t = (m["t"] ?: m["text"] ?: m["comment"])?.toString()?.trim().orEmpty()
+        if (t.isBlank()) return null
+        val rawRating = (m["r"] ?: m["rating"])
+        val parsedRating = when (rawRating) {
+            is Number -> rawRating.toDouble()
+            is String -> rawRating.toDoubleOrNull()
+            else -> null
+        }
+        val r = if (parsedRating != null && parsedRating.isFinite() && parsedRating in 1.0..5.0) {
+            kotlin.math.round(parsedRating).toInt()
+        } else 5
+        val u = (m["u"] ?: m["date"] ?: m["createdAt"])?.toString()?.trim().orEmpty()
+        val n = (m["n"] ?: m["userName"])?.toString()?.trim().orEmpty().ifBlank { "User" }
+        val c = (m["c"] ?: m["city"])?.toString()?.trim().orEmpty()
+        return linkedMapOf<String, Any>(
+            "id" to id,
+            "t" to t,
+            "r" to r,
+            "u" to u,
+            "n" to n
+        ).apply {
+            if (c.isNotBlank()) put("c", c)
+        }
+    }
+
+    private fun resolveLocalReviewsVersion(latestItemUpdatedAt: String, metaEntry: Any?): String {
+        val metaVer = extractVersionString(metaEntry)
+        val itemVer = latestItemUpdatedAt.trim()
+        return if (metaVer.isNotBlank() && (itemVer.isBlank() || parsePureVersionTime(metaVer) >= parsePureVersionTime(itemVer))) {
+            metaVer
+        } else {
+            itemVer
+        }
+    }
+
+    // ==================== PLAY STORE SYNC HELPERS ====================
+
+    fun parsePlayBuildNumber(raw: Any?): Int? {
+        if (raw == null || raw == JSONObject.NULL) return null
+        val num = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+        return num?.takeIf { it > 0 }
+    }
+
+    fun extractPlayStoreFromVersionJson(versionJson: JSONObject?): PlayStoreVersionState? {
+        if (versionJson == null) return null
+        val playVersion = versionJson.optString("playVersion").trim()
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?: versionJson.optString("playStoreVersion").trim()
+                .takeIf { it.isNotBlank() && it != "null" }
+            ?: ""
+        val playBuild = parsePlayBuildNumber(versionJson.opt("playBuild"))
+            ?: parsePlayBuildNumber(versionJson.opt("playStoreVersionCode"))
+        val playWhatsNew = versionJson.optString("playWhatsNew").trim()
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?: versionJson.optString("playStoreWhatsNew").trim()
+                .takeIf { it.isNotBlank() && it != "null" }
+            ?: ""
+        if (playVersion.isBlank() && playBuild == null && playWhatsNew.isBlank()) return null
+        return PlayStoreVersionState(
+            playVersion = playVersion,
+            playBuild = playBuild,
+            playWhatsNew = playWhatsNew
+        )
+    }
+
+    fun formatPlayStoreSummary(state: PlayStoreVersionState?): String {
+        if (state == null) return ""
+        val ver = state.playVersion.trim()
+        val build = state.playBuild?.takeIf { it > 0 }
+        return when {
+            ver.isNotBlank() && build != null -> "$ver (Build $build)"
+            ver.isNotBlank() -> ver
+            build != null -> "Build $build"
+            else -> ""
+        }
+    }
+
+    fun isValidPlayStoreForPush(state: PlayStoreVersionState?): Boolean {
+        if (state == null) return false
+        return state.playVersion.trim().isNotBlank() && (state.playBuild ?: 0) > 0
+    }
+
+    fun computePlayStoreDigest(state: PlayStoreVersionState): String {
+        val obj = linkedMapOf<String, Any?>(
+            "playVersion" to state.playVersion.trim(),
+            "playBuild" to state.playBuild?.takeIf { it > 0 }
+        )
+        if (state.whatsNewEdited) {
+            obj["playWhatsNew"] = state.playWhatsNew.trim()
+        }
+        return sha256Hex(canonicalizeJson(obj))
+    }
+
+    fun buildSavedPlayStoreSyncRecord(state: PlayStoreVersionState): SavedRemoteSyncRecord {
+        val ver = state.playVersion.trim()
+        val build = state.playBuild?.takeIf { it > 0 }
+        return SavedRemoteSyncRecord(
+            digest = computePlayStoreDigest(state),
+            remoteVersion = formatPlayStoreSummary(state.copy(playVersion = ver, playBuild = build)),
+            playVersion = ver,
+            playBuild = build
+        )
+    }
+
+    private fun compareSemverStrings(a: String, b: String): Int {
+        val partsA = a.replace(Regex("^v", RegexOption.IGNORE_CASE), "").split(".").map { it.toIntOrNull() ?: 0 }
+        val partsB = b.replace(Regex("^v", RegexOption.IGNORE_CASE), "").split(".").map { it.toIntOrNull() ?: 0 }
+        val len = maxOf(partsA.size, partsB.size)
+        for (i in 0 until len) {
+            val na = partsA.getOrElse(i) { 0 }
+            val nb = partsB.getOrElse(i) { 0 }
+            if (na != nb) return na.compareTo(nb)
+        }
+        return a.compareTo(b)
+    }
+
+    fun evaluatePlayStoreVsRemote(
+        localPlayStore: PlayStoreVersionState?,
+        versionJson: JSONObject?,
+        savedPlayStoreSync: SavedRemoteSyncRecord?
+    ): LocalRemoteDiffItem {
+        val remotePlayStore = extractPlayStoreFromVersionJson(versionJson)
+        val localVer = localPlayStore?.playVersion?.trim().orEmpty()
+        val localBuild = localPlayStore?.playBuild?.takeIf { it > 0 }
+        val hasLocal = localVer.isNotBlank() || localBuild != null
+
+        val remoteVer = remotePlayStore?.playVersion?.trim().orEmpty()
+        val remoteBuild = remotePlayStore?.playBuild?.takeIf { it > 0 }
+        val hasRemote = remoteVer.isNotBlank() || remoteBuild != null
+
+        val localDisplay = formatPlayStoreSummary(localPlayStore)
+        val remoteDisplay = formatPlayStoreSummary(remotePlayStore)
+
+        fun buildItem(
+            hasLocalPending: Boolean,
+            status: SyncDiffStatus,
+            action: SyncAction,
+            newerSide: NewerSide
+        ) = LocalRemoteDiffItem(
+            key = PLAYSTORE_DIFF_KEY,
+            category = LocalSyncCategory.PLAYSTORE,
+            label = "Play Store Update (Build & Version)",
+            filePath = VERSION_JSON_PATH,
+            localVersion = if (hasLocal) localDisplay else "",
+            remoteVersion = if (hasRemote) remoteDisplay else "",
+            hasLocalPending = hasLocalPending,
+            fileExistsOnRemote = hasRemote,
+            canDeleteRemote = false,
+            status = status,
+            syncAction = action,
+            newerSide = newerSide
+        )
+
+        if (!hasLocal && !hasRemote) return buildItem(false, SyncDiffStatus.IN_SYNC, SyncAction.IN_SYNC, NewerSide.SAME)
+        if (!hasLocal && hasRemote) return buildItem(false, SyncDiffStatus.REMOVED, SyncAction.PULL, NewerSide.REMOTE)
+        if (hasLocal && !hasRemote) return buildItem(true, SyncDiffStatus.MISSING, SyncAction.PUSH, NewerSide.LOCAL)
+
+        val versionMatches = localVer == remoteVer
+        val buildMatches = (localBuild ?: 0) == (remoteBuild ?: 0)
+        val whatsNewEdited = localPlayStore?.whatsNewEdited == true
+        val localWhatsNew = localPlayStore?.playWhatsNew?.trim().orEmpty()
+        val remoteWhatsNew = remotePlayStore?.playWhatsNew?.trim().orEmpty()
+        val whatsNewDiffers = whatsNewEdited && localWhatsNew.isNotBlank() && localWhatsNew != remoteWhatsNew
+
+        if (versionMatches && buildMatches && !whatsNewDiffers) {
+            return buildItem(false, SyncDiffStatus.IN_SYNC, SyncAction.IN_SYNC, NewerSide.SAME)
+        }
+
+        if (savedPlayStoreSync != null && (savedPlayStoreSync.playVersion.isNotBlank() || savedPlayStoreSync.playBuild != null)) {
+            val savedVer = savedPlayStoreSync.playVersion.trim()
+            val savedBuild = savedPlayStoreSync.playBuild ?: 0
+            val localMatchesSaved = localVer == savedVer && (localBuild ?: 0) == savedBuild && !whatsNewDiffers
+            val remoteMatchesSaved = remoteVer == savedVer && (remoteBuild ?: 0) == savedBuild
+            if (localMatchesSaved && !remoteMatchesSaved) {
+                return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+            }
+            if (!localMatchesSaved && remoteMatchesSaved) {
+                return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+            }
+        }
+
+        if ((remoteBuild ?: 0) > (localBuild ?: 0) && !whatsNewDiffers) {
+            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+        }
+        if ((localBuild ?: 0) > (remoteBuild ?: 0)) {
+            return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+        }
+        if (localVer != remoteVer && compareSemverStrings(localVer, remoteVer) < 0 && !whatsNewDiffers) {
+            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+        }
+        return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+    }
+
+    fun applyPlayStoreFieldChange(
+        currentLocal: PlayStoreVersionState?,
+        remoteSeed: PlayStoreVersionState?,
+        playVersion: String? = null,
+        playBuildRaw: String? = null,
+        playWhatsNew: String? = null,
+        markWhatsNewEdited: Boolean = false,
+        resetWhatsNew: Boolean = false,
+        nowIso: String = ChunkCodec.getNowUtcIso()
+    ): PlayStoreVersionState? {
+        val baseVersion = currentLocal?.playVersion ?: remoteSeed?.playVersion.orEmpty()
+        val baseBuild = if (currentLocal != null) currentLocal.playBuild else remoteSeed?.playBuild
+        val nextVersion = playVersion ?: baseVersion
+        val nextBuild = if (playBuildRaw != null) {
+            val trimmed = playBuildRaw.trim()
+            if (trimmed.isEmpty()) null else parsePlayBuildNumber(trimmed)
+        } else baseBuild
+        var nextWhatsNew = currentLocal?.playWhatsNew.orEmpty()
+        var nextWhatsNewEdited = currentLocal?.whatsNewEdited == true
+        if (resetWhatsNew) {
+            nextWhatsNew = remoteSeed?.playWhatsNew?.trim().orEmpty()
+            nextWhatsNewEdited = false
+        } else if (markWhatsNewEdited) {
+            nextWhatsNew = playWhatsNew.orEmpty()
+            val baseline = remoteSeed?.playWhatsNew?.trim().orEmpty()
+            nextWhatsNewEdited = nextWhatsNew.trim() != baseline
+        }
+        if (nextVersion.isBlank() && nextBuild == null && !nextWhatsNewEdited && playVersion == null && playBuildRaw == null) {
+            return null
+        }
+        return PlayStoreVersionState(
+            playVersion = nextVersion,
+            playBuild = nextBuild,
+            playWhatsNew = nextWhatsNew,
+            whatsNewEdited = nextWhatsNewEdited,
+            updatedAt = nowIso
+        )
     }
 
     // ==================== SETTINGS SANITIZATION ====================
@@ -511,6 +860,8 @@ object CatalogSyncEngine {
         out["maintenanceMessage"] = appSettings.maintenanceMessage
         if (!appSettings.maintenanceEndTime.isNullOrBlank()) {
             out["maintenanceEndTime"] = appSettings.maintenanceEndTime
+        } else {
+            out.remove("maintenanceEndTime")
         }
         out["whatsappChannelLink"] = appSettings.whatsappChannelLink
         out["whatsappClipsLink"] = appSettings.whatsappClipsLink
@@ -857,7 +1208,10 @@ object CatalogSyncEngine {
         rawSettingsData: Map<String, Any?>,
         pendingBundle: LocalAdminCache.PendingContentBundle,
         localMetaVersions: Map<String, Any?> = LocalAdminCache.loadChunkMetaVersions(),
-        syncedFirestoreChunkSignatures: Map<String, String> = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
+        syncedFirestoreChunkSignatures: Map<String, String> = LocalAdminCache.loadSyncedFirestoreChunkSignatures(),
+        allUserReviews: List<UserReview> = emptyList(),
+        localPlayStore: PlayStoreVersionState? = LocalAdminCache.loadLocalPlayStoreState(),
+        pendingSettingsUpdates: Boolean = LocalAdminCache.pendingSettingsUpdates
     ): LocalCatalogSnapshots {
         val sortedContent = allContent
             .sortedWith(
@@ -1014,7 +1368,40 @@ object CatalogSyncEngine {
             version = settingsVersion,
             publicDigest = publicSettingsDigest,
             fullDigest = fullSettingsDigest,
-            pending = false
+            pending = pendingSettingsUpdates
+        )
+
+        // Reviews snapshot (compact public reviews for R2 / GitHub data/UserReviews.json)
+        val compactById = linkedMapOf<String, Map<String, Any>>()
+        for (rev in allUserReviews) {
+            val compact = toCompactPublishedReview(rev) ?: continue
+            val rid = compact["id"]?.toString().orEmpty()
+            if (rid.isNotBlank()) compactById[rid] = compact
+        }
+        val compactReviewsList = compactById.values.sortedWith(
+            compareByDescending<Map<String, Any>> { parsePureVersionTime(it["u"]) }
+                .thenBy { it["id"]?.toString().orEmpty() }
+        )
+        var latestRevAt = ""
+        var latestRevMs = 0L
+        for (r in compactReviewsList) {
+            val ts = r["u"]?.toString().orEmpty()
+            val ms = parsePureVersionTime(ts)
+            if (ms > latestRevMs) {
+                latestRevMs = ms
+                latestRevAt = ts
+            }
+        }
+        val hasReviews = compactReviewsList.isNotEmpty()
+        val reviewsDigest = if (hasReviews) {
+            computeChunkPayloadDigest(LocalSyncCategory.REVIEWS, compactReviewsList)
+        } else ""
+        val reviewsSnap = LocalReviewsSnapshot(
+            hasData = hasReviews,
+            compactReviews = compactReviewsList,
+            count = compactReviewsList.size,
+            latestUpdatedAt = latestRevAt,
+            digest = reviewsDigest
         )
 
         return LocalCatalogSnapshots(
@@ -1022,6 +1409,8 @@ object CatalogSyncEngine {
             metadata = metaSnap,
             collections = colSnap,
             settings = settingsSnap,
+            reviews = reviewsSnap,
+            playStore = localPlayStore,
             localMetaVersions = localMetaVersions,
             syncedFirestoreChunkSignatures = syncedFirestoreChunkSignatures,
             pendingChunkIds = pendingChunkIds
@@ -1056,6 +1445,15 @@ object CatalogSyncEngine {
         val items = mutableListOf<LocalRemoteDiffItem>()
         val pathsToVerify = mutableListOf<String>()
         val digestsToPersist = linkedMapOf<String, SavedRemoteSyncRecord>()
+
+        // 0. Play Store Update (data/version.json)
+        items.add(
+            evaluatePlayStoreVsRemote(
+                localPlayStore = snapshots.playStore,
+                versionJson = versionJson,
+                savedPlayStoreSync = savedDigests[PLAYSTORE_DIFF_KEY]
+            )
+        )
 
         // 1. Content chunks
         for (cid in sortedContentKeys) {
@@ -1250,6 +1648,59 @@ object CatalogSyncEngine {
                     remoteVersion = remoteSetVer,
                     hasLocalPending = evalRes.hasLocalPending,
                     fileExistsOnRemote = setExists,
+                    canDeleteRemote = false,
+                    status = evalRes.status,
+                    syncAction = evalRes.syncAction,
+                    newerSide = evalRes.newerSide
+                )
+            )
+        }
+
+        // 5. User Reviews (data/UserReviews.json)
+        val parsedRemoteRev = parseCompactVersionEntry(versionJson.opt("UserReviews") ?: versionJson.opt("userReviews"))
+        val remoteRevVer = parsedRemoteRev.updatedAt
+        val revExists = existingSet.contains("UserReviews.json")
+        if (snapshots.reviews.hasData || revExists || remoteRevVer.isNotBlank()) {
+            val localRevVer = if (snapshots.reviews.hasData) {
+                resolveLocalReviewsVersion(
+                    latestItemUpdatedAt = snapshots.reviews.latestUpdatedAt,
+                    metaEntry = localMeta["userReviews"]
+                )
+            } else ""
+            val verifiedDigest = remoteDigests[DIRECT_USER_REVIEWS_PATH]?.digest?.takeIf { it.isNotBlank() }
+            val evalRes = evaluateLocalVsRemoteStatus(
+                hasLocalData = snapshots.reviews.hasData,
+                fileExistsOnRemote = revExists,
+                localVersion = localRevVer,
+                remoteVersion = remoteRevVer,
+                localCount = if (snapshots.reviews.hasData) snapshots.reviews.count else null,
+                remoteCount = parsedRemoteRev.count,
+                localDigest = snapshots.reviews.digest.takeIf { it.isNotBlank() },
+                savedRemoteSync = savedDigests["userReviews"],
+                remoteDigest = verifiedDigest,
+                hasFirestorePendingFlag = false
+            )
+            if (evalRes.needsRemoteVerify && verifiedDigest == null) {
+                pathsToVerify.add(DIRECT_USER_REVIEWS_PATH)
+            }
+            if (evalRes.verifiedInSync && snapshots.reviews.digest.isNotBlank() && remoteRevVer.isNotBlank()) {
+                digestsToPersist["userReviews"] = SavedRemoteSyncRecord(
+                    digest = snapshots.reviews.digest,
+                    remoteVersion = remoteRevVer
+                )
+            }
+            items.add(
+                LocalRemoteDiffItem(
+                    key = "reviews",
+                    category = LocalSyncCategory.REVIEWS,
+                    label = "User Reviews (UserRatings & Feedback)",
+                    filePath = DIRECT_USER_REVIEWS_PATH,
+                    localVersion = if (snapshots.reviews.hasData) localRevVer.ifBlank { "Local cache ready" } else "",
+                    remoteVersion = remoteRevVer,
+                    localCount = if (snapshots.reviews.hasData) snapshots.reviews.count else null,
+                    remoteCount = parsedRemoteRev.count,
+                    hasLocalPending = evalRes.hasLocalPending,
+                    fileExistsOnRemote = revExists,
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
@@ -1528,7 +1979,10 @@ object CatalogSyncEngine {
     fun getPushableDiffItems(diffItems: List<LocalRemoteDiffItem>, forceAll: Boolean): PushableItemsSplit {
         if (forceAll) {
             return PushableItemsSplit(
-                itemsToSync = diffItems.filter { it.status != SyncDiffStatus.REMOVED },
+                itemsToSync = diffItems.filter {
+                    it.status != SyncDiffStatus.REMOVED &&
+                        !(it.category == LocalSyncCategory.PLAYSTORE && it.localVersion.isBlank())
+                },
                 itemsToRemove = diffItems.filter { it.status == SyncDiffStatus.REMOVED && it.canDeleteRemote }
             )
         }
@@ -1726,6 +2180,61 @@ object CatalogSyncEngine {
                     stagedDigests["settings"] = snapshots.settings.publicDigest
                     stagedRemoteVersions["settings"] = updatedAt
                     stagedLocalVersions["settings"] = updatedAt
+                }
+
+                LocalSyncCategory.REVIEWS -> {
+                    if (!snapshots.reviews.hasData) continue
+                    val remoteTs = parseCompactVersionEntry(
+                        remoteVersionJson.opt("UserReviews") ?: remoteVersionJson.opt("userReviews")
+                    ).updatedAt
+                    val localTs = resolveLocalReviewsVersion(
+                        latestItemUpdatedAt = snapshots.reviews.latestUpdatedAt,
+                        metaEntry = snapshots.localMetaVersions["userReviews"]
+                    )
+                    val updatedAt = resolveEffectiveUploadVer(localTs, remoteTs)
+                    val reviewsArr = JSONArray().apply {
+                        snapshots.reviews.compactReviews.forEach { r -> put(ChunkCodec.mapToJson(r)) }
+                    }
+                    val payloadObj = JSONObject().apply {
+                        put("updatedAt", updatedAt)
+                        put("count", snapshots.reviews.count)
+                        put("items", reviewsArr)
+                    }
+                    files.put(
+                        JSONObject().apply {
+                            put("path", DIRECT_USER_REVIEWS_PATH)
+                            put("content", payloadObj.toString())
+                        }
+                    )
+                    versionUpdates.put(
+                        "userReviews",
+                        JSONObject().apply {
+                            put("updatedAt", updatedAt)
+                            put("count", snapshots.reviews.count)
+                            put("path", DIRECT_USER_REVIEWS_PATH)
+                        }
+                    )
+                    stagedDigests["userReviews"] = snapshots.reviews.digest
+                    stagedRemoteVersions["userReviews"] = updatedAt
+                    stagedLocalVersions["userReviews"] = updatedAt
+                }
+
+                LocalSyncCategory.PLAYSTORE -> {
+                    val ps = snapshots.playStore ?: continue
+                    if (!isValidPlayStoreForPush(ps)) continue
+                    val playVer = ps.playVersion.trim()
+                    val playBuild = ps.playBuild ?: continue
+                    versionUpdates.put(
+                        "playStore",
+                        JSONObject().apply {
+                            put("playVersion", playVer)
+                            put("playBuild", playBuild)
+                            if (ps.whatsNewEdited && ps.playWhatsNew.trim().isNotBlank()) {
+                                put("playWhatsNew", ps.playWhatsNew.trim())
+                                put("updateWhatsNew", true)
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -1958,6 +2467,57 @@ object CatalogSyncEngine {
             updatedAt = updatedAt,
             publicDigest = computeChunkPayloadDigest(LocalSyncCategory.SETTINGS, cleanPublic),
             fullDigest = computeFullAppSettingsDigest(merged)
+        )
+    }
+
+    data class PulledReviewsResult(
+        val compactReviews: List<Map<String, Any>>,
+        val count: Int,
+        val updatedAt: String,
+        val digest: String
+    )
+
+    fun parsePulledReviewsChunk(
+        rawObj: JSONObject,
+        fallbackVersion: String = ""
+    ): PulledReviewsResult {
+        val rawArr = rawObj.optJSONArray("items") ?: rawObj.optJSONArray("reviews")
+        val compactById = linkedMapOf<String, Map<String, Any>>()
+        if (rawArr != null) {
+            for (i in 0 until rawArr.length()) {
+                val item = rawArr.opt(i) ?: continue
+                val compact = toCompactPublishedReview(item) ?: continue
+                val id = compact["id"]?.toString().orEmpty()
+                if (id.isNotBlank()) compactById[id] = compact
+            }
+        } else {
+            val itemsObj = rawObj.optJSONObject("items")
+            if (itemsObj != null) {
+                val keys = itemsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val obj = itemsObj.optJSONObject(k) ?: continue
+                    val m = ChunkCodec.jsonToMap(obj).toMutableMap()
+                    if (m["id"]?.toString().isNullOrBlank()) m["id"] = k
+                    val compact = toCompactPublishedReview(m) ?: continue
+                    val id = compact["id"]?.toString().orEmpty()
+                    if (id.isNotBlank()) compactById[id] = compact
+                }
+            }
+        }
+        val sorted = compactById.values.sortedWith(
+            compareByDescending<Map<String, Any>> { parsePureVersionTime(it["u"]) }
+                .thenBy { it["id"]?.toString().orEmpty() }
+        )
+        val updatedAt = rawObj.optString("updatedAt").trim()
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?: fallbackVersion
+        val digest = computeChunkPayloadDigest(LocalSyncCategory.REVIEWS, sorted)
+        return PulledReviewsResult(
+            compactReviews = sorted,
+            count = sorted.size,
+            updatedAt = updatedAt,
+            digest = digest
         )
     }
 }

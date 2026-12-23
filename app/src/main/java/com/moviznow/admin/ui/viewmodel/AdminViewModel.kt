@@ -14,6 +14,7 @@ import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
 import com.moviznow.admin.data.util.LocalCatalogSnapshots
 import com.moviznow.admin.data.util.LocalRemoteDiffItem
 import com.moviznow.admin.data.util.LocalSyncCategory
+import com.moviznow.admin.data.util.PlayStoreVersionState
 import com.moviznow.admin.data.util.PosterUrlUtils
 import com.moviznow.admin.data.util.RemoteTargetDigestEntry
 import com.moviznow.admin.data.util.SavedRemoteSyncRecord
@@ -167,6 +168,7 @@ data class AdminUiState(
     val isSyncingLocalR2: Boolean = false,
     val lastContentSyncSummary: String? = null,
     val targetSyncStates: Map<SyncTargetType, TargetCatalogSyncState> = emptyMap(),
+    val localPlayStoreState: PlayStoreVersionState? = LocalAdminCache.loadLocalPlayStoreState(),
     val includeFirestoreSettingsSync: Boolean = LocalAdminCache.includeFirestoreSettingsSync,
     val domainSettings: DomainSettings = DomainSettings(),
     val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
@@ -3905,6 +3907,192 @@ class AdminViewModel(
         }
     }
 
+    fun updateLocalPlayStoreField(
+        playVersion: String? = null,
+        playBuildRaw: String? = null,
+        playWhatsNew: String? = null,
+        markWhatsNewEdited: Boolean = false,
+        resetWhatsNew: Boolean = false,
+        seedTarget: SyncTargetType? = null
+    ) {
+        val curState = _uiState.value
+        val remoteSeed = seedTarget?.let { t ->
+            CatalogSyncEngine.extractPlayStoreFromVersionJson(curState.targetSyncStates[t]?.remoteVersionJson)
+        } ?: CatalogSyncEngine.extractPlayStoreFromVersionJson(
+            curState.targetSyncStates[SyncTargetType.R2]?.remoteVersionJson
+        ) ?: CatalogSyncEngine.extractPlayStoreFromVersionJson(
+            curState.targetSyncStates[SyncTargetType.GITHUB]?.remoteVersionJson
+        )
+
+        val nextPlayStore = CatalogSyncEngine.applyPlayStoreFieldChange(
+            currentLocal = curState.localPlayStoreState,
+            remoteSeed = remoteSeed,
+            playVersion = playVersion,
+            playBuildRaw = playBuildRaw,
+            playWhatsNew = playWhatsNew,
+            markWhatsNewEdited = markWhatsNewEdited,
+            resetWhatsNew = resetWhatsNew
+        )
+        LocalAdminCache.saveLocalPlayStoreState(nextPlayStore)
+
+        val savedDigestsByTarget = listOf(SyncTargetType.R2, SyncTargetType.GITHUB).associateWith { target ->
+            LocalAdminCache.loadTargetSyncedDigests(target)
+        }
+
+        _uiState.update { st ->
+            val updatedTargets = st.targetSyncStates.toMutableMap()
+            listOf(SyncTargetType.R2, SyncTargetType.GITHUB).forEach { target ->
+                val tState = updatedTargets[target] ?: return@forEach
+                if (!tState.hasInspected) return@forEach
+                val savedDigests = savedDigestsByTarget[target].orEmpty()
+                val nextDiffItem = CatalogSyncEngine.evaluatePlayStoreVsRemote(
+                    localPlayStore = nextPlayStore,
+                    versionJson = tState.remoteVersionJson,
+                    savedPlayStoreSync = savedDigests[CatalogSyncEngine.PLAYSTORE_DIFF_KEY]
+                )
+                val nextDiffs = tState.diffItems.toMutableList()
+                val existingIdx = nextDiffs.indexOfFirst { it.category == LocalSyncCategory.PLAYSTORE }
+                if (existingIdx >= 0) {
+                    nextDiffs[existingIdx] = nextDiffItem
+                } else {
+                    nextDiffs.add(0, nextDiffItem)
+                }
+                updatedTargets[target] = tState.copy(diffItems = nextDiffs)
+            }
+            st.copy(
+                localPlayStoreState = nextPlayStore,
+                targetSyncStates = updatedTargets
+            )
+        }
+    }
+
+    fun syncSinglePlayStoreAction(
+        target: SyncTargetType,
+        isPush: Boolean,
+        repoOverride: String? = null,
+        patOverride: String? = null
+    ) {
+        if (target == SyncTargetType.FIRESTORE) return
+        val existingState = _uiState.value.targetSyncStates[target]
+        if (existingState?.isBusy == true) {
+            showToast("${target.shortName} sync already in progress...")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                updateTargetSyncState(target) {
+                    it.copy(
+                        isPulling = !isPush,
+                        isPushing = isPush,
+                        inspectError = null,
+                        lastPullSummary = if (!isPush) null else it.lastPullSummary,
+                        lastSyncSummary = if (isPush) null else it.lastSyncSummary
+                    )
+                }
+                var idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                if (idToken.isBlank()) throw Exception("Authentication required. Please sign in again.")
+                val (resolvedRepo, resolvedPat) = resolveGitHubTargetParams(repoOverride, patOverride)
+
+                if (isPush) {
+                    val ps = _uiState.value.localPlayStoreState
+                    if (!CatalogSyncEngine.isValidPlayStoreForPush(ps) || ps == null) {
+                        throw Exception("Enter both Play Store version and build number before pushing.")
+                    }
+                    val playPayload = JSONObject().apply {
+                        put("playVersion", ps.playVersion.trim())
+                        put("playBuild", ps.playBuild!!)
+                        if (ps.whatsNewEdited && ps.playWhatsNew.trim().isNotBlank()) {
+                            put("playWhatsNew", ps.playWhatsNew.trim())
+                            put("updateWhatsNew", true)
+                        }
+                    }
+                    val versionUpdates = JSONObject().put("playStore", playPayload)
+                    val (syncRes, _) = executeWithTokenRefresh(idToken) { tok ->
+                        if (target == SyncTargetType.GITHUB) {
+                            ApiClient.syncGitHubChunks(
+                                repo = resolvedRepo,
+                                pat = resolvedPat,
+                                files = JSONArray(),
+                                deletePaths = JSONArray(),
+                                versionUpdates = versionUpdates,
+                                idToken = tok,
+                                commitMessage = "chore(playstore): update Play Store version in version.json"
+                            ).getOrThrow()
+                        } else {
+                            ApiClient.syncR2Chunks(
+                                files = JSONArray(),
+                                deletePaths = JSONArray(),
+                                versionUpdates = versionUpdates,
+                                idToken = tok
+                            ).getOrThrow()
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+                        savedDigests[CatalogSyncEngine.PLAYSTORE_DIFF_KEY] =
+                            CatalogSyncEngine.buildSavedPlayStoreSyncRecord(ps)
+                        LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
+                    }
+                    updateTargetSyncState(target) {
+                        it.copy(
+                            isPushing = false,
+                            lastSyncSummary = "Updated Play Store version on ${target.shortName} (v${ps.playVersion.trim()} • ${ps.playBuild}).",
+                            lastCommitSha = syncRes.commitSha ?: it.lastCommitSha
+                        )
+                    }
+                    showToast("${target.shortName}: Play Store version updated")
+                } else {
+                    val (pullRes, _) = executeWithTokenRefresh(idToken) { tok ->
+                        if (target == SyncTargetType.GITHUB) {
+                            ApiClient.pullGitHubChunks(
+                                repo = resolvedRepo,
+                                pat = resolvedPat,
+                                paths = emptyList(),
+                                includeVersion = true,
+                                idToken = tok
+                            ).getOrThrow()
+                        } else {
+                            ApiClient.pullR2Chunks(
+                                paths = emptyList(),
+                                includeVersion = true,
+                                idToken = tok
+                            ).getOrThrow()
+                        }
+                    }
+                    val vJson = pullRes.versionJson ?: existingState?.remoteVersionJson ?: JSONObject()
+                    val remotePs = CatalogSyncEngine.extractPlayStoreFromVersionJson(vJson)
+                        ?: throw Exception("No Play Store version found in ${target.shortName} version.json.")
+                    val cleanPulled = remotePs.copy(whatsNewEdited = false)
+                    withContext(Dispatchers.IO) {
+                        LocalAdminCache.saveLocalPlayStoreState(cleanPulled)
+                        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+                        savedDigests[CatalogSyncEngine.PLAYSTORE_DIFF_KEY] =
+                            CatalogSyncEngine.buildSavedPlayStoreSyncRecord(cleanPulled)
+                        LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
+                    }
+                    _uiState.update { it.copy(localPlayStoreState = cleanPulled) }
+                    updateTargetSyncState(target) {
+                        it.copy(
+                            isPulling = false,
+                            lastPullSummary = "Pulled Play Store version from ${target.shortName} (${CatalogSyncEngine.formatPlayStoreSummary(cleanPulled)})."
+                        )
+                    }
+                    showToast("${target.shortName}: Play Store version pulled")
+                }
+
+                inspectTargetInternal(target, repoOverride, patOverride, preserveBanners = true)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Play Store ${if (isPush) "update" else "pull"} failed"
+                updateTargetSyncState(target) {
+                    it.copy(isPulling = false, isPushing = false, inspectError = msg)
+                }
+                showToast(msg)
+            }
+        }
+    }
+
     private fun buildCurrentLocalSnapshots(st: AdminUiState): LocalCatalogSnapshots {
         return CatalogSyncEngine.buildLocalCatalogSnapshots(
             allContent = st.contentList,
@@ -3916,7 +4104,9 @@ class AdminViewModel(
             rawSettingsData = st.rawSettingsData,
             pendingBundle = st.pendingContentBundle,
             localMetaVersions = LocalAdminCache.loadChunkMetaVersions(),
-            syncedFirestoreChunkSignatures = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
+            syncedFirestoreChunkSignatures = LocalAdminCache.loadSyncedFirestoreChunkSignatures(),
+            allUserReviews = st.allUserReviews,
+            localPlayStore = st.localPlayStoreState
         )
     }
 
@@ -4174,38 +4364,73 @@ class AdminViewModel(
                             }
                             if (idToken.isBlank()) throw Exception("Authentication required. Please sign in again.")
                             val (resolvedRepo, resolvedPat) = resolveGitHubTargetParams(repoOverride, patOverride)
-                            val allPaths = pullItems.map { it.filePath }.distinct()
+                            val playStorePullItem = pullItems.firstOrNull { it.category == LocalSyncCategory.PLAYSTORE }
+                            val filePullItems = pullItems.filter { it.category != LocalSyncCategory.PLAYSTORE }
+                            val allPaths = filePullItems.map { it.filePath }.distinct()
                             val pulledChunksMap = linkedMapOf<String, JSONObject>()
                             val pulledDigestsMap = linkedMapOf<String, RemoteTargetDigestEntry>()
                             var latestVersionJson = inspectedState.remoteVersionJson
 
-                            val batches = allPaths.chunked(20)
-                            for ((idx, batch) in batches.withIndex()) {
+                            if (allPaths.isNotEmpty()) {
+                                val batches = allPaths.chunked(20)
+                                for ((idx, batch) in batches.withIndex()) {
+                                    val (pullRes, tokNext) = executeWithTokenRefresh(idToken) { tok ->
+                                        if (target == SyncTargetType.GITHUB) {
+                                            ApiClient.pullGitHubChunks(resolvedRepo, resolvedPat, batch, idx == 0, tok).getOrThrow()
+                                        } else {
+                                            ApiClient.pullR2Chunks(batch, idx == 0, tok).getOrThrow()
+                                        }
+                                    }
+                                    idToken = tokNext
+                                    pulledChunksMap.putAll(pullRes.chunks)
+                                    pulledDigestsMap.putAll(pullRes.digests)
+                                    if (pullRes.versionJson != null) {
+                                        latestVersionJson = pullRes.versionJson
+                                    }
+                                }
+                            } else if (playStorePullItem != null) {
                                 val (pullRes, tokNext) = executeWithTokenRefresh(idToken) { tok ->
                                     if (target == SyncTargetType.GITHUB) {
-                                        ApiClient.pullGitHubChunks(resolvedRepo, resolvedPat, batch, idx == 0, tok).getOrThrow()
+                                        ApiClient.pullGitHubChunks(resolvedRepo, resolvedPat, emptyList(), true, tok).getOrThrow()
                                     } else {
-                                        ApiClient.pullR2Chunks(batch, idx == 0, tok).getOrThrow()
+                                        ApiClient.pullR2Chunks(emptyList(), true, tok).getOrThrow()
                                     }
                                 }
                                 idToken = tokNext
-                                pulledChunksMap.putAll(pullRes.chunks)
-                                pulledDigestsMap.putAll(pullRes.digests)
                                 if (pullRes.versionJson != null) {
                                     latestVersionJson = pullRes.versionJson
                                 }
                             }
 
-                            val diffByPath = pullItems.associateBy { it.filePath }
-                            val appliedCount = applyPulledTargetChunksToLocal(
-                                target = target,
-                                isForcePull = (mode == CatalogSyncMode.FORCE_PULL),
-                                pulledByPath = pulledChunksMap,
-                                diffByPath = diffByPath,
-                                serverDigests = pulledDigestsMap,
-                                remoteVersionJsonFallback = latestVersionJson,
-                                clearFirestorePending = false
-                            )
+                            var appliedCount = 0
+                            if (filePullItems.isNotEmpty()) {
+                                val diffByPath = filePullItems.associateBy { it.filePath }
+                                appliedCount += applyPulledTargetChunksToLocal(
+                                    target = target,
+                                    isForcePull = (mode == CatalogSyncMode.FORCE_PULL),
+                                    pulledByPath = pulledChunksMap,
+                                    diffByPath = diffByPath,
+                                    serverDigests = pulledDigestsMap,
+                                    remoteVersionJsonFallback = latestVersionJson,
+                                    clearFirestorePending = false
+                                )
+                            }
+
+                            if (playStorePullItem != null) {
+                                val remotePs = CatalogSyncEngine.extractPlayStoreFromVersionJson(latestVersionJson)
+                                if (remotePs != null) {
+                                    val cleanPulled = remotePs.copy(whatsNewEdited = false)
+                                    withContext(Dispatchers.IO) {
+                                        LocalAdminCache.saveLocalPlayStoreState(cleanPulled)
+                                        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+                                        savedDigests[CatalogSyncEngine.PLAYSTORE_DIFF_KEY] =
+                                            CatalogSyncEngine.buildSavedPlayStoreSyncRecord(cleanPulled)
+                                        LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
+                                    }
+                                    _uiState.update { it.copy(localPlayStoreState = cleanPulled) }
+                                    appliedCount++
+                                }
+                            }
                             pulledCount = appliedCount
                         }
 
@@ -4236,12 +4461,19 @@ class AdminViewModel(
                 if (pushSyncItems.isNotEmpty() || pushRemoveItems.isNotEmpty()) {
                     val freshState = _uiState.value
                     val freshSnapshots = withContext(Dispatchers.IO) { buildCurrentLocalSnapshots(freshState) }
+                    if (pushSyncItems.any { it.category == LocalSyncCategory.PLAYSTORE } &&
+                        !CatalogSyncEngine.isValidPlayStoreForPush(freshSnapshots.playStore)
+                    ) {
+                        throw Exception("Please enter both a Play Store Version and a positive Build number before pushing.")
+                    }
                     val validPushSync = pushSyncItems.filter { item ->
                         when (item.category) {
                             LocalSyncCategory.CONTENT -> freshSnapshots.contentChunks.containsKey(item.key)
                             LocalSyncCategory.METADATA -> freshSnapshots.metadata.hasData
                             LocalSyncCategory.COLLECTIONS -> freshSnapshots.collections.hasData
                             LocalSyncCategory.SETTINGS -> freshSnapshots.settings.hasData
+                            LocalSyncCategory.REVIEWS -> freshSnapshots.reviews.hasData
+                            LocalSyncCategory.PLAYSTORE -> CatalogSyncEngine.isValidPlayStoreForPush(freshSnapshots.playStore)
                         }
                     }
 
@@ -4264,7 +4496,13 @@ class AdminViewModel(
                                         remoteVersionJson = inspectedState.remoteVersionJson
                                     )
                                 }
-                                if (uploadPayload.fileCount > 0 || uploadPayload.deleteCount > 0) {
+                                val hasPlayStoreUpdate = uploadPayload.versionUpdates.has("playStore")
+                                if (uploadPayload.fileCount > 0 || uploadPayload.deleteCount > 0 || hasPlayStoreUpdate) {
+                                    val commitMsg = if (uploadPayload.fileCount == 0 && uploadPayload.deleteCount == 0 && hasPlayStoreUpdate) {
+                                        "chore(playstore): update Play Store version in version.json"
+                                    } else {
+                                        "chore(data): sync ${uploadPayload.fileCount} catalog file(s) from Android Admin"
+                                    }
                                     val (syncRes, _) = executeWithTokenRefresh(idToken) { tok ->
                                         if (target == SyncTargetType.GITHUB) {
                                             ApiClient.syncGitHubChunks(
@@ -4274,7 +4512,7 @@ class AdminViewModel(
                                                 deletePaths = uploadPayload.deletePaths,
                                                 versionUpdates = uploadPayload.versionUpdates,
                                                 idToken = tok,
-                                                commitMessage = "chore(data): sync ${uploadPayload.fileCount} catalog file(s) from Android Admin"
+                                                commitMessage = commitMsg
                                             ).getOrThrow()
                                         } else {
                                             ApiClient.syncR2Chunks(
@@ -4285,7 +4523,7 @@ class AdminViewModel(
                                             ).getOrThrow()
                                         }
                                     }
-                                    pushedCount = syncRes.syncedPaths.size
+                                    pushedCount = syncRes.syncedPaths.size + (if (hasPlayStoreUpdate) 1 else 0)
                                     deletedCount = syncRes.deletedPaths.size
                                     commitShaResult = syncRes.commitSha
                                     batchesResult = syncRes.batches
@@ -4296,6 +4534,12 @@ class AdminViewModel(
                                         uploadPayload.stagedDigestsByKey.forEach { (k, dig) ->
                                             val rVer = uploadPayload.stagedRemoteVersionsByKey[k].orEmpty()
                                             savedDigests[k] = SavedRemoteSyncRecord(digest = dig, remoteVersion = rVer)
+                                        }
+                                        if (hasPlayStoreUpdate) {
+                                            freshSnapshots.playStore?.let { ps ->
+                                                savedDigests[CatalogSyncEngine.PLAYSTORE_DIFF_KEY] =
+                                                    CatalogSyncEngine.buildSavedPlayStoreSyncRecord(ps)
+                                            }
                                         }
                                         pushRemoveItems.forEach { rem -> savedDigests.remove(rem.key) }
                                         LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
@@ -4314,6 +4558,12 @@ class AdminViewModel(
                                                         "count" to freshSnapshots.collections.count
                                                     )
                                                 }
+                                                k == "userReviews" -> {
+                                                    localMeta[k] = mapOf(
+                                                        "updatedAt" to ver,
+                                                        "count" to freshSnapshots.reviews.count
+                                                    )
+                                                }
                                                 else -> {
                                                     localMeta[k] = mapOf("updatedAt" to ver)
                                                 }
@@ -4325,6 +4575,7 @@ class AdminViewModel(
                                             val curRaw = _uiState.value.rawSettingsData.toMutableMap()
                                             curRaw["updatedAt"] = settingsVer
                                             LocalAdminCache.saveAppSettingsRaw(curRaw)
+                                            LocalAdminCache.pendingSettingsUpdates = false
                                             _uiState.update { stCur -> stCur.copy(rawSettingsData = curRaw) }
                                         }
                                     }
@@ -4385,6 +4636,7 @@ class AdminViewModel(
                                         curRaw["updatedAt"] = settingsVer
                                         curRaw["adminUpdatedAt"] = settingsVer
                                         LocalAdminCache.saveAppSettingsRaw(curRaw)
+                                        LocalAdminCache.pendingSettingsUpdates = false
                                         _uiState.update { stCur -> stCur.copy(rawSettingsData = curRaw) }
                                     }
 
@@ -4506,6 +4758,12 @@ class AdminViewModel(
                         remoteVersionJsonFallback.opt("Settings") ?: remoteVersionJsonFallback.opt("settings")
                     ).updatedAt
                 }
+                LocalSyncCategory.REVIEWS -> diffItem.remoteVersion.ifBlank {
+                    CatalogSyncEngine.parseCompactVersionEntry(
+                        remoteVersionJsonFallback.opt("UserReviews") ?: remoteVersionJsonFallback.opt("userReviews")
+                    ).updatedAt
+                }
+                LocalSyncCategory.PLAYSTORE -> diffItem.remoteVersion
             }
             when (diffItem.category) {
                 LocalSyncCategory.CONTENT -> {
@@ -4548,9 +4806,13 @@ class AdminViewModel(
                     colsOut = parsed.collections
                     LocalAdminCache.saveCollections(colsOut)
                     val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    val latestCollChunkId = rawObj.optString("latestChunkId")
+                        .trim()
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?: "collection_chunk_0"
                     localMeta["collections"] = mapOf(
                         "updatedAt" to verToStore,
-                        "latestChunkId" to "collection_chunk_0",
+                        "latestChunkId" to latestCollChunkId,
                         "count" to colsOut.size
                     )
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
@@ -4566,6 +4828,7 @@ class AdminViewModel(
                     rawSettingsOut = parsed.rawMap
                     appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
                     LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
+                    LocalAdminCache.pendingSettingsUpdates = false
                     val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
                     localMeta["settings"] = mapOf("updatedAt" to verToStore)
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.publicDigest
@@ -4574,6 +4837,31 @@ class AdminViewModel(
                     }
                     pulledCount++
                 }
+
+                LocalSyncCategory.REVIEWS -> {
+                    val parsed = CatalogSyncEngine.parsePulledReviewsChunk(rawObj, fallbackVer)
+                    val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    val cacheObj = JSONObject().apply {
+                        put("updatedAt", verToStore)
+                        put("count", parsed.count)
+                        put("items", JSONArray().apply {
+                            parsed.compactReviews.forEach { put(ChunkCodec.mapToJson(it)) }
+                        })
+                    }
+                    LocalAdminCache.saveR2UserReviewsCache(cacheObj.toString())
+                    repo.syncAdminReviewsMetaFromCachedUsers(
+                        targetLocalMeta = localMeta,
+                        fallbackVersion = verToStore,
+                        nowUtc = ChunkCodec.getNowUtcIso()
+                    )
+                    val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
+                    if (digestStr.isNotBlank()) {
+                        savedDigests["userReviews"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
+                    }
+                    pulledCount++
+                }
+
+                LocalSyncCategory.PLAYSTORE -> Unit
             }
         }
 
@@ -4708,7 +4996,7 @@ class AdminViewModel(
             LocalAdminCache.saveLanguages(langsOut)
             LocalAdminCache.saveQualities(qualsOut)
             val ver = meta.updatedAt.ifBlank { diffByKey["metadata"]?.remoteVersion.orEmpty() }
-            if (ver.isNotBlank()) localMeta["metadata"] = ver
+            if (ver.isNotBlank()) localMeta["metadata"] = mapOf("updatedAt" to ver)
             if (meta.digest.isNotBlank()) {
                 savedDigests["metadata"] = SavedRemoteSyncRecord(digest = meta.digest, remoteVersion = ver)
             }
@@ -4734,8 +5022,9 @@ class AdminViewModel(
             rawSettingsOut = setRes.rawMap
             appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
             LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
+            LocalAdminCache.pendingSettingsUpdates = false
             val ver = setRes.updatedAt.ifBlank { diffByKey["settings"]?.remoteVersion.orEmpty() }
-            if (ver.isNotBlank()) localMeta["settings"] = ver
+            if (ver.isNotBlank()) localMeta["settings"] = mapOf("updatedAt" to ver)
             if (setRes.fullDigest.isNotBlank()) {
                 savedDigests["settings"] = SavedRemoteSyncRecord(digest = setRes.fullDigest, remoteVersion = ver)
             }
@@ -9402,9 +9691,47 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingSettings = true) }
             try {
-                repo.saveAppSettings(updated)
-                _uiState.update { it.copy(appSettings = updated, isSavingSettings = false) }
-                showToast("App settings saved to Firestore")
+                val saved = repo.saveAppSettings(updated)
+                _uiState.update {
+                    it.copy(
+                        appSettings = updated,
+                        rawSettingsData = saved.rawMap,
+                        isSavingSettings = false
+                    )
+                }
+
+                var notice = "Admin settings saved; R2 publish skipped (not authenticated)"
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                if (idToken.isNotBlank()) {
+                    val publicJson = ChunkCodec.mapToJson(saved.publicMap)
+                    val r2Res = runCatching {
+                        executeWithTokenRefresh(idToken) { tok ->
+                            ApiClient.syncR2Settings(publicJson, saved.updatedAt, tok).getOrThrow()
+                        }.first
+                    }
+                    r2Res.onSuccess { resp ->
+                        val syncedVer = resp.optString("settingsVersion").trim().ifBlank { saved.updatedAt }
+                        withContext(Dispatchers.IO) {
+                            val publicDigest = CatalogSyncEngine.computeChunkPayloadDigest(
+                                LocalSyncCategory.SETTINGS,
+                                saved.publicMap
+                            )
+                            val r2Digests = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.R2)
+                            r2Digests["settings"] = SavedRemoteSyncRecord(
+                                digest = publicDigest,
+                                remoteVersion = syncedVer
+                            )
+                            LocalAdminCache.saveTargetSyncedDigests(SyncTargetType.R2, r2Digests)
+                            LocalAdminCache.pendingSettingsUpdates = false
+                        }
+                        notice = "Public appsettings.json published to Cloudflare R2. Admin settings saved separately."
+                    }.onFailure { err ->
+                        notice = "Admin settings saved, but R2 publish failed: ${err.message}"
+                    }
+                }
+                showToast(notice)
                 onDone()
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSavingSettings = false) }
