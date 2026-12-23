@@ -3858,13 +3858,24 @@ class AdminRepository {
         var pushedCount = 0
         var deletedCount = 0
 
+        fun resolveFirestoreUploadVer(localRaw: String, remoteRaw: String): String {
+            val cleanLocal = localRaw.trim().takeIf { it != "Local cache ready" }.orEmpty()
+            return if (cleanLocal.isNotBlank() && CatalogSyncEngine.isPureTimestampOutdated(cleanLocal, remoteRaw)) {
+                cleanLocal
+            } else {
+                CatalogSyncEngine.nextMonotonicUtcVersion(remoteRaw, cleanLocal)
+            }
+        }
+
         for (item in itemsToSync) {
+            val localVerRaw = item.localVersion.takeIf { it.isNotBlank() && it != "Local cache ready" }.orEmpty()
+            val remoteVerRaw = item.remoteVersion
             when (item.category) {
                 LocalSyncCategory.CONTENT -> {
                     val snap = snapshots.contentChunks[item.key] ?: continue
-                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
-                        snapshots.localMetaVersions[snap.chunkId],
-                        remoteVersions[snap.chunkId]
+                    val effectiveVer = resolveFirestoreUploadVer(
+                        localVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(snapshots.localMetaVersions[snap.chunkId]) },
+                        remoteVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(remoteVersions[snap.chunkId]) }
                     )
                     flushIfNeeded()
                     batch.set(
@@ -3874,24 +3885,24 @@ class AdminRepository {
                             "type" to snap.type,
                             "count" to snap.count,
                             "items" to snap.itemsMap,
-                            "updatedAt" to nextVer
+                            "updatedAt" to effectiveVer
                         )
                     )
                     opCount++
-                    val verEntry = mapOf("updatedAt" to nextVer, "count" to snap.count)
+                    val verEntry = mapOf("updatedAt" to effectiveVer, "count" to snap.count)
                     metaUpdates[snap.chunkId] = verEntry
                     nextRemoteVersions[snap.chunkId] = verEntry
-                    stagedDigests[snap.chunkId] = SavedRemoteSyncRecord(digest = snap.digest, remoteVersion = nextVer)
-                    stagedLocalVersions[snap.chunkId] = nextVer
+                    stagedDigests[snap.chunkId] = SavedRemoteSyncRecord(digest = snap.digest, remoteVersion = effectiveVer)
+                    stagedLocalVersions[snap.chunkId] = effectiveVer
                     syncedSigs[snap.chunkId] = snap.digest
                     pushedCount++
                 }
 
                 LocalSyncCategory.METADATA -> {
                     if (!snapshots.metadata.hasData) continue
-                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
-                        snapshots.localMetaVersions["metadata"],
-                        remoteVersions["metadata"]
+                    val effectiveVer = resolveFirestoreUploadVer(
+                        localVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(snapshots.localMetaVersions["metadata"]) },
+                        remoteVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(remoteVersions["metadata"]) }
                     )
                     flushIfNeeded()
                     batch.set(
@@ -3900,28 +3911,29 @@ class AdminRepository {
                             "genres" to snapshots.metadata.genres,
                             "languages" to snapshots.metadata.languages,
                             "qualities" to snapshots.metadata.qualities,
-                            "updatedAt" to nextVer
+                            "updatedAt" to effectiveVer
                         )
                     )
                     opCount++
-                    metaUpdates["metadata"] = nextVer
+                    val metaVerEntry = mapOf("updatedAt" to effectiveVer)
+                    metaUpdates["metadata"] = metaVerEntry
                     metaUpdates["genres_version"] = System.currentTimeMillis()
                     metaUpdates["languages_version"] = System.currentTimeMillis()
                     metaUpdates["qualities_version"] = System.currentTimeMillis()
-                    nextRemoteVersions["metadata"] = nextVer
+                    nextRemoteVersions["metadata"] = metaVerEntry
                     stagedDigests["metadata"] = SavedRemoteSyncRecord(
                         digest = snapshots.metadata.digest,
-                        remoteVersion = nextVer
+                        remoteVersion = effectiveVer
                     )
-                    stagedLocalVersions["metadata"] = nextVer
+                    stagedLocalVersions["metadata"] = effectiveVer
                     pushedCount++
                 }
 
                 LocalSyncCategory.COLLECTIONS -> {
                     if (!snapshots.collections.hasData) continue
-                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
-                        snapshots.localMetaVersions["collections"],
-                        remoteVersions["collections"]
+                    val effectiveVer = resolveFirestoreUploadVer(
+                        localVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(snapshots.localMetaVersions["collections"]) },
+                        remoteVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(remoteVersions["collections"]) }
                     )
                     val existingColDocs = db.collection("collection_chunks").get().await().documents
                     for (doc in existingColDocs) {
@@ -3934,11 +3946,11 @@ class AdminRepository {
                     flushIfNeeded()
                     batch.set(
                         db.collection("collection_chunks").document("collection_chunk_0"),
-                        mapOf("items" to snapshots.collections.itemsMap, "updatedAt" to nextVer)
+                        mapOf("items" to snapshots.collections.itemsMap, "updatedAt" to effectiveVer)
                     )
                     opCount++
                     val verEntry = mapOf(
-                        "updatedAt" to nextVer,
+                        "updatedAt" to effectiveVer,
                         "latestChunkId" to "collection_chunk_0",
                         "count" to snapshots.collections.count
                     )
@@ -3947,34 +3959,32 @@ class AdminRepository {
                     nextRemoteVersions["collections"] = verEntry
                     stagedDigests["collections"] = SavedRemoteSyncRecord(
                         digest = snapshots.collections.digest,
-                        remoteVersion = nextVer
+                        remoteVersion = effectiveVer
                     )
-                    stagedLocalVersions["collections"] = nextVer
+                    stagedLocalVersions["collections"] = effectiveVer
                     pushedCount++
                 }
 
                 LocalSyncCategory.SETTINGS -> {
                     if (!includeSettings || !snapshots.settings.hasData) continue
-                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
-                        snapshots.settings.version,
-                        remoteVersions["settings"]
+                    val effectiveVer = resolveFirestoreUploadVer(
+                        localVerRaw.ifBlank { snapshots.settings.version },
+                        remoteVerRaw.ifBlank { CatalogSyncEngine.extractVersionString(remoteVersions["settings"]) }
                     )
                     val cleanPublic = CatalogSyncEngine.sanitizePublicAppSettingsMap(
                         snapshots.settings.publicSettings,
-                        updatedAtOverride = nextVer
+                        updatedAtOverride = effectiveVer
                     )
                     val adminOnly = CatalogSyncEngine.extractAdminOnlyAppSettingsMap(
                         snapshots.settings.adminSettings
                     )
-                    adminOnly["adminUpdatedAt"] = nextVer
+                    adminOnly["adminUpdatedAt"] = effectiveVer
 
-                    // Write public settings (merge=false or set + merge) — match saveAppSettings & web parity
-                    val mergedAppDoc = LinkedHashMap<String, Any>().apply {
+                    val publicDocMap = LinkedHashMap<String, Any>().apply {
                         cleanPublic.forEach { (k, v) -> if (v != null) put(k, v) }
-                        adminOnly.forEach { (k, v) -> if (v != null) put(k, v) }
                     }
                     flushIfNeeded()
-                    batch.set(db.collection("settings").document("app_settings"), mergedAppDoc, SetOptions.merge())
+                    batch.set(db.collection("settings").document("app_settings"), publicDocMap)
                     opCount++
 
                     if (adminOnly.isNotEmpty()) {
@@ -3986,13 +3996,14 @@ class AdminRepository {
                         opCount++
                     }
 
-                    metaUpdates["settings"] = nextVer
-                    nextRemoteVersions["settings"] = nextVer
+                    val setVerEntry = mapOf("updatedAt" to effectiveVer)
+                    metaUpdates["settings"] = setVerEntry
+                    nextRemoteVersions["settings"] = setVerEntry
                     stagedDigests["settings"] = SavedRemoteSyncRecord(
                         digest = snapshots.settings.fullDigest,
-                        remoteVersion = nextVer
+                        remoteVersion = effectiveVer
                     )
-                    stagedLocalVersions["settings"] = nextVer
+                    stagedLocalVersions["settings"] = effectiveVer
                     pushedCount++
                 }
             }

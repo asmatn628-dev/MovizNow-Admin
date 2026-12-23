@@ -1529,12 +1529,12 @@ object CatalogSyncEngine {
         if (forceAll) {
             return PushableItemsSplit(
                 itemsToSync = diffItems.filter { it.status != SyncDiffStatus.REMOVED },
-                itemsToRemove = diffItems.filter { it.status == SyncDiffStatus.REMOVED && it.fileExistsOnRemote }
+                itemsToRemove = diffItems.filter { it.status == SyncDiffStatus.REMOVED && it.canDeleteRemote }
             )
         }
         return PushableItemsSplit(
             itemsToSync = diffItems.filter { it.syncAction == SyncAction.PUSH },
-            itemsToRemove = diffItems.filter { it.syncAction == SyncAction.DELETE_REMOTE }
+            itemsToRemove = diffItems.filter { it.syncAction == SyncAction.DELETE_REMOTE && it.canDeleteRemote }
         )
     }
 

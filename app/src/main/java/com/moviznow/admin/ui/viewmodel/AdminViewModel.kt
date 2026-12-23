@@ -4315,10 +4315,11 @@ class AdminViewModel(
                                                     )
                                                 }
                                                 else -> {
-                                                    localMeta[k] = ver
+                                                    localMeta[k] = mapOf("updatedAt" to ver)
                                                 }
                                             }
                                         }
+                                        pushRemoveItems.forEach { rem -> localMeta.remove(rem.key) }
                                         LocalAdminCache.saveChunkMetaVersions(localMeta)
                                         uploadPayload.stagedLocalVersionsByKey["settings"]?.let { settingsVer ->
                                             val curRaw = _uiState.value.rawSettingsData.toMutableMap()
@@ -4359,9 +4360,33 @@ class AdminViewModel(
                                     LocalAdminCache.saveSyncedFirestoreChunkSignatures(syncedSigs)
 
                                     val localMeta = LocalAdminCache.loadChunkMetaVersions()
-                                    fsRes.stagedLocalVersions.forEach { (k, v) -> localMeta[k] = v }
+                                    fsRes.stagedLocalVersions.forEach { (k, ver) ->
+                                        when {
+                                            k.startsWith("movie_chunk_") || k.startsWith("series_chunk_") -> {
+                                                val cnt = freshSnapshots.contentChunks[k]?.count ?: 0
+                                                localMeta[k] = mapOf("updatedAt" to ver, "count" to cnt)
+                                            }
+                                            k == "collections" -> {
+                                                localMeta[k] = mapOf(
+                                                    "updatedAt" to ver,
+                                                    "latestChunkId" to freshSnapshots.collections.latestChunkId,
+                                                    "count" to freshSnapshots.collections.count
+                                                )
+                                            }
+                                            else -> {
+                                                localMeta[k] = mapOf("updatedAt" to ver)
+                                            }
+                                        }
+                                    }
                                     pushRemoveItems.forEach { rem -> localMeta.remove(rem.key) }
                                     LocalAdminCache.saveChunkMetaVersions(localMeta)
+                                    fsRes.stagedLocalVersions["settings"]?.let { settingsVer ->
+                                        val curRaw = _uiState.value.rawSettingsData.toMutableMap()
+                                        curRaw["updatedAt"] = settingsVer
+                                        curRaw["adminUpdatedAt"] = settingsVer
+                                        LocalAdminCache.saveAppSettingsRaw(curRaw)
+                                        _uiState.update { stCur -> stCur.copy(rawSettingsData = curRaw) }
+                                    }
 
                                     val fsDigests = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.FIRESTORE)
                                     fsDigests.putAll(fsRes.stagedDigests)
@@ -4454,6 +4479,8 @@ class AdminViewModel(
         var appSettingsOut = _uiState.value.appSettings
         var rawSettingsOut = _uiState.value.rawSettingsData
         var contentUpdated = false
+        var metaPulled = false
+        var colsPulled = false
         var pulledCount = 0
 
         val pulledContentChunkKeys = linkedSetOf<String>()
@@ -4507,11 +4534,12 @@ class AdminViewModel(
                     LocalAdminCache.saveLanguages(langsOut)
                     LocalAdminCache.saveQualities(qualsOut)
                     val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
-                    localMeta["metadata"] = verToStore
+                    localMeta["metadata"] = mapOf("updatedAt" to verToStore)
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
                     if (digestStr.isNotBlank()) {
                         savedDigests["metadata"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
                     }
+                    metaPulled = true
                     pulledCount++
                 }
 
@@ -4529,6 +4557,7 @@ class AdminViewModel(
                     if (digestStr.isNotBlank()) {
                         savedDigests["collections"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
                     }
+                    colsPulled = true
                     pulledCount++
                 }
 
@@ -4538,7 +4567,7 @@ class AdminViewModel(
                     appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
                     LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
                     val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
-                    localMeta["settings"] = verToStore
+                    localMeta["settings"] = mapOf("updatedAt" to verToStore)
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.publicDigest
                     if (digestStr.isNotBlank()) {
                         savedDigests["settings"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
@@ -4584,15 +4613,33 @@ class AdminViewModel(
         }
 
         _uiState.update { st ->
+            val curB = st.pendingContentBundle
             val nextBundle = when {
                 clearFirestorePending -> LocalAdminCache.PendingContentBundle()
-                syncedMatchedContentIds.isNotEmpty() -> st.pendingContentBundle.copy(
-                    contentUpdates = st.pendingContentBundle.contentUpdates - syncedMatchedContentIds,
-                    deletedContentIds = st.pendingContentBundle.deletedContentIds - syncedMatchedContentIds
+                isForcePull -> curB.copy(
+                    contentUpdates = if (contentUpdated) emptyMap() else curB.contentUpdates,
+                    deletedContentIds = if (contentUpdated) emptySet() else curB.deletedContentIds,
+                    contentReordered = if (contentUpdated) false else curB.contentReordered,
+                    genreUpdates = if (metaPulled) emptyMap() else curB.genreUpdates,
+                    deletedGenreIds = if (metaPulled) emptySet() else curB.deletedGenreIds,
+                    genresReordered = if (metaPulled) false else curB.genresReordered,
+                    languageUpdates = if (metaPulled) emptyMap() else curB.languageUpdates,
+                    deletedLanguageIds = if (metaPulled) emptySet() else curB.deletedLanguageIds,
+                    languagesReordered = if (metaPulled) false else curB.languagesReordered,
+                    qualityUpdates = if (metaPulled) emptyMap() else curB.qualityUpdates,
+                    deletedQualityIds = if (metaPulled) emptySet() else curB.deletedQualityIds,
+                    qualitiesReordered = if (metaPulled) false else curB.qualitiesReordered,
+                    collectionUpdates = if (colsPulled) emptyMap() else curB.collectionUpdates,
+                    deletedCollectionIds = if (colsPulled) emptySet() else curB.deletedCollectionIds,
+                    collectionsReordered = if (colsPulled) false else curB.collectionsReordered
                 )
-                else -> st.pendingContentBundle
+                syncedMatchedContentIds.isNotEmpty() -> curB.copy(
+                    contentUpdates = curB.contentUpdates - syncedMatchedContentIds,
+                    deletedContentIds = curB.deletedContentIds - syncedMatchedContentIds
+                )
+                else -> curB
             }
-            if (nextBundle != st.pendingContentBundle) {
+            if (nextBundle != curB) {
                 LocalAdminCache.savePendingContentBundle(nextBundle)
             }
             st.copy(
