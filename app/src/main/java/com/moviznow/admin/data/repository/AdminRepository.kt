@@ -1187,6 +1187,7 @@ class AdminRepository {
                 if (hasAny) info else null
             },
             orders = ordersList,
+            playSub = ChunkCodec.normalizePlaySubMap(data["playSub"]),
             movieRequests = reqList,
             reportedLinks = reportedList,
             isWhitelisted = stdPhone.isNotBlank() && whitelistedPhones.contains(stdPhone),
@@ -2914,21 +2915,51 @@ class AdminRepository {
     }
 
     @Suppress("UNCHECKED_CAST")
-    suspend fun deleteOrderOnUser(userId: String, orderId: String) {
+    suspend fun deleteOrderOnUser(userId: String, orderId: String, isPlayOrder: Boolean = false) {
         val userRef = db.collection("users").document(userId)
         val snap = userRef.get().await()
         val data = snap.data ?: throw Exception("User not found")
+        val rawPlaySub = ChunkCodec.normalizePlaySubMap(data["playSub"])
+        val playOrderId = ChunkCodec.getPlaySubOrderId(rawPlaySub)
+        val playLoid = (rawPlaySub?.get("loid") ?: rawPlaySub?.get("latestOrderId"))?.toString()?.trim().orEmpty()
+        val matchesPlaySub = isPlayOrder || (playOrderId != null && playOrderId == orderId)
+
         val rawOrders = (data["orders"] as? List<*>)?.mapNotNull { (it as? Map<String, Any?>)?.toMutableMap() } ?: emptyList()
         val removedOrder = rawOrders.firstOrNull { it["id"]?.toString() == orderId }
-        val filtered = rawOrders.filterNot { it["id"]?.toString() == orderId }.map { toMinimalOrderMap(it) }
+        val filtered = rawOrders.filterNot { o ->
+            val oid = o["id"]?.toString()?.trim().orEmpty()
+            oid == orderId || (matchesPlaySub && playLoid.isNotBlank() && (oid == "GP_$playLoid" || oid == playLoid))
+        }.map { toMinimalOrderMap(it) }
+
         val orderDeleteNowUtc = ChunkCodec.getNowUtcIso()
-        val deleteOrderUpdates = mapOf("orders" to filtered, "updatedAt" to orderDeleteNowUtc)
+        val deleteOrderUpdates = mutableMapOf<String, Any>(
+            "updatedAt" to orderDeleteNowUtc
+        )
+        if (matchesPlaySub) {
+            deleteOrderUpdates["playSub"] = FieldValue.delete()
+            if (filtered.size != rawOrders.size) {
+                deleteOrderUpdates["orders"] = filtered
+            }
+        } else {
+            deleteOrderUpdates["orders"] = filtered
+        }
+
         userRef.set(
             deleteOrderUpdates,
             SetOptions.merge()
         ).await()
-        mergeUserIntoRawCache(userId, data + deleteOrderUpdates)
-        if (removedOrder != null && (removedOrder["scrnsht"]?.toString() == "yes" || removedOrder["ps"] != null || removedOrder["paymentScreenshotUrl"] != null)) {
+
+        val cachedMerged = data.toMutableMap().apply {
+            put("updatedAt", orderDeleteNowUtc)
+            if (matchesPlaySub) {
+                remove("playSub")
+                if (filtered.size != rawOrders.size) put("orders", filtered)
+            } else {
+                put("orders", filtered)
+            }
+        }
+        mergeUserIntoRawCache(userId, cachedMerged)
+        if (!matchesPlaySub && removedOrder != null && (removedOrder["scrnsht"]?.toString() == "yes" || removedOrder["ps"] != null || removedOrder["paymentScreenshotUrl"] != null)) {
             val idToken = runCatching { auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
             if (!idToken.isNullOrBlank()) {
                 runCatching { ApiClient.deleteOrderScreenshot(orderId, idToken) }

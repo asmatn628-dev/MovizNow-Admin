@@ -176,12 +176,16 @@ fun OrdersScreen(
             val matchStatus = if (statusFilter == "all") true else o.status == statusFilter
             val userRole = usersById[o.userId]?.role?.ifBlank { o.userRole } ?: o.userRole
             val matchRole = roleFilter == "all" || userRole == roleFilter || o.userRole == roleFilter
+            val matchPlaySub = o.playSub?.entries?.any { (k, v) ->
+                k.lowercase().contains(q) || (v?.toString()?.lowercase()?.contains(q) == true)
+            } == true
             val matchQ = q.isEmpty() ||
                 o.userName.lowercase().contains(q) ||
                 o.userEmail.lowercase().contains(q) ||
                 o.trxId.orEmpty().lowercase().contains(q) ||
                 o.senderBank.orEmpty().lowercase().contains(q) ||
-                o.id.lowercase().contains(q)
+                o.id.lowercase().contains(q) ||
+                matchPlaySub
             matchStatus && matchRole && matchQ
         }
     }
@@ -315,6 +319,7 @@ fun OrdersScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val shortOrderId = if (order.id.startsWith("GP_")) order.id else order.id.takeLast(6)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = order.userName.ifBlank { order.userEmail.ifBlank { order.userId } },
@@ -323,15 +328,17 @@ fun OrdersScreen(
                                         fontSize = 15.sp
                                     )
                                     Text(
-                                        text = "$displayContact • #${order.id.takeLast(6)} • ${order.userRole.uppercase()}",
+                                        text = "$displayContact • #$shortOrderId • ${order.userRole.uppercase()}",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     StatusBadge(text = order.status.uppercase(), color = statusColor(order.status))
-                                    IconButton(onClick = { editingOrder = order }, enabled = !isOrderBusy, modifier = Modifier.size(30.dp)) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit Order", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                    if (!order.isPlayOrder) {
+                                        IconButton(onClick = { editingOrder = order }, enabled = !isOrderBusy, modifier = Modifier.size(30.dp)) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit Order", tint = MovizColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                     LoadingIconButton(
                                         onClick = { deletingOrder = order },
@@ -341,6 +348,24 @@ fun OrdersScreen(
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete Order", tint = MovizColors.Red, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+
+                            if (order.isPlayOrder && !order.playSub.isNullOrEmpty()) {
+                                val playStateRaw = (order.playSub["st"] ?: order.playSub["state"])?.toString()
+                                val playActive = (order.playSub["act"] as? Boolean) ?: (order.playSub["active"] as? Boolean) ?: false
+                                val isPlayTest = (order.playSub["tst"] as? Boolean) == true || (order.playSub["isTestPurchase"] as? Boolean) == true
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusBadge(
+                                        text = ChunkCodec.formatPlayStateShort(playStateRaw),
+                                        color = if (playActive) MovizColors.Emerald else MovizColors.TextMuted
+                                    )
+                                    if (isPlayTest) {
+                                        StatusBadge(text = "TEST", color = MovizColors.Amber)
                                     }
                                 }
                             }
@@ -365,18 +390,34 @@ fun OrdersScreen(
                                         )
                                     }
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MovizColors.Emerald.copy(alpha = 0.14f),
-                                    border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.3f))
-                                ) {
-                                    Text(
-                                        text = "Rs ${order.amount.roundToInt()}",
-                                        color = MovizColors.Emerald,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
+                                if (order.isPlayOrder && order.amount == 0.0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MovizColors.Sky.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, MovizColors.Sky.copy(alpha = 0.3f))
+                                    ) {
+                                        Text(
+                                            text = "Google Play",
+                                            color = MovizColors.Sky,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MovizColors.Emerald.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, MovizColors.Emerald.copy(alpha = 0.3f))
+                                    ) {
+                                        Text(
+                                            text = "Rs ${order.amount.roundToInt()}",
+                                            color = MovizColors.Emerald,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -450,7 +491,7 @@ fun OrdersScreen(
                                 }
                             }
 
-                            if (order.status == "pending") {
+                            if (order.status == "pending" && !order.isPlayOrder) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -541,14 +582,18 @@ fun OrdersScreen(
                                     StatusBadge(text = target.status.uppercase(), color = statusColor(target.status))
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text("AMOUNT", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    Text("Rs ${target.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                                    Text(if (target.isPlayOrder && target.amount == 0.0) "BILLING" else "AMOUNT", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    if (target.isPlayOrder && target.amount == 0.0) {
+                                        Text("Google Play", color = MovizColors.Sky, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                    } else {
+                                        Text("Rs ${target.amount.roundToInt()}", color = MovizColors.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                                    }
                                 }
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column {
                                     Text("TYPE", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    Text(target.type.uppercase(), color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(if (target.isPlayOrder) "GOOGLE PLAY" else target.type.uppercase(), color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text("CREATED", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -562,6 +607,139 @@ fun OrdersScreen(
                         }
                     }
 
+                    if (target.isPlayOrder && !target.playSub.isNullOrEmpty()) {
+                        val playSub = target.playSub
+                        val playStateRaw = (playSub["st"] ?: playSub["state"])?.toString()
+                        val playActive = (playSub["act"] as? Boolean) ?: (playSub["active"] as? Boolean) ?: false
+                        val isPlayTest = (playSub["tst"] as? Boolean) == true || (playSub["isTestPurchase"] as? Boolean) == true
+                        val keyLabels = remember {
+                            mapOf(
+                                "oid" to "Order ID",
+                                "orderId" to "Order ID",
+                                "loid" to "Latest Order ID",
+                                "latestOrderId" to "Latest Order ID",
+                                "pid" to "Product ID",
+                                "productId" to "Product ID",
+                                "bpid" to "Base Plan ID",
+                                "basePlanId" to "Base Plan ID",
+                                "plid" to "Plan ID",
+                                "planId" to "Plan ID",
+                                "st" to "State",
+                                "state" to "State",
+                                "act" to "Active",
+                                "active" to "Active",
+                                "ar" to "Auto Renew",
+                                "autoRenew" to "Auto Renew",
+                                "exp" to "Expiry Time",
+                                "expiryTime" to "Expiry Time",
+                                "cr" to "Created At",
+                                "createdAt" to "Created At",
+                                "u" to "Updated At",
+                                "updatedAt" to "Updated At",
+                                "tst" to "Test Purchase",
+                                "isTestPurchase" to "Test Purchase",
+                                "th" to "Token Hash",
+                                "tokenHash" to "Token Hash"
+                            )
+                        }
+                        val preferredOrder = remember {
+                            listOf(
+                                "oid", "orderId",
+                                "loid", "latestOrderId",
+                                "pid", "productId",
+                                "bpid", "basePlanId",
+                                "plid", "planId",
+                                "st", "state",
+                                "act", "active",
+                                "ar", "autoRenew",
+                                "exp", "expiryTime",
+                                "cr", "createdAt",
+                                "u", "updatedAt",
+                                "tst", "isTestPurchase",
+                                "th", "tokenHash"
+                            )
+                        }
+                        val orderedKeys = remember(playSub) {
+                            preferredOrder.filter { playSub.containsKey(it) && playSub[it] != null } +
+                                playSub.keys.filter { it !in preferredOrder && playSub[it] != null }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, MovizColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("GOOGLE PLAY SUBSCRIPTION (playSub)", color = MovizColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusBadge(
+                                            text = ChunkCodec.formatPlayStateShort(playStateRaw),
+                                            color = if (playActive) MovizColors.Emerald else MovizColors.TextMuted
+                                        )
+                                        if (isPlayTest) {
+                                            StatusBadge(text = "TEST", color = MovizColors.Amber)
+                                        }
+                                    }
+                                }
+                                orderedKeys.forEach { key ->
+                                    val rawVal = playSub[key]
+                                    val formattedVal = when {
+                                        rawVal is Boolean -> if (rawVal) "Yes (true)" else "No (false)"
+                                        key in setOf("exp", "expiryTime", "cr", "createdAt", "u", "updatedAt") && rawVal is String -> {
+                                            val local = ChunkCodec.formatLocalDateTime(rawVal, fallback = rawVal)
+                                            if (local != rawVal) "$local ($rawVal)" else rawVal
+                                        }
+                                        else -> rawVal?.toString().orEmpty()
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MovizColors.BgSurface,
+                                        border = BorderStroke(1.dp, MovizColors.Border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = keyLabels[key] ?: key,
+                                                    color = MovizColors.TextMuted,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = MovizColors.BgElevated
+                                                ) {
+                                                    Text(
+                                                        text = key,
+                                                        color = MovizColors.Sky,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = formattedVal,
+                                                color = MovizColors.TextPrimary,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     // User Submitted Payment Proof
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -598,6 +776,7 @@ fun OrdersScreen(
                                 )
                             }
                         }
+                    }
                     }
 
                     // User Information + WhatsApp Deep Link
@@ -700,6 +879,7 @@ fun OrdersScreen(
                         }
                     }
 
+                    if (!target.isPlayOrder) {
                     // Active Payment Accounts (Unified from Web)
                     val activeBanks = remember(state.appSettings) { ChunkCodec.effectiveBankAccounts(state.appSettings) }
                     Surface(
@@ -737,10 +917,11 @@ fun OrdersScreen(
                             }
                         }
                     }
+                    }
 
                     // Modal Footer Actions
                     HorizontalDivider(color = MovizColors.Border)
-                    if (target.status == "pending") {
+                    if (target.status == "pending" && !target.isPlayOrder) {
                         val isTargetBusy = target.id in state.processingOrderIds
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -773,13 +954,18 @@ fun OrdersScreen(
                             }
                         }
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            OutlinedButton(onClick = {
-                                editingOrder = target
-                                selectedOrder = null
-                            }) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Edit Order", fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (target.isPlayOrder) Arrangement.End else Arrangement.SpaceBetween
+                        ) {
+                            if (!target.isPlayOrder) {
+                                OutlinedButton(onClick = {
+                                    editingOrder = target
+                                    selectedOrder = null
+                                }) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Edit Order", fontSize = 12.sp)
+                                }
                             }
                             Button(
                                 onClick = {
@@ -931,7 +1117,10 @@ fun OrdersScreen(
             onDismissRequest = { if (!isDeletingBusy) deletingOrder = null },
             containerColor = MovizColors.BgSurface,
             title = { Text("Delete Order?", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("Remove order #${target.id.takeLast(6)} (${target.userName})?", color = MovizColors.TextSecondary) },
+            text = {
+                val displayOid = if (target.id.startsWith("GP_")) target.id else target.id.takeLast(6)
+                Text("Remove order #$displayOid (${target.userName})?", color = MovizColors.TextSecondary)
+            },
             confirmButton = {
                 LoadingButton(
                     onClick = {

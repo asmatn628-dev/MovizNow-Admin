@@ -7,6 +7,7 @@ import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.LinkDef
+import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.data.model.Season
@@ -2946,5 +2947,129 @@ object ChunkCodec {
             linkId = resolvedLinkId,
             linkUrl = resolvedLinkUrl
         )
+    }
+
+    fun normalizePlaySubMap(raw: Any?): Map<String, Any?>? {
+        val m = raw as? Map<*, *> ?: return null
+        val cleaned = linkedMapOf<String, Any?>()
+        m.forEach { (k, v) ->
+            val key = k?.toString()?.trim().orEmpty()
+            if (key.isNotEmpty() && v != null) {
+                cleaned[key] = v
+            }
+        }
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
+    fun formatPlayStateShort(state: String?): String {
+        val clean = state?.trim()?.uppercase(Locale.US).orEmpty()
+        if (clean.isBlank()) return "UNKNOWN"
+        return clean.removePrefix("SUBSCRIPTION_STATE_").replace('_', ' ')
+    }
+
+    fun getPlaySubOrderId(playSub: Map<String, Any?>?): String? {
+        if (playSub.isNullOrEmpty()) return null
+        val oid = (playSub["oid"] ?: playSub["orderId"])?.toString()?.trim().orEmpty()
+        if (oid.isNotBlank()) return oid
+        val loid = (playSub["loid"] ?: playSub["latestOrderId"])?.toString()?.trim().orEmpty()
+        val pid = (playSub["pid"] ?: playSub["productId"])?.toString()?.trim().orEmpty()
+        val th = (playSub["th"] ?: playSub["tokenHash"])?.toString()?.trim().orEmpty()
+        if (loid.isBlank() && pid.isBlank() && th.isBlank()) return null
+        val fallbackDigits = loid.filter { it.isDigit() }.takeLast(6).padStart(6, '0')
+        return if (loid.isNotBlank()) "GP_$fallbackDigits" else "GP_PLAY"
+    }
+
+    fun buildPlaySubOrderRecord(user: UserProfile): OrderRecord? {
+        val ps = user.playSub ?: return null
+        if (ps.isEmpty()) return null
+
+        val oid = getPlaySubOrderId(ps) ?: return null
+        val loid = (ps["loid"] ?: ps["latestOrderId"])?.toString()?.trim().orEmpty()
+        val pid = (ps["pid"] ?: ps["productId"])?.toString()?.trim().orEmpty()
+        val bpid = (ps["bpid"] ?: ps["basePlanId"])?.toString()?.trim().orEmpty()
+        val plid = (ps["plid"] ?: ps["planId"])?.toString()?.trim().orEmpty()
+        val th = (ps["th"] ?: ps["tokenHash"])?.toString()?.trim().orEmpty()
+        val st = (ps["st"] ?: ps["state"])?.toString()?.trim().orEmpty()
+            .ifBlank { "SUBSCRIPTION_STATE_UNSPECIFIED" }
+        val isTest = (ps["tst"] as? Boolean) == true || (ps["isTestPurchase"] as? Boolean) == true
+        val rawUpdated = (ps["u"] ?: ps["updatedAt"])?.toString()?.trim().orEmpty()
+        val rawCreated = (ps["cr"] ?: ps["createdAt"])?.toString()?.trim().orEmpty()
+            .ifBlank { rawUpdated }
+            .ifBlank { user.updatedAt.orEmpty() }
+            .ifBlank { user.createdAt }
+
+        val hint = "$plid $bpid $pid".lowercase(Locale.US)
+        val planRole = if (hint.contains("basic")) "basic" else "vip"
+        val months = when {
+            Regex("(^|[_-])2y\\b").containsMatchIn(hint) || hint.contains("2year") -> 24
+            Regex("(^|[_-])1y").containsMatchIn(hint) || hint.contains("1year") -> 12
+            Regex("(^|[_-])6m").containsMatchIn(hint) -> 6
+            Regex("(^|[_-])3m").containsMatchIn(hint) -> 3
+            Regex("(^|[_-])1m").containsMatchIn(hint) -> 1
+            else -> {
+                Regex("(\\d+)\\s*y").find(hint)?.groupValues?.getOrNull(1)?.toIntOrNull()?.times(12)
+                    ?: Regex("(\\d+)\\s*m").find(hint)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: 1
+            }
+        }.coerceAtLeast(1)
+
+        val roleLabel = if (planRole == "basic") "Basic" else "VIP"
+        val planName = "$roleLabel ($months Month${if (months > 1) "s" else ""}) • Google Play"
+
+        val stateUpper = st.uppercase(Locale.US)
+        val orderStatus = when (stateUpper) {
+            "SUBSCRIPTION_STATE_PENDING" -> "pending"
+            "SUBSCRIPTION_STATE_REVOKED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED" -> "declined"
+            else -> "approved"
+        }
+
+        val senderBank = buildString {
+            append("Google Play")
+            if (bpid.isNotBlank()) append(" • $bpid")
+            if (isTest) append(" (Test)")
+        }
+        val trxId = loid.ifBlank { th.take(16) }.ifBlank { null }
+
+        return OrderRecord(
+            id = oid,
+            userId = user.uid,
+            userName = user.effectiveName,
+            userEmail = user.email,
+            userRole = user.role.ifBlank { "user" },
+            type = "membership",
+            amount = 0.0,
+            status = orderStatus,
+            createdAt = rawCreated,
+            months = months,
+            planName = planName,
+            planRole = planRole,
+            items = emptyList(),
+            trxId = trxId,
+            senderBank = senderBank,
+            scrnsht = "no",
+            paymentScreenshotUrl = null,
+            isPlayOrder = true,
+            playSub = ps
+        )
+    }
+
+    fun userOrdersWithPlaySub(user: UserProfile): List<OrderRecord> {
+        val playOrder = buildPlaySubOrderRecord(user)
+        val ps = user.playSub
+        val loid = (ps?.get("loid") ?: ps?.get("latestOrderId"))?.toString()?.trim().orEmpty()
+        val manual = if (playOrder == null) {
+            user.orders
+        } else {
+            user.orders.filterNot { o ->
+                o.id == playOrder.id || (loid.isNotBlank() && (o.id == "GP_$loid" || o.id == loid))
+            }
+        }
+        return if (playOrder != null) listOf(playOrder) + manual else manual
+    }
+
+    fun deriveOrdersFromUsers(users: List<UserProfile>): List<OrderRecord> {
+        return users
+            .flatMap { userOrdersWithPlaySub(it) }
+            .sortedByDescending { parseVersionTime(it.createdAt) }
     }
 }

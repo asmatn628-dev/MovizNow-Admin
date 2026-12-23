@@ -1089,7 +1089,7 @@ class AdminViewModel(
                     )
                 }
 
-                val derivedOrders = users.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                val derivedOrders = ChunkCodec.deriveOrdersFromUsers(users)
                 val derivedRequests = aggregateMovieRequests(users)
                 val contentById = overlayed.content.associateBy { it.id }
                 val derivedReports = users.flatMap { u ->
@@ -1213,7 +1213,7 @@ class AdminViewModel(
                             users = mergedUsers,
                             allUserReviews = repo.getAllCachedUserReviews(),
                             pendingUserUpdates = pending,
-                            orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                            orders = ChunkCodec.deriveOrdersFromUsers(mergedUsers),
                             movieRequests = aggregateMovieRequests(mergedUsers),
                             reportedLinks = derivedReports
                         )
@@ -1284,7 +1284,7 @@ class AdminViewModel(
                         users = mergedUsers,
                         allUserReviews = repo.getAllCachedUserReviews(),
                         pendingUserUpdates = pending,
-                        orders = mergedUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                        orders = ChunkCodec.deriveOrdersFromUsers(mergedUsers),
                         movieRequests = aggregateMovieRequests(mergedUsers),
                         reportedLinks = derivedReports,
                         incomeRecords = incomes
@@ -1547,6 +1547,12 @@ class AdminViewModel(
             } else {
                 (fields["expiryNoticeSent"] as? Boolean) ?: u.expiryNoticeSent
             },
+            playSub = if (fields.containsKey("playSub")) {
+                if (fields["playSub"] == "__DELETE_FIELD__") null
+                else ChunkCodec.normalizePlaySubMap(fields["playSub"])
+            } else {
+                u.playSub
+            },
             rawFields = updatedRaw
         )
         return ChunkCodec.normalizeUser(updated)
@@ -1582,7 +1588,7 @@ class AdminViewModel(
                         isSyncingUsers = false,
                         pendingUserUpdates = emptyMap(),
                         users = nextUsers,
-                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                        orders = ChunkCodec.deriveOrdersFromUsers(nextUsers),
                         movieRequests = aggregateMovieRequests(nextUsers),
                         reportedLinks = derivedReports
                     )
@@ -1675,7 +1681,7 @@ class AdminViewModel(
                 state.copy(
                     pendingUserUpdates = emptyMap(),
                     users = baseUsers,
-                    orders = baseUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                    orders = ChunkCodec.deriveOrdersFromUsers(baseUsers),
                     movieRequests = aggregateMovieRequests(baseUsers),
                     reportedLinks = derivedReports
                 )
@@ -2108,6 +2114,7 @@ class AdminViewModel(
                     updates["phone"] = ChunkCodec.standardizePhone(u2.phone).ifBlank { u2.phone }
                 }
                 if (u1.city.isNullOrBlank() && !u2.city.isNullOrBlank()) updates["city"] = u2.city
+                if (u1.playSub == null && u2.playSub != null) updates["playSub"] = u2.playSub
                 if (mergedOrders.isNotEmpty()) updates["orders"] = mergedOrders
 
                 repo.saveUserRawFields(u1.uid, updates, ignoreConflictUids = setOf(u2.uid))
@@ -2119,7 +2126,7 @@ class AdminViewModel(
                         .map { if (it.uid == u1.uid) updatedPrimary else it }
                     state.copy(
                         users = nextUsers,
-                        orders = nextUsers.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                        orders = ChunkCodec.deriveOrdersFromUsers(nextUsers),
                         movieRequests = aggregateMovieRequests(nextUsers)
                     )
                 }
@@ -3061,12 +3068,13 @@ class AdminViewModel(
                         processingOrderIds = state.processingOrderIds - order.id,
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                        orders = ChunkCodec.deriveOrdersFromUsers(updatedUsers)
                     )
                 }
                 syncedTargetUser?.let { autoSyncUserContactsSilently(listOf(it)) }
                 val warnSuffix = res.notificationWarning?.let { " ($it)" }.orEmpty()
-                showToast("Order #${order.id.takeLast(6)} approved$warnSuffix")
+                val displayOid = if (order.id.startsWith("GP_")) order.id else order.id.takeLast(6)
+                showToast("Order #$displayOid approved$warnSuffix")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
@@ -3095,11 +3103,12 @@ class AdminViewModel(
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                        orders = ChunkCodec.deriveOrdersFromUsers(updatedUsers)
                     )
                 }
                 val warnSuffix = res.notificationWarning?.let { " ($it)" }.orEmpty()
-                showToast("Order #${order.id.takeLast(6)} declined$warnSuffix")
+                val displayOid = if (order.id.startsWith("GP_")) order.id else order.id.takeLast(6)
+                showToast("Order #$displayOid declined$warnSuffix")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(processingOrderIds = it.processingOrderIds - order.id) }
@@ -3157,9 +3166,25 @@ class AdminViewModel(
                 showToast("${if (req.action == "approve") "Approving" else "Declining"} Order #${req.orderId}...")
 
                 var resolvedUserId = req.userId
+                var isResolvedPlayOrder = false
                 if (resolvedUserId.isNullOrBlank()) {
-                    resolvedUserId = _uiState.value.orders.firstOrNull { it.id == req.orderId }?.userId
-                        ?: _uiState.value.users.firstOrNull { u -> u.orders.any { it.id == req.orderId } }?.uid
+                    val matchedOrder = _uiState.value.orders.firstOrNull { it.id == req.orderId }
+                    if (matchedOrder != null) {
+                        resolvedUserId = matchedOrder.userId
+                        isResolvedPlayOrder = matchedOrder.isPlayOrder
+                    } else {
+                        val matchedUser = _uiState.value.users.firstOrNull { u ->
+                            u.orders.any { it.id == req.orderId } || ChunkCodec.getPlaySubOrderId(u.playSub) == req.orderId
+                        }
+                        if (matchedUser != null) {
+                            resolvedUserId = matchedUser.uid
+                            isResolvedPlayOrder = ChunkCodec.getPlaySubOrderId(matchedUser.playSub) == req.orderId &&
+                                matchedUser.orders.none { it.id == req.orderId }
+                        }
+                    }
+                } else {
+                    val matchedOrder = _uiState.value.orders.firstOrNull { it.id == req.orderId && it.userId == resolvedUserId }
+                    isResolvedPlayOrder = matchedOrder?.isPlayOrder == true
                 }
 
                 if (resolvedUserId.isNullOrBlank()) {
@@ -3167,12 +3192,35 @@ class AdminViewModel(
                         runCatching { repo.deltaRefreshUsers(manual = true, forceFull = false) }.getOrNull()
                     }
                     if (delta != null) {
-                        resolvedUserId = delta.users.firstOrNull { u -> u.orders.any { it.id == req.orderId } }?.uid
+                        val matchedDeltaUser = delta.users.firstOrNull { u ->
+                            u.orders.any { it.id == req.orderId } || ChunkCodec.getPlaySubOrderId(u.playSub) == req.orderId
+                        }
+                        if (matchedDeltaUser != null) {
+                            resolvedUserId = matchedDeltaUser.uid
+                            isResolvedPlayOrder = ChunkCodec.getPlaySubOrderId(matchedDeltaUser.playSub) == req.orderId &&
+                                matchedDeltaUser.orders.none { it.id == req.orderId }
+                        }
+                        val merged = ChunkCodec.mergeUsersByUid(
+                            existing = _uiState.value.users,
+                            incoming = delta.users
+                        )
+                        _uiState.update { st ->
+                            st.copy(
+                                users = merged,
+                                orders = ChunkCodec.deriveOrdersFromUsers(merged)
+                            )
+                        }
                     }
                 }
 
                 if (resolvedUserId.isNullOrBlank()) {
                     showToast("Could not find user for Order #${req.orderId}")
+                    return@launch
+                }
+
+                if (isResolvedPlayOrder) {
+                    _uiState.update { it.copy(reviewOrderId = req.orderId) }
+                    showToast("Google Play orders are verified automatically")
                     return@launch
                 }
 
@@ -3202,7 +3250,7 @@ class AdminViewModel(
                     state.copy(
                         incomeRecords = cachedIncomes,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                        orders = ChunkCodec.deriveOrdersFromUsers(updatedUsers)
                     )
                 }
                 if (targetStatus == "approved") {
@@ -3261,7 +3309,7 @@ class AdminViewModel(
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                        orders = ChunkCodec.deriveOrdersFromUsers(updatedUsers)
                     )
                 }
                 val warnSuffix = notifyWarning?.let { " ($it)" }.orEmpty()
@@ -3280,16 +3328,27 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(processingOrderIds = it.processingOrderIds + order.id) }
             try {
-                repo.deleteOrderOnUser(order.userId, order.id)
+                repo.deleteOrderOnUser(order.userId, order.id, order.isPlayOrder)
                 _uiState.update { state ->
                     val updatedUsers = state.users.map { u ->
                         if (u.uid != order.userId) u
-                        else u.copy(orders = u.orders.filterNot { it.id == order.id })
+                        else if (order.isPlayOrder) {
+                            val playLoid = (u.playSub?.get("loid") ?: u.playSub?.get("latestOrderId"))?.toString()?.trim().orEmpty()
+                            u.copy(
+                                playSub = null,
+                                orders = u.orders.filterNot { o ->
+                                    o.id == order.id || (playLoid.isNotBlank() && (o.id == "GP_$playLoid" || o.id == playLoid))
+                                },
+                                rawFields = u.rawFields - "playSub"
+                            )
+                        } else {
+                            u.copy(orders = u.orders.filterNot { it.id == order.id })
+                        }
                     }
                     state.copy(
                         processingOrderIds = state.processingOrderIds - order.id,
                         users = updatedUsers,
-                        orders = updatedUsers.flatMap { it.orders }.sortedByDescending { ChunkCodec.parseVersionTime(it.createdAt) }
+                        orders = ChunkCodec.deriveOrdersFromUsers(updatedUsers)
                     )
                 }
                 showToast("Order deleted")
@@ -5145,7 +5204,7 @@ class AdminViewModel(
                         _uiState.update { st ->
                             st.copy(
                                 users = merged,
-                                orders = merged.flatMap { u -> u.orders }.sortedByDescending { o -> ChunkCodec.parseVersionTime(o.createdAt) },
+                                orders = ChunkCodec.deriveOrdersFromUsers(merged),
                                 movieRequests = aggregateMovieRequests(merged)
                             )
                         }

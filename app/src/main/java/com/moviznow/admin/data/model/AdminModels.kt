@@ -65,6 +65,7 @@ data class UserProfile(
     val webDevice: WebDeviceInfo? = null,
     val androidDevice: AndroidDeviceInfo? = null,
     val orders: List<OrderRecord> = emptyList(),
+    val playSub: Map<String, Any?>? = null,
     val movieRequests: List<MovieRequestRecord> = emptyList(),
     val reportedLinks: List<ReportedLinkRecord> = emptyList(),
     val isWhitelisted: Boolean = false,
@@ -221,7 +222,9 @@ data class OrderRecord(
     val trxId: String? = null,
     val senderBank: String? = null,
     val scrnsht: String = "no",
-    val paymentScreenshotUrl: String? = null
+    val paymentScreenshotUrl: String? = null,
+    val isPlayOrder: Boolean = false,
+    val playSub: Map<String, Any?>? = null
 ) {
     val hasScreenshot: Boolean
         get() = scrnsht.equals("yes", ignoreCase = true) || !paymentScreenshotUrl.isNullOrBlank()
