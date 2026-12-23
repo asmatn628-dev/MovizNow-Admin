@@ -1010,6 +1010,7 @@ object CatalogSyncEngine {
             hasData = hasSettings,
             publicSettings = publicSettings,
             adminSettings = adminSettings,
+            mergedFullSettings = mergedRawSettings,
             version = settingsVersion,
             publicDigest = publicSettingsDigest,
             fullDigest = fullSettingsDigest,
@@ -1569,13 +1570,23 @@ object CatalogSyncEngine {
         val remoteChunksMap = getCompactChunksMap(remoteVersionJson)
         var hasChunkEntries = false
 
+        fun resolveEffectiveUploadVer(localRaw: String, remoteRaw: String): String {
+            val cleanLocal = localRaw.trim().takeIf { it != "Local cache ready" }.orEmpty()
+            return if (cleanLocal.isNotBlank() && isPureTimestampOutdated(cleanLocal, remoteRaw)) {
+                cleanLocal
+            } else {
+                nextMonotonicUtcVersion(cleanLocal, remoteRaw)
+            }
+        }
+
         for (item in itemsToSync) {
             when (item.category) {
                 LocalSyncCategory.CONTENT -> {
                     val snap = snapshots.contentChunks[item.key] ?: continue
-                    val remoteTs = remoteChunksMap[snap.chunkId]?.updatedAt
-                    val localTs = extractVersionString(snapshots.localMetaVersions[snap.chunkId])
-                    val updatedAt = nextMonotonicUtcVersion(localTs, remoteTs)
+                    val remoteTs = remoteChunksMap[snap.chunkId]?.updatedAt.orEmpty()
+                    val localTs = item.localVersion.takeIf { it.isNotBlank() && it != "Local cache ready" }
+                        ?: extractVersionString(snapshots.localMetaVersions[snap.chunkId])
+                    val updatedAt = resolveEffectiveUploadVer(localTs, remoteTs)
 
                     val itemsJson = JSONObject()
                     snap.itemsMap.forEach { (itemId, rawMap) ->
@@ -1613,7 +1624,7 @@ object CatalogSyncEngine {
                     if (!snapshots.metadata.hasData) continue
                     val remoteTs = parseCompactVersionEntry(remoteVersionJson.opt("metadata")).updatedAt
                     val localTs = extractVersionString(snapshots.localMetaVersions["metadata"])
-                    val updatedAt = nextMonotonicUtcVersion(localTs, remoteTs)
+                    val updatedAt = resolveEffectiveUploadVer(localTs, remoteTs)
 
                     val genresArr = JSONArray().apply {
                         snapshots.metadata.genres.forEach { g -> put(ChunkCodec.mapToJson(g)) }
@@ -1654,7 +1665,7 @@ object CatalogSyncEngine {
                         remoteVersionJson.opt("Collections") ?: remoteVersionJson.opt("collections")
                     ).updatedAt
                     val localTs = extractVersionString(snapshots.localMetaVersions["collections"])
-                    val updatedAt = nextMonotonicUtcVersion(localTs, remoteTs)
+                    val updatedAt = resolveEffectiveUploadVer(localTs, remoteTs)
 
                     val itemsJson = JSONObject()
                     snapshots.collections.itemsMap.forEach { (id, m) ->
@@ -1694,7 +1705,7 @@ object CatalogSyncEngine {
                     val localTs = snapshots.settings.version.ifBlank {
                         extractVersionString(snapshots.localMetaVersions["settings"])
                     }
-                    val updatedAt = nextMonotonicUtcVersion(localTs, remoteTs)
+                    val updatedAt = resolveEffectiveUploadVer(localTs, remoteTs)
                     val cleanPublic = sanitizePublicAppSettingsMap(
                         snapshots.settings.publicSettings,
                         updatedAtOverride = updatedAt

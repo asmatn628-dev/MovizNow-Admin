@@ -37,6 +37,7 @@ object MovizColors {
     val Amber = Color(0xFFF59E0B)
     val Sky = Color(0xFF0EA5E9)
     val Blue = Color(0xFF3B82F6)
+    val Indigo = Color(0xFF6366F1)
     val Purple = Color(0xFFA855F7)
     val Pink = Color(0xFFEC4899)
     val Red = Color(0xFFEF4444)

@@ -3571,6 +3571,11 @@ class AdminRepository {
         if (commitContent) {
             LocalAdminCache.saveCatalogChunks(nextCachedChunks)
             LocalAdminCache.lastCatalogRefreshAt = System.currentTimeMillis()
+            val sigs = linkedMapOf<String, String>()
+            nextCachedChunks.forEach { (cid, itemsMap) ->
+                sigs[cid] = CatalogSyncEngine.computeChunkPayloadDigest(LocalSyncCategory.CONTENT, itemsMap)
+            }
+            LocalAdminCache.saveSyncedFirestoreChunkSignatures(sigs)
         }
         if (commitTaxonomy) {
             LocalAdminCache.saveGenres(genres.sortedBy { it.order }.mapIndexed { idx, g -> g.copy(order = idx + 1) })

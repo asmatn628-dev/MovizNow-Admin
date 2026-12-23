@@ -4203,6 +4203,7 @@ class AdminViewModel(
                                 pulledByPath = pulledChunksMap,
                                 diffByPath = diffByPath,
                                 serverDigests = pulledDigestsMap,
+                                remoteVersionJsonFallback = latestVersionJson,
                                 clearFirestorePending = false
                             )
                             pulledCount = appliedCount
@@ -4301,11 +4302,30 @@ class AdminViewModel(
 
                                         val localMeta = LocalAdminCache.loadChunkMetaVersions()
                                         uploadPayload.stagedLocalVersionsByKey.forEach { (k, ver) ->
-                                            if (!localMeta.containsKey(k)) {
-                                                localMeta[k] = ver
+                                            when {
+                                                k.startsWith("movie_chunk_") || k.startsWith("series_chunk_") -> {
+                                                    val cnt = freshSnapshots.contentChunks[k]?.count ?: 0
+                                                    localMeta[k] = mapOf("updatedAt" to ver, "count" to cnt)
+                                                }
+                                                k == "collections" -> {
+                                                    localMeta[k] = mapOf(
+                                                        "updatedAt" to ver,
+                                                        "latestChunkId" to freshSnapshots.collections.latestChunkId,
+                                                        "count" to freshSnapshots.collections.count
+                                                    )
+                                                }
+                                                else -> {
+                                                    localMeta[k] = ver
+                                                }
                                             }
                                         }
                                         LocalAdminCache.saveChunkMetaVersions(localMeta)
+                                        uploadPayload.stagedLocalVersionsByKey["settings"]?.let { settingsVer ->
+                                            val curRaw = _uiState.value.rawSettingsData.toMutableMap()
+                                            curRaw["updatedAt"] = settingsVer
+                                            LocalAdminCache.saveAppSettingsRaw(curRaw)
+                                            _uiState.update { stCur -> stCur.copy(rawSettingsData = curRaw) }
+                                        }
                                     }
                                 }
                             }
@@ -4419,11 +4439,13 @@ class AdminViewModel(
         pulledByPath: Map<String, JSONObject>,
         diffByPath: Map<String, LocalRemoteDiffItem>,
         serverDigests: Map<String, RemoteTargetDigestEntry>,
-        clearFirestorePending: Boolean
+        remoteVersionJsonFallback: JSONObject = JSONObject(),
+        clearFirestorePending: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
         val cachedChunks = LocalAdminCache.loadCatalogChunks()
         val localMeta = LocalAdminCache.loadChunkMetaVersions()
         val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+        val syncedFsSigs = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
 
         var genresOut = _uiState.value.genres
         var langsOut = _uiState.value.languages
@@ -4435,19 +4457,39 @@ class AdminViewModel(
         var pulledCount = 0
 
         val pulledContentChunkKeys = linkedSetOf<String>()
+        val syncedMatchedContentIds = linkedSetOf<String>()
+        val remoteChunksFallbackMap = CatalogSyncEngine.getCompactChunksMap(remoteVersionJsonFallback)
 
         for ((filePath, rawObj) in pulledByPath) {
             val diffItem = diffByPath[filePath] ?: continue
-            val fallbackVer = diffItem.remoteVersion
+            val fallbackVer = when (diffItem.category) {
+                LocalSyncCategory.CONTENT -> diffItem.remoteVersion.ifBlank {
+                    remoteChunksFallbackMap[diffItem.key]?.updatedAt.orEmpty()
+                }
+                LocalSyncCategory.METADATA -> diffItem.remoteVersion.ifBlank {
+                    CatalogSyncEngine.parseCompactVersionEntry(remoteVersionJsonFallback.opt("metadata")).updatedAt
+                }
+                LocalSyncCategory.COLLECTIONS -> diffItem.remoteVersion.ifBlank {
+                    CatalogSyncEngine.parseCompactVersionEntry(
+                        remoteVersionJsonFallback.opt("Collections") ?: remoteVersionJsonFallback.opt("collections")
+                    ).updatedAt
+                }
+                LocalSyncCategory.SETTINGS -> diffItem.remoteVersion.ifBlank {
+                    CatalogSyncEngine.parseCompactVersionEntry(
+                        remoteVersionJsonFallback.opt("Settings") ?: remoteVersionJsonFallback.opt("settings")
+                    ).updatedAt
+                }
+            }
             when (diffItem.category) {
                 LocalSyncCategory.CONTENT -> {
                     val parsed = CatalogSyncEngine.parsePulledContentChunk(rawObj, diffItem.key, fallbackVer)
                     cachedChunks[diffItem.key] = parsed.itemsMap
                     pulledContentChunkKeys.add(diffItem.key)
-                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
-                    if (verToStore.isNotBlank()) {
-                        localMeta[diffItem.key] = mapOf("updatedAt" to verToStore, "count" to parsed.itemsMap.size)
+                    if (syncedFsSigs[diffItem.key] != null && syncedFsSigs[diffItem.key] == parsed.digest) {
+                        syncedMatchedContentIds.addAll(parsed.itemsMap.keys)
                     }
+                    val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    localMeta[diffItem.key] = mapOf("updatedAt" to verToStore, "count" to parsed.itemsMap.size)
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
                     if (digestStr.isNotBlank()) {
                         savedDigests[diffItem.key] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
@@ -4464,10 +4506,8 @@ class AdminViewModel(
                     LocalAdminCache.saveGenres(genresOut)
                     LocalAdminCache.saveLanguages(langsOut)
                     LocalAdminCache.saveQualities(qualsOut)
-                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
-                    if (verToStore.isNotBlank()) {
-                        localMeta["metadata"] = verToStore
-                    }
+                    val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    localMeta["metadata"] = verToStore
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
                     if (digestStr.isNotBlank()) {
                         savedDigests["metadata"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
@@ -4479,14 +4519,12 @@ class AdminViewModel(
                     val parsed = CatalogSyncEngine.parsePulledCollectionsChunk(rawObj, fallbackVer)
                     colsOut = parsed.collections
                     LocalAdminCache.saveCollections(colsOut)
-                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
-                    if (verToStore.isNotBlank()) {
-                        localMeta["collections"] = mapOf(
-                            "updatedAt" to verToStore,
-                            "latestChunkId" to "collection_chunk_0",
-                            "count" to colsOut.size
-                        )
-                    }
+                    val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    localMeta["collections"] = mapOf(
+                        "updatedAt" to verToStore,
+                        "latestChunkId" to "collection_chunk_0",
+                        "count" to colsOut.size
+                    )
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
                     if (digestStr.isNotBlank()) {
                         savedDigests["collections"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
@@ -4499,10 +4537,8 @@ class AdminViewModel(
                     rawSettingsOut = parsed.rawMap
                     appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
                     LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
-                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
-                    if (verToStore.isNotBlank()) {
-                        localMeta["settings"] = verToStore
-                    }
+                    val verToStore = fallbackVer.ifBlank { parsed.updatedAt }.ifBlank { ChunkCodec.getNowUtcIso() }
+                    localMeta["settings"] = verToStore
                     val digestStr = serverDigests[filePath]?.digest ?: parsed.publicDigest
                     if (digestStr.isNotBlank()) {
                         savedDigests["settings"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
@@ -4548,6 +4584,17 @@ class AdminViewModel(
         }
 
         _uiState.update { st ->
+            val nextBundle = when {
+                clearFirestorePending -> LocalAdminCache.PendingContentBundle()
+                syncedMatchedContentIds.isNotEmpty() -> st.pendingContentBundle.copy(
+                    contentUpdates = st.pendingContentBundle.contentUpdates - syncedMatchedContentIds,
+                    deletedContentIds = st.pendingContentBundle.deletedContentIds - syncedMatchedContentIds
+                )
+                else -> st.pendingContentBundle
+            }
+            if (nextBundle != st.pendingContentBundle) {
+                LocalAdminCache.savePendingContentBundle(nextBundle)
+            }
             st.copy(
                 contentList = rebuiltContent,
                 genres = genresOut,
@@ -4556,7 +4603,7 @@ class AdminViewModel(
                 collections = colsOut,
                 appSettings = appSettingsOut,
                 rawSettingsData = rawSettingsOut,
-                pendingContentBundle = if (clearFirestorePending) LocalAdminCache.PendingContentBundle() else st.pendingContentBundle
+                pendingContentBundle = nextBundle
             )
         }
         pulledCount

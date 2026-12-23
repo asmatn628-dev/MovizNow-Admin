@@ -1897,6 +1897,7 @@ fun ContentSyncTargetsDialog(
     onDismiss: () -> Unit
 ) {
     var activeTarget by remember { mutableStateOf(SyncTargetType.R2) }
+    var sessionInspectedTargets by remember { mutableStateOf(emptySet<SyncTargetType>()) }
     var showGitHubOverrides by remember { mutableStateOf(false) }
     var repoInput by remember(defaultGitHubRepo) { mutableStateOf(defaultGitHubRepo) }
     var patInput by remember(defaultGitHubPat) { mutableStateOf(defaultGitHubPat) }
@@ -1909,9 +1910,11 @@ fun ContentSyncTargetsDialog(
     val patArg = if (activeTarget == SyncTargetType.GITHUB) patInput.trim() else null
 
     LaunchedEffect(activeTarget) {
-        val st = targetSyncStates[activeTarget]
-        if (st == null || (!st.hasInspected && !st.isInspecting)) {
-            onInspectTarget(activeTarget, repoArg, patArg)
+        if (!sessionInspectedTargets.contains(activeTarget)) {
+            sessionInspectedTargets = sessionInspectedTargets + activeTarget
+            if (!(targetSyncStates[activeTarget]?.isBusy == true)) {
+                onInspectTarget(activeTarget, repoArg, patArg)
+            }
         }
     }
 
