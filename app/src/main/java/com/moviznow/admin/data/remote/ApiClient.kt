@@ -4,6 +4,7 @@ import com.moviznow.admin.BuildConfig
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.util.PosterUrlUtils
+import com.moviznow.admin.data.util.RemoteTargetDigestEntry
 import com.moviznow.admin.data.model.CatalogPostItem
 import com.moviznow.admin.data.model.CatalogPostsPageResult
 import com.moviznow.admin.data.model.DomainSettings
@@ -2220,6 +2221,14 @@ object ApiClient {
         val idIndexUpdated: Boolean? = null
     )
 
+    data class RemoteChunkPullResult(
+        val targetLabel: String,
+        val versionJson: JSONObject?,
+        val chunks: Map<String, JSONObject>,
+        val digests: Map<String, RemoteTargetDigestEntry>,
+        val missingPaths: List<String>
+    )
+
     private fun parseInspectResponse(json: JSONObject, defaultLabel: String): RemoteChunkInspectResult {
         val existingList = mutableListOf<String>()
         val arr = json.optJSONArray("existingFiles")
@@ -2236,6 +2245,47 @@ object ApiClient {
             versionJson = json.optJSONObject("versionJson") ?: JSONObject(),
             existingFiles = existingList,
             settingsFileExists = json.optBoolean("settingsFileExists", false)
+        )
+    }
+
+    private fun parseDigestsMap(digestsObj: JSONObject?): Map<String, RemoteTargetDigestEntry> {
+        if (digestsObj == null) return emptyMap()
+        val out = linkedMapOf<String, RemoteTargetDigestEntry>()
+        val keys = digestsObj.keys()
+        while (keys.hasNext()) {
+            val path = keys.next()
+            val entry = digestsObj.optJSONObject(path) ?: continue
+            val digest = entry.optString("digest").trim().takeIf { it.isNotBlank() && it != "null" }
+            val upd = entry.optString("updatedAt").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            out[path] = RemoteTargetDigestEntry(digest = digest, updatedAt = upd)
+        }
+        return out
+    }
+
+    private fun parsePullResponse(json: JSONObject, defaultLabel: String): RemoteChunkPullResult {
+        val chunksMap = linkedMapOf<String, JSONObject>()
+        json.optJSONObject("chunks")?.let { chunksObj ->
+            val keys = chunksObj.keys()
+            while (keys.hasNext()) {
+                val path = keys.next()
+                val obj = chunksObj.optJSONObject(path) ?: continue
+                chunksMap[path] = obj
+            }
+        }
+        val missing = mutableListOf<String>()
+        json.optJSONArray("missingPaths")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i).trim()
+                if (p.isNotBlank()) missing.add(p)
+            }
+        }
+        val label = json.optString("repo").ifBlank { json.optString("workerUrl") }.ifBlank { defaultLabel }
+        return RemoteChunkPullResult(
+            targetLabel = label,
+            versionJson = json.optJSONObject("versionJson"),
+            chunks = chunksMap,
+            digests = parseDigestsMap(json.optJSONObject("digests")),
+            missingPaths = missing
         )
     }
 
@@ -2295,6 +2345,53 @@ object ApiClient {
         }
     }
 
+    suspend fun inspectGitHubChunkDigests(
+        repo: String? = null,
+        pat: String? = null,
+        paths: List<String>,
+        idToken: String
+    ): Result<Map<String, RemoteTargetDigestEntry>> {
+        if (paths.isEmpty()) return Result.success(emptyMap())
+        val cleanRepo = normalizeGitHubRepo(repo)
+        val body = JSONObject().apply {
+            val cleanPat = pat?.trim().orEmpty()
+            if (cleanRepo.isNotBlank()) put("repo", cleanRepo)
+            if (cleanPat.isNotBlank()) put("pat", cleanPat)
+            put("paths", JSONArray(paths))
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/github/inspect-chunk-digests", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "GitHub digest check failed" })
+            }
+            parseDigestsMap(json.optJSONObject("digests"))
+        }
+    }
+
+    suspend fun pullGitHubChunks(
+        repo: String? = null,
+        pat: String? = null,
+        paths: List<String>,
+        includeVersion: Boolean,
+        idToken: String
+    ): Result<RemoteChunkPullResult> {
+        val cleanRepo = normalizeGitHubRepo(repo)
+        val body = JSONObject().apply {
+            val cleanPat = pat?.trim().orEmpty()
+            if (cleanRepo.isNotBlank()) put("repo", cleanRepo)
+            if (cleanPat.isNotBlank()) put("pat", cleanPat)
+            put("paths", JSONArray(paths))
+            put("includeVersion", includeVersion)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/github/pull-chunks", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "GitHub pull failed" })
+            }
+            parsePullResponse(json, cleanLabelOrDefault(cleanRepo, "GitHub"))
+        }
+    }
+
     suspend fun syncGitHubChunks(
         repo: String? = null,
         pat: String? = null,
@@ -2330,6 +2427,39 @@ object ApiClient {
                 throw Exception(json.optString("error").ifBlank { "R2 inspect failed" })
             }
             parseInspectResponse(json, "Cloudflare R2")
+        }
+    }
+
+    suspend fun inspectR2ChunkDigests(
+        paths: List<String>,
+        idToken: String
+    ): Result<Map<String, RemoteTargetDigestEntry>> {
+        if (paths.isEmpty()) return Result.success(emptyMap())
+        val body = JSONObject().put("paths", JSONArray(paths))
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/r2/inspect-chunk-digests", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "R2 digest check failed" })
+            }
+            parseDigestsMap(json.optJSONObject("digests"))
+        }
+    }
+
+    suspend fun pullR2Chunks(
+        paths: List<String>,
+        includeVersion: Boolean,
+        idToken: String
+    ): Result<RemoteChunkPullResult> {
+        val body = JSONObject().apply {
+            put("paths", JSONArray(paths))
+            put("includeVersion", includeVersion)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJsonWithClient(syncClient, "/api/r2/pull-chunks", body, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "R2 pull failed" })
+            }
+            parsePullResponse(json, "Cloudflare R2")
         }
     }
 

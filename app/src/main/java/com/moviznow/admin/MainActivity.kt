@@ -113,13 +113,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.model.AdminUpdateInfo
 import com.moviznow.admin.data.model.AppNotification
 import com.moviznow.admin.data.security.BiometricLockManager
 import com.moviznow.admin.data.security.GitHubAuthSecurity
 import com.moviznow.admin.data.updater.AdminUpdateManager
+import com.moviznow.admin.data.util.CatalogSyncMode
 import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.SyncTargetType
 import com.moviznow.admin.ui.components.AppUpdateDialog
 import com.moviznow.admin.ui.components.ContentSyncTargetsDialog
 import com.moviznow.admin.ui.components.PendingChangesReviewDialog
@@ -1186,6 +1189,11 @@ fun MovizNowAdminRoot(
             if (!isAppLocked && showContentSyncTargetsModal) {
                 val seriesCount = remember(state.contentList) { state.contentList.count { CatalogSyncPayloadBuilder.isSeriesItem(it) } }
                 val movieCount = state.contentList.size - seriesCount
+                val canSyncSettings = remember(state.currentAdmin) {
+                    val admin = state.currentAdmin
+                    val role = admin?.role?.trim()?.lowercase().orEmpty()
+                    role == "admin" || role == "owner" || (admin != null && MovizNowFirebase.isOwnerEmail(admin.email))
+                }
                 ContentSyncTargetsDialog(
                     contentCount = state.contentList.size,
                     movieCount = movieCount,
@@ -1197,22 +1205,18 @@ fun MovizNowAdminRoot(
                     pendingContentCount = state.pendingContentChangesCount + state.pendingTaxonomyChangesCount,
                     defaultGitHubRepo = state.appSettings.githubRepo,
                     defaultGitHubPat = state.appSettings.githubToken,
-                    isSyncingGitHub = state.isSyncingLocalGitHub,
-                    isSyncingR2 = state.isSyncingLocalR2,
-                    isSyncingFirestore = state.isSyncingContent,
-                    lastSummary = state.lastContentSyncSummary,
-                    onDismiss = { showContentSyncTargetsModal = false },
-                    onClearSummary = vm::clearLastContentSyncSummary,
-                    onSyncTargets = { syncGitHub, syncR2, syncFirestore, repoOverride, patOverride, forceFullFirestore ->
-                        vm.syncContentLocalToTargets(
-                            syncGitHub = syncGitHub,
-                            syncR2 = syncR2,
-                            syncFirestore = syncFirestore,
-                            repoOverride = repoOverride,
-                            patOverride = patOverride,
-                            forceFullFirestore = forceFullFirestore
-                        )
-                    }
+                    canSyncAppSettings = canSyncSettings,
+                    includeAppSettings = state.includeFirestoreSettingsSync,
+                    targetSyncStates = state.targetSyncStates,
+                    onToggleIncludeAppSettings = vm::toggleIncludeFirestoreSettingsSync,
+                    onInspectTarget = { target, repoOverride, patOverride ->
+                        vm.inspectTargetCatalog(target, repoOverride, patOverride)
+                    },
+                    onRunTargetAction = { target, mode, repoOverride, patOverride ->
+                        vm.runTargetCatalogAction(target, mode, repoOverride, patOverride)
+                    },
+                    onClearTargetBanners = vm::clearTargetSyncBanners,
+                    onDismiss = { showContentSyncTargetsModal = false }
                 )
             }
 

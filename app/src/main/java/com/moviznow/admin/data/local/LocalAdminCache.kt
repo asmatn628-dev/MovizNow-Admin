@@ -15,6 +15,8 @@ import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.UserProfile
 import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.SavedRemoteSyncRecord
+import com.moviznow.admin.data.util.SyncTargetType
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -57,6 +59,11 @@ object LocalAdminCache {
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
     private const val FILE_MEDIA_MODAL_PREFS = "media_modal_prefs.json"
     private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
+    private const val FILE_SYNCED_DIGESTS_GITHUB = "synced_digests_github.json"
+    private const val FILE_SYNCED_DIGESTS_R2 = "synced_digests_r2.json"
+    private const val FILE_SYNCED_DIGESTS_FIRESTORE = "synced_digests_firestore.json"
+    private const val FILE_SYNCED_FIRESTORE_CHUNK_HASHES = "synced_firestore_chunk_hashes.json"
+    private const val KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC = "include_firestore_settings_sync"
 
     @Volatile
     private var appContext: Context? = null
@@ -236,6 +243,77 @@ object LocalAdminCache {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
         writeJsonText(FILE_USER_MTIMES, obj.toString())
+    }
+
+    var includeFirestoreSettingsSync: Boolean
+        get() = prefs?.getBoolean(KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC, true) ?: true
+        set(value) { prefs?.edit()?.putBoolean(KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC, value)?.apply() }
+
+    private fun targetDigestFileName(target: SyncTargetType): String = when (target) {
+        SyncTargetType.GITHUB -> FILE_SYNCED_DIGESTS_GITHUB
+        SyncTargetType.R2 -> FILE_SYNCED_DIGESTS_R2
+        SyncTargetType.FIRESTORE -> FILE_SYNCED_DIGESTS_FIRESTORE
+    }
+
+    fun loadTargetSyncedDigests(target: SyncTargetType): MutableMap<String, SavedRemoteSyncRecord> {
+        val raw = readJsonText(targetDigestFileName(target)) ?: return mutableMapOf()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = mutableMapOf<String, SavedRemoteSyncRecord>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val entry = obj.optJSONObject(k) ?: continue
+                val digest = entry.optString("digest").trim()
+                if (digest.isNotBlank()) {
+                    val ver = entry.optString("remoteVersion").trim()
+                        .ifBlank { entry.optString("githubVersion").trim() }
+                    out[k] = SavedRemoteSyncRecord(digest = digest, remoteVersion = ver)
+                }
+            }
+            out
+        }.getOrDefault(mutableMapOf())
+    }
+
+    fun saveTargetSyncedDigests(target: SyncTargetType, map: Map<String, SavedRemoteSyncRecord>) {
+        val obj = JSONObject()
+        map.forEach { (k, rec) ->
+            if (rec.digest.isNotBlank()) {
+                obj.put(
+                    k,
+                    JSONObject().apply {
+                        put("digest", rec.digest)
+                        if (rec.remoteVersion.isNotBlank()) {
+                            put("remoteVersion", rec.remoteVersion)
+                        }
+                    }
+                )
+            }
+        }
+        writeJsonText(targetDigestFileName(target), obj.toString())
+    }
+
+    fun loadSyncedFirestoreChunkSignatures(): MutableMap<String, String> {
+        val raw = readJsonText(FILE_SYNCED_FIRESTORE_CHUNK_HASHES) ?: return mutableMapOf()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = mutableMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val sig = obj.optString(k).trim()
+                if (sig.isNotBlank()) out[k] = sig
+            }
+            out
+        }.getOrDefault(mutableMapOf())
+    }
+
+    fun saveSyncedFirestoreChunkSignatures(map: Map<String, String>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            if (v.isNotBlank()) obj.put(k, v)
+        }
+        writeJsonText(FILE_SYNCED_FIRESTORE_CHUNK_HASHES, obj.toString())
     }
 
     // ==================== CATALOG CHUNKS CACHE ====================

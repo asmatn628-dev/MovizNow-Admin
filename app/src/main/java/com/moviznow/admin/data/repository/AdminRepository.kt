@@ -43,7 +43,15 @@ import com.moviznow.admin.data.model.UserReview
 import com.moviznow.admin.data.model.WebDeviceInfo
 import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.remote.ApiClient
+import com.moviznow.admin.data.util.CatalogSyncEngine
 import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.FirestoreVerifyKey
+import com.moviznow.admin.data.util.LocalCatalogSnapshots
+import com.moviznow.admin.data.util.LocalRemoteDiffItem
+import com.moviznow.admin.data.util.LocalSyncCategory
+import com.moviznow.admin.data.util.RemoteTargetDigestEntry
+import com.moviznow.admin.data.util.SavedRemoteSyncRecord
+import com.moviznow.admin.data.util.SyncTargetType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -3576,6 +3584,442 @@ class AdminRepository {
         return finalContentOut.sortedWith(
             compareByDescending<ContentItem> { it.order }
                 .thenByDescending { it.createdAt }
+        )
+    }
+
+    // ==================== FIRESTORE LOCAL <-> REMOTE INSPECT / PULL / SELECTIVE PUSH ====================
+
+    data class FirestorePullBundleResult(
+        val pulledContentChunks: Map<String, CatalogSyncEngine.PulledContentResult>,
+        val pulledMetadata: CatalogSyncEngine.PulledMetadataResult?,
+        val pulledCollections: CatalogSyncEngine.PulledCollectionsResult?,
+        val pulledSettings: CatalogSyncEngine.PulledSettingsResult?,
+        val pulledKeys: Set<String>,
+        val pulledCount: Int
+    )
+
+    data class FirestoreSelectivePushResult(
+        val pushedCount: Int,
+        val deletedCount: Int,
+        val updatedRemoteVersions: Map<String, Any?>,
+        val stagedDigests: Map<String, SavedRemoteSyncRecord>,
+        val stagedLocalVersions: Map<String, String>,
+        val syncedContentSignatures: Map<String, String>
+    )
+
+    suspend fun fetchFirestoreChunkMetaServer(): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val snap = runCatching {
+            db.collection("chunk_meta").document("versions").get(Source.SERVER).await()
+        }.getOrElse {
+            db.collection("chunk_meta").document("versions").get().await()
+        }
+        snap.data ?: emptyMap()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun fetchFirestoreDigestsForKeys(
+        keysToVerify: List<FirestoreVerifyKey>,
+        remoteVersions: Map<String, Any?>
+    ): Map<String, RemoteTargetDigestEntry> = withContext(Dispatchers.IO) {
+        if (keysToVerify.isEmpty()) return@withContext emptyMap()
+        val out = linkedMapOf<String, RemoteTargetDigestEntry>()
+
+        for (entry in keysToVerify) {
+            when (entry.category) {
+                LocalSyncCategory.CONTENT -> {
+                    val snap = runCatching {
+                        db.collection("content_chunks").document(entry.key).get(Source.SERVER).await()
+                    }.getOrElse {
+                        runCatching { db.collection("content_chunks").document(entry.key).get().await() }.getOrNull()
+                    }
+                    if (snap != null && snap.exists()) {
+                        val itemsMap = (snap.data?.get("items") as? Map<String, Any?>) ?: emptyMap()
+                        val digest = CatalogSyncEngine.computeChunkPayloadDigest(LocalSyncCategory.CONTENT, itemsMap)
+                        out[entry.key] = RemoteTargetDigestEntry(
+                            digest = digest,
+                            updatedAt = CatalogSyncEngine.extractVersionString(remoteVersions[entry.key]),
+                            count = itemsMap.size
+                        )
+                    }
+                }
+
+                LocalSyncCategory.METADATA -> {
+                    val snap = runCatching {
+                        db.collection("content_chunks").document("metadata").get(Source.SERVER).await()
+                    }.getOrElse {
+                        runCatching { db.collection("content_chunks").document("metadata").get().await() }.getOrNull()
+                    }
+                    if (snap != null && snap.exists()) {
+                        val data = snap.data ?: emptyMap()
+                        val digest = CatalogSyncEngine.computeChunkPayloadDigest(LocalSyncCategory.METADATA, data)
+                        out["metadata"] = RemoteTargetDigestEntry(
+                            digest = digest,
+                            updatedAt = CatalogSyncEngine.extractVersionString(remoteVersions["metadata"])
+                        )
+                    }
+                }
+
+                LocalSyncCategory.COLLECTIONS -> {
+                    val chunkIds = CatalogSyncEngine.enumerateCollectionChunkIds(entry.remoteLatestChunkId)
+                    val mergedItems = linkedMapOf<String, Any?>()
+                    for (colChunkId in chunkIds) {
+                        val snap = runCatching {
+                            db.collection("collection_chunks").document(colChunkId).get(Source.SERVER).await()
+                        }.getOrElse {
+                            runCatching { db.collection("collection_chunks").document(colChunkId).get().await() }.getOrNull()
+                        }
+                        if (snap != null && snap.exists()) {
+                            val items = snap.data?.get("items") as? Map<String, Any?>
+                            if (items != null) mergedItems.putAll(items)
+                        }
+                    }
+                    if (mergedItems.isNotEmpty() || remoteVersions.containsKey("collections")) {
+                        val digest = CatalogSyncEngine.computeChunkPayloadDigest(LocalSyncCategory.COLLECTIONS, mergedItems)
+                        out["collections"] = RemoteTargetDigestEntry(
+                            digest = digest,
+                            updatedAt = CatalogSyncEngine.extractVersionString(remoteVersions["collections"] ?: remoteVersions["Collections"]),
+                            count = mergedItems.size,
+                            latestChunkId = entry.remoteLatestChunkId ?: "collection_chunk_0"
+                        )
+                    }
+                }
+
+                LocalSyncCategory.SETTINGS -> {
+                    val pubSnap = runCatching {
+                        db.collection("settings").document("app_settings").get(Source.SERVER).await()
+                    }.getOrElse {
+                        runCatching { db.collection("settings").document("app_settings").get().await() }.getOrNull()
+                    }
+                    val admSnap = runCatching {
+                        db.collection("settings").document("admin_settings").get(Source.SERVER).await()
+                    }.getOrNull()
+                    val merged = linkedMapOf<String, Any?>()
+                    pubSnap?.data?.let { merged.putAll(it) }
+                    admSnap?.data?.let { merged.putAll(it) }
+                    if (merged.isNotEmpty()) {
+                        val digest = CatalogSyncEngine.computeFullAppSettingsDigest(merged)
+                        val upd = CatalogSyncEngine.extractVersionString(
+                            remoteVersions["settings"] ?: merged["updatedAt"] ?: merged["adminUpdatedAt"]
+                        )
+                        out["settings"] = RemoteTargetDigestEntry(digest = digest, updatedAt = upd)
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun pullFirestoreDiffItems(
+        itemsToPull: List<LocalRemoteDiffItem>,
+        remoteVersions: Map<String, Any?>,
+        existingRawSettings: Map<String, Any?>
+    ): FirestorePullBundleResult = withContext(Dispatchers.IO) {
+        val pulledContent = linkedMapOf<String, CatalogSyncEngine.PulledContentResult>()
+        var pulledMeta: CatalogSyncEngine.PulledMetadataResult? = null
+        var pulledCols: CatalogSyncEngine.PulledCollectionsResult? = null
+        var pulledSettings: CatalogSyncEngine.PulledSettingsResult? = null
+        val pulledKeys = linkedSetOf<String>()
+
+        for (item in itemsToPull) {
+            when (item.category) {
+                LocalSyncCategory.CONTENT -> {
+                    val snap = runCatching {
+                        db.collection("content_chunks").document(item.key).get(Source.SERVER).await()
+                    }.getOrElse {
+                        db.collection("content_chunks").document(item.key).get().await()
+                    }
+                    val itemsMap = (snap.data?.get("items") as? Map<String, Any?>) ?: emptyMap()
+                    val rawJson = JSONObject().apply {
+                        put("items", ChunkCodec.mapToJson(itemsMap))
+                        val ver = item.remoteVersion.ifBlank {
+                            CatalogSyncEngine.extractVersionString(remoteVersions[item.key])
+                        }
+                        if (ver.isNotBlank()) put("updatedAt", ver)
+                    }
+                    val parsed = CatalogSyncEngine.parsePulledContentChunk(
+                        rawObj = rawJson,
+                        chunkId = item.key,
+                        fallbackVersion = item.remoteVersion
+                    )
+                    pulledContent[item.key] = parsed
+                    pulledKeys.add(item.key)
+                }
+
+                LocalSyncCategory.METADATA -> {
+                    val metaDoc = runCatching {
+                        db.collection("content_chunks").document("metadata").get(Source.SERVER).await()
+                    }.getOrElse {
+                        db.collection("content_chunks").document("metadata").get().await()
+                    }
+                    val data = metaDoc.data ?: emptyMap()
+                    val rawJson = ChunkCodec.mapToJson(data)
+                    val parsed = CatalogSyncEngine.parsePulledMetadataChunk(
+                        rawObj = rawJson,
+                        fallbackVersion = item.remoteVersion
+                    )
+                    pulledMeta = parsed
+                    pulledKeys.add("metadata")
+                }
+
+                LocalSyncCategory.COLLECTIONS -> {
+                    val chunkIds = CatalogSyncEngine.enumerateCollectionChunkIds(
+                        item.remoteLatestChunkId ?: item.latestChunkId
+                    )
+                    val mergedItems = linkedMapOf<String, Any?>()
+                    for (colChunkId in chunkIds) {
+                        val snap = runCatching {
+                            db.collection("collection_chunks").document(colChunkId).get(Source.SERVER).await()
+                        }.getOrElse {
+                            runCatching { db.collection("collection_chunks").document(colChunkId).get().await() }.getOrNull()
+                        }
+                        if (snap != null && snap.exists()) {
+                            val items = snap.data?.get("items") as? Map<String, Any?>
+                            if (items != null) mergedItems.putAll(items)
+                        }
+                    }
+                    val rawJson = JSONObject().apply {
+                        put("items", ChunkCodec.mapToJson(mergedItems))
+                        if (item.remoteVersion.isNotBlank()) put("updatedAt", item.remoteVersion)
+                    }
+                    val parsed = CatalogSyncEngine.parsePulledCollectionsChunk(
+                        rawObj = rawJson,
+                        fallbackVersion = item.remoteVersion
+                    )
+                    pulledCols = parsed
+                    pulledKeys.add("collections")
+                }
+
+                LocalSyncCategory.SETTINGS -> {
+                    val pubSnap = runCatching {
+                        db.collection("settings").document("app_settings").get(Source.SERVER).await()
+                    }.getOrElse {
+                        db.collection("settings").document("app_settings").get().await()
+                    }
+                    val admSnap = runCatching {
+                        db.collection("settings").document("admin_settings").get(Source.SERVER).await()
+                    }.getOrNull()
+                    val merged = existingRawSettings.toMutableMap()
+                    pubSnap.data?.let { merged.putAll(it) }
+                    admSnap?.data?.let { merged.putAll(it) }
+                    val updatedAt = CatalogSyncEngine.extractVersionString(
+                        remoteVersions["settings"] ?: merged["updatedAt"] ?: merged["adminUpdatedAt"]
+                    ).ifBlank { item.remoteVersion }
+                    if (updatedAt.isNotBlank()) merged["updatedAt"] = updatedAt
+                    val cleanPub = CatalogSyncEngine.sanitizePublicAppSettingsMap(merged, updatedAtOverride = updatedAt)
+                    pulledSettings = CatalogSyncEngine.PulledSettingsResult(
+                        rawMap = merged,
+                        updatedAt = updatedAt,
+                        publicDigest = CatalogSyncEngine.computeChunkPayloadDigest(LocalSyncCategory.SETTINGS, cleanPub),
+                        fullDigest = CatalogSyncEngine.computeFullAppSettingsDigest(merged)
+                    )
+                    pulledKeys.add("settings")
+                }
+            }
+        }
+
+        FirestorePullBundleResult(
+            pulledContentChunks = pulledContent,
+            pulledMetadata = pulledMeta,
+            pulledCollections = pulledCols,
+            pulledSettings = pulledSettings,
+            pulledKeys = pulledKeys,
+            pulledCount = pulledKeys.size
+        )
+    }
+
+    suspend fun pushFirestoreSelectiveDiffItems(
+        snapshots: LocalCatalogSnapshots,
+        itemsToSync: List<LocalRemoteDiffItem>,
+        itemsToRemove: List<LocalRemoteDiffItem>,
+        remoteVersions: Map<String, Any?>,
+        includeSettings: Boolean
+    ): FirestoreSelectivePushResult = withContext(Dispatchers.IO) {
+        var batch = db.batch()
+        var opCount = 0
+        suspend fun flushIfNeeded() {
+            if (opCount >= 400) {
+                batch.commit().await()
+                batch = db.batch()
+                opCount = 0
+            }
+        }
+
+        val metaUpdates = linkedMapOf<String, Any>()
+        val nextRemoteVersions = remoteVersions.toMutableMap()
+        val stagedDigests = linkedMapOf<String, SavedRemoteSyncRecord>()
+        val stagedLocalVersions = linkedMapOf<String, String>()
+        val syncedSigs = linkedMapOf<String, String>()
+        var pushedCount = 0
+        var deletedCount = 0
+
+        for (item in itemsToSync) {
+            when (item.category) {
+                LocalSyncCategory.CONTENT -> {
+                    val snap = snapshots.contentChunks[item.key] ?: continue
+                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
+                        snapshots.localMetaVersions[snap.chunkId],
+                        remoteVersions[snap.chunkId]
+                    )
+                    flushIfNeeded()
+                    batch.set(
+                        db.collection("content_chunks").document(snap.chunkId),
+                        mapOf(
+                            "chunkId" to snap.chunkId,
+                            "type" to snap.type,
+                            "count" to snap.count,
+                            "items" to snap.itemsMap,
+                            "updatedAt" to nextVer
+                        )
+                    )
+                    opCount++
+                    val verEntry = mapOf("updatedAt" to nextVer, "count" to snap.count)
+                    metaUpdates[snap.chunkId] = verEntry
+                    nextRemoteVersions[snap.chunkId] = verEntry
+                    stagedDigests[snap.chunkId] = SavedRemoteSyncRecord(digest = snap.digest, remoteVersion = nextVer)
+                    stagedLocalVersions[snap.chunkId] = nextVer
+                    syncedSigs[snap.chunkId] = snap.digest
+                    pushedCount++
+                }
+
+                LocalSyncCategory.METADATA -> {
+                    if (!snapshots.metadata.hasData) continue
+                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
+                        snapshots.localMetaVersions["metadata"],
+                        remoteVersions["metadata"]
+                    )
+                    flushIfNeeded()
+                    batch.set(
+                        db.collection("content_chunks").document("metadata"),
+                        mapOf(
+                            "genres" to snapshots.metadata.genres,
+                            "languages" to snapshots.metadata.languages,
+                            "qualities" to snapshots.metadata.qualities,
+                            "updatedAt" to nextVer
+                        )
+                    )
+                    opCount++
+                    metaUpdates["metadata"] = nextVer
+                    metaUpdates["genres_version"] = System.currentTimeMillis()
+                    metaUpdates["languages_version"] = System.currentTimeMillis()
+                    metaUpdates["qualities_version"] = System.currentTimeMillis()
+                    nextRemoteVersions["metadata"] = nextVer
+                    stagedDigests["metadata"] = SavedRemoteSyncRecord(
+                        digest = snapshots.metadata.digest,
+                        remoteVersion = nextVer
+                    )
+                    stagedLocalVersions["metadata"] = nextVer
+                    pushedCount++
+                }
+
+                LocalSyncCategory.COLLECTIONS -> {
+                    if (!snapshots.collections.hasData) continue
+                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
+                        snapshots.localMetaVersions["collections"],
+                        remoteVersions["collections"]
+                    )
+                    val existingColDocs = db.collection("collection_chunks").get().await().documents
+                    for (doc in existingColDocs) {
+                        if (doc.id != "collection_chunk_0") {
+                            flushIfNeeded()
+                            batch.delete(db.collection("collection_chunks").document(doc.id))
+                            opCount++
+                        }
+                    }
+                    flushIfNeeded()
+                    batch.set(
+                        db.collection("collection_chunks").document("collection_chunk_0"),
+                        mapOf("items" to snapshots.collections.itemsMap, "updatedAt" to nextVer)
+                    )
+                    opCount++
+                    val verEntry = mapOf(
+                        "updatedAt" to nextVer,
+                        "latestChunkId" to "collection_chunk_0",
+                        "count" to snapshots.collections.count
+                    )
+                    metaUpdates["collections"] = verEntry
+                    metaUpdates["collections_version"] = System.currentTimeMillis()
+                    nextRemoteVersions["collections"] = verEntry
+                    stagedDigests["collections"] = SavedRemoteSyncRecord(
+                        digest = snapshots.collections.digest,
+                        remoteVersion = nextVer
+                    )
+                    stagedLocalVersions["collections"] = nextVer
+                    pushedCount++
+                }
+
+                LocalSyncCategory.SETTINGS -> {
+                    if (!includeSettings || !snapshots.settings.hasData) continue
+                    val nextVer = CatalogSyncEngine.nextMonotonicUtcVersion(
+                        snapshots.settings.version,
+                        remoteVersions["settings"]
+                    )
+                    val cleanPublic = CatalogSyncEngine.sanitizePublicAppSettingsMap(
+                        snapshots.settings.publicSettings,
+                        updatedAtOverride = nextVer
+                    )
+                    val adminOnly = CatalogSyncEngine.extractAdminOnlyAppSettingsMap(
+                        snapshots.settings.adminSettings
+                    )
+                    adminOnly["adminUpdatedAt"] = nextVer
+
+                    // Write public settings (merge=false or set + merge) — match saveAppSettings & web parity
+                    val mergedAppDoc = LinkedHashMap<String, Any>().apply {
+                        cleanPublic.forEach { (k, v) -> if (v != null) put(k, v) }
+                        adminOnly.forEach { (k, v) -> if (v != null) put(k, v) }
+                    }
+                    flushIfNeeded()
+                    batch.set(db.collection("settings").document("app_settings"), mergedAppDoc, SetOptions.merge())
+                    opCount++
+
+                    if (adminOnly.isNotEmpty()) {
+                        val adminDocMap = LinkedHashMap<String, Any>().apply {
+                            adminOnly.forEach { (k, v) -> if (v != null) put(k, v) }
+                        }
+                        flushIfNeeded()
+                        batch.set(db.collection("settings").document("admin_settings"), adminDocMap, SetOptions.merge())
+                        opCount++
+                    }
+
+                    metaUpdates["settings"] = nextVer
+                    nextRemoteVersions["settings"] = nextVer
+                    stagedDigests["settings"] = SavedRemoteSyncRecord(
+                        digest = snapshots.settings.fullDigest,
+                        remoteVersion = nextVer
+                    )
+                    stagedLocalVersions["settings"] = nextVer
+                    pushedCount++
+                }
+            }
+        }
+
+        for (rem in itemsToRemove) {
+            if (rem.category == LocalSyncCategory.CONTENT) {
+                flushIfNeeded()
+                batch.delete(db.collection("content_chunks").document(rem.key))
+                opCount++
+                metaUpdates[rem.key] = FieldValue.delete()
+                nextRemoteVersions.remove(rem.key)
+                deletedCount++
+            }
+        }
+
+        if (opCount > 0) {
+            batch.commit().await()
+        }
+        if (metaUpdates.isNotEmpty()) {
+            metaUpdates["lastGlobalUpdate"] = ChunkCodec.getNowUtcIso()
+            db.collection("chunk_meta").document("versions").set(metaUpdates, SetOptions.merge()).await()
+            nextRemoteVersions["lastGlobalUpdate"] = metaUpdates["lastGlobalUpdate"]
+        }
+
+        FirestoreSelectivePushResult(
+            pushedCount = pushedCount,
+            deletedCount = deletedCount,
+            updatedRemoteVersions = nextRemoteVersions,
+            stagedDigests = stagedDigests,
+            stagedLocalVersions = stagedLocalVersions,
+            syncedContentSignatures = syncedSigs
         )
     }
 

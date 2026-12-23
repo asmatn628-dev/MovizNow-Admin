@@ -8,8 +8,16 @@ import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.LinkCheckerUtils
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.util.CatalogSyncEngine
+import com.moviznow.admin.data.util.CatalogSyncMode
 import com.moviznow.admin.data.util.CatalogSyncPayloadBuilder
+import com.moviznow.admin.data.util.LocalCatalogSnapshots
+import com.moviznow.admin.data.util.LocalRemoteDiffItem
+import com.moviznow.admin.data.util.LocalSyncCategory
 import com.moviznow.admin.data.util.PosterUrlUtils
+import com.moviznow.admin.data.util.RemoteTargetDigestEntry
+import com.moviznow.admin.data.util.SavedRemoteSyncRecord
+import com.moviznow.admin.data.util.SyncTargetType
 import com.moviznow.admin.data.local.LocalContactsManager
 import com.moviznow.admin.data.model.AppCollection
 import com.moviznow.admin.data.model.AppNotification
@@ -101,6 +109,23 @@ enum class WhatsAppAuthStep {
     OTP_VERIFY_AND_SET
 }
 
+data class TargetCatalogSyncState(
+    val isInspecting: Boolean = false,
+    val isPulling: Boolean = false,
+    val isPushing: Boolean = false,
+    val hasInspected: Boolean = false,
+    val targetLabel: String = "",
+    val diffItems: List<LocalRemoteDiffItem> = emptyList(),
+    val remoteVersionJson: JSONObject = JSONObject(),
+    val remoteFirestoreVersions: Map<String, Any?> = emptyMap(),
+    val inspectError: String? = null,
+    val lastPullSummary: String? = null,
+    val lastSyncSummary: String? = null,
+    val lastCommitSha: String? = null
+) {
+    val isBusy: Boolean get() = isInspecting || isPulling || isPushing
+}
+
 data class AdminUiState(
     val isCheckingAuth: Boolean = true,
     val currentAdmin: UserProfile? = null,
@@ -141,6 +166,8 @@ data class AdminUiState(
     val isSyncingLocalGitHub: Boolean = false,
     val isSyncingLocalR2: Boolean = false,
     val lastContentSyncSummary: String? = null,
+    val targetSyncStates: Map<SyncTargetType, TargetCatalogSyncState> = emptyMap(),
+    val includeFirestoreSettingsSync: Boolean = LocalAdminCache.includeFirestoreSettingsSync,
     val domainSettings: DomainSettings = DomainSettings(),
     val batchMediaPrefs: BatchMediaPreferences = BatchMediaPreferences(),
 
@@ -3821,6 +3848,880 @@ class AdminViewModel(
             val finalSummary = _uiState.value.lastContentSyncSummary.orEmpty()
             showToast(if (anyFailed) "Sync finished with errors: $finalSummary" else finalSummary)
         }
+    }
+
+    // ==================== PARITY TARGET COMPARE / PULL / PUSH / FORCE / SMART SYNC ====================
+
+    private fun canSyncFirestoreSettings(): Boolean {
+        val admin = _uiState.value.currentAdmin ?: return false
+        val role = admin.role.trim().lowercase(Locale.US)
+        return role == "admin" || role == "owner" || MovizNowFirebase.isOwnerEmail(admin.email)
+    }
+
+    private fun resolveGitHubTargetParams(
+        repoOverride: String?,
+        patOverride: String?
+    ): Pair<String?, String?> {
+        val st = _uiState.value
+        val resolvedRepo = if (repoOverride != null) {
+            repoOverride.trim().takeIf { it.isNotBlank() }
+        } else {
+            st.appSettings.githubRepo.trim().takeIf { it.isNotBlank() }
+        }
+        val resolvedPat = if (patOverride != null) {
+            patOverride.trim().takeIf { it.isNotBlank() }
+        } else {
+            st.appSettings.githubToken.trim().takeIf { it.isNotBlank() }
+        }
+        return resolvedRepo to resolvedPat
+    }
+
+    private fun updateTargetSyncState(
+        target: SyncTargetType,
+        transform: (TargetCatalogSyncState) -> TargetCatalogSyncState
+    ) {
+        _uiState.update { st ->
+            val current = st.targetSyncStates[target] ?: TargetCatalogSyncState()
+            val nextMap = st.targetSyncStates.toMutableMap()
+            nextMap[target] = transform(current)
+            st.copy(targetSyncStates = nextMap)
+        }
+    }
+
+    fun clearTargetSyncBanners(target: SyncTargetType) {
+        updateTargetSyncState(target) {
+            it.copy(inspectError = null, lastPullSummary = null, lastSyncSummary = null)
+        }
+    }
+
+    fun toggleIncludeFirestoreSettingsSync(enabled: Boolean) {
+        LocalAdminCache.includeFirestoreSettingsSync = enabled
+        _uiState.update { it.copy(includeFirestoreSettingsSync = enabled) }
+        if (enabled) {
+            val fsState = _uiState.value.targetSyncStates[SyncTargetType.FIRESTORE]
+            if (fsState?.hasInspected == true && fsState.diffItems.none { it.category == LocalSyncCategory.SETTINGS }) {
+                inspectTargetCatalog(SyncTargetType.FIRESTORE)
+            }
+        }
+    }
+
+    private fun buildCurrentLocalSnapshots(st: AdminUiState): LocalCatalogSnapshots {
+        return CatalogSyncEngine.buildLocalCatalogSnapshots(
+            allContent = st.contentList,
+            genres = st.genres,
+            languages = st.languages,
+            qualities = st.qualities,
+            collections = st.collections,
+            appSettings = st.appSettings,
+            rawSettingsData = st.rawSettingsData,
+            pendingBundle = st.pendingContentBundle,
+            localMetaVersions = LocalAdminCache.loadChunkMetaVersions(),
+            syncedFirestoreChunkSignatures = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
+        )
+    }
+
+    private suspend fun inspectTargetInternal(
+        target: SyncTargetType,
+        repoOverride: String?,
+        patOverride: String?,
+        preserveBanners: Boolean = false
+    ): TargetCatalogSyncState {
+        val st = _uiState.value
+        updateTargetSyncState(target) { cur ->
+            cur.copy(
+                isInspecting = true,
+                inspectError = null,
+                lastPullSummary = if (preserveBanners) cur.lastPullSummary else null,
+                lastSyncSummary = if (preserveBanners) cur.lastSyncSummary else null
+            )
+        }
+
+        return try {
+            val snapshots = withContext(Dispatchers.IO) { buildCurrentLocalSnapshots(st) }
+            val savedDigests = withContext(Dispatchers.IO) { LocalAdminCache.loadTargetSyncedDigests(target) }
+
+            when (target) {
+                SyncTargetType.GITHUB, SyncTargetType.R2 -> {
+                    var idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                        getFirebaseIdToken(forceRefresh = true)
+                    }
+                    if (idToken.isBlank()) {
+                        throw Exception("Authentication required. Please sign in again.")
+                    }
+                    val (resolvedRepo, resolvedPat) = resolveGitHubTargetParams(repoOverride, patOverride)
+                    val (inspectRes, tok1) = executeWithTokenRefresh(idToken) { tok ->
+                        if (target == SyncTargetType.GITHUB) {
+                            ApiClient.inspectGitHubChunks(resolvedRepo, resolvedPat, tok).getOrThrow()
+                        } else {
+                            ApiClient.inspectR2Chunks(tok).getOrThrow()
+                        }
+                    }
+                    idToken = tok1
+
+                    var evalRes = withContext(Dispatchers.IO) {
+                        CatalogSyncEngine.evaluateLocalTargetCatalogDiff(
+                            snapshots = snapshots,
+                            savedDigests = savedDigests,
+                            versionJson = inspectRes.versionJson,
+                            existingFiles = inspectRes.existingFiles,
+                            settingsFileExists = inspectRes.settingsFileExists
+                        )
+                    }
+
+                    if (evalRes.pathsToVerify.isNotEmpty()) {
+                        val verifiedDigests = linkedMapOf<String, RemoteTargetDigestEntry>()
+                        for (batch in evalRes.pathsToVerify.chunked(100)) {
+                            val (batchDigests, tokNext) = executeWithTokenRefresh(idToken) { tok ->
+                                if (target == SyncTargetType.GITHUB) {
+                                    ApiClient.inspectGitHubChunkDigests(resolvedRepo, resolvedPat, batch, tok).getOrThrow()
+                                } else {
+                                    ApiClient.inspectR2ChunkDigests(batch, tok).getOrThrow()
+                                }
+                            }
+                            idToken = tokNext
+                            verifiedDigests.putAll(batchDigests)
+                        }
+                        if (verifiedDigests.isNotEmpty()) {
+                            evalRes = withContext(Dispatchers.IO) {
+                                CatalogSyncEngine.evaluateLocalTargetCatalogDiff(
+                                    snapshots = snapshots,
+                                    savedDigests = savedDigests,
+                                    versionJson = inspectRes.versionJson,
+                                    existingFiles = inspectRes.existingFiles,
+                                    settingsFileExists = inspectRes.settingsFileExists,
+                                    remoteDigests = verifiedDigests
+                                )
+                            }
+                        }
+                    }
+
+                    if (evalRes.digestsToPersist.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val merged = LocalAdminCache.loadTargetSyncedDigests(target)
+                            merged.putAll(evalRes.digestsToPersist)
+                            LocalAdminCache.saveTargetSyncedDigests(target, merged)
+                        }
+                    }
+
+                    val existingCur = _uiState.value.targetSyncStates[target] ?: TargetCatalogSyncState()
+                    val resultState = existingCur.copy(
+                        isInspecting = false,
+                        hasInspected = true,
+                        targetLabel = inspectRes.targetLabel,
+                        diffItems = evalRes.items,
+                        remoteVersionJson = inspectRes.versionJson,
+                        inspectError = null
+                    )
+                    updateTargetSyncState(target) { resultState }
+                    resultState
+                }
+
+                SyncTargetType.FIRESTORE -> {
+                    val includeSettings = canSyncFirestoreSettings() && st.includeFirestoreSettingsSync
+                    val remoteVersions = repo.fetchFirestoreChunkMetaServer()
+                    var evalRes = withContext(Dispatchers.IO) {
+                        CatalogSyncEngine.evaluateLocalFirestoreDiff(
+                            snapshots = snapshots,
+                            savedDigests = savedDigests,
+                            remoteVersions = remoteVersions,
+                            includeSettings = includeSettings
+                        )
+                    }
+                    if (evalRes.keysNeedingRemoteVerify.isNotEmpty()) {
+                        val verified = repo.fetchFirestoreDigestsForKeys(evalRes.keysNeedingRemoteVerify, remoteVersions)
+                        if (verified.isNotEmpty()) {
+                            evalRes = withContext(Dispatchers.IO) {
+                                CatalogSyncEngine.evaluateLocalFirestoreDiff(
+                                    snapshots = snapshots,
+                                    savedDigests = savedDigests,
+                                    remoteVersions = remoteVersions,
+                                    includeSettings = includeSettings,
+                                    remoteDigests = verified
+                                )
+                            }
+                        }
+                    }
+                    if (evalRes.digestsToPersist.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val merged = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.FIRESTORE)
+                            merged.putAll(evalRes.digestsToPersist)
+                            LocalAdminCache.saveTargetSyncedDigests(SyncTargetType.FIRESTORE, merged)
+                        }
+                    }
+
+                    val existingCur = _uiState.value.targetSyncStates[target] ?: TargetCatalogSyncState()
+                    val resultState = existingCur.copy(
+                        isInspecting = false,
+                        hasInspected = true,
+                        targetLabel = "Firestore (moviznow-app)",
+                        diffItems = evalRes.items,
+                        remoteFirestoreVersions = remoteVersions,
+                        inspectError = null
+                    )
+                    updateTargetSyncState(target) { resultState }
+                    resultState
+                }
+            }
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Failed to compare ${target.displayName}"
+            val existingCur = _uiState.value.targetSyncStates[target] ?: TargetCatalogSyncState()
+            val errState = existingCur.copy(isInspecting = false, inspectError = errMsg)
+            updateTargetSyncState(target) { errState }
+            errState
+        }
+    }
+
+    fun inspectTargetCatalog(
+        target: SyncTargetType,
+        repoOverride: String? = null,
+        patOverride: String? = null
+    ) {
+        val cur = _uiState.value.targetSyncStates[target]
+        if (cur?.isBusy == true) return
+        viewModelScope.launch {
+            inspectTargetInternal(target, repoOverride, patOverride, preserveBanners = false)
+        }
+    }
+
+    fun runTargetCatalogAction(
+        target: SyncTargetType,
+        mode: CatalogSyncMode,
+        repoOverride: String? = null,
+        patOverride: String? = null
+    ) {
+        val existingState = _uiState.value.targetSyncStates[target]
+        if (existingState?.isBusy == true) {
+            showToast("${target.shortName} sync already in progress...")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                // Ensure fresh diff exists before running action
+                val inspectedState = if (existingState == null || !existingState.hasInspected) {
+                    inspectTargetInternal(target, repoOverride, patOverride, preserveBanners = false)
+                } else {
+                    existingState
+                }
+                if (!inspectedState.inspectError.isNullOrBlank() && inspectedState.diffItems.isEmpty()) {
+                    return@launch
+                }
+
+                val stNow = _uiState.value
+                val allowSettings = canSyncFirestoreSettings() && stNow.includeFirestoreSettingsSync
+                val visibleDiffs = if (target == SyncTargetType.FIRESTORE && !allowSettings) {
+                    inspectedState.diffItems.filter { it.category != LocalSyncCategory.SETTINGS }
+                } else {
+                    inspectedState.diffItems
+                }
+
+                val pullItems: List<LocalRemoteDiffItem>
+                val pushSyncItems: List<LocalRemoteDiffItem>
+                val pushRemoveItems: List<LocalRemoteDiffItem>
+
+                when (mode) {
+                    CatalogSyncMode.PULL_ONLY -> {
+                        pullItems = CatalogSyncEngine.getPullableDiffItems(visibleDiffs, forceAll = false)
+                        pushSyncItems = emptyList()
+                        pushRemoveItems = emptyList()
+                    }
+                    CatalogSyncMode.FORCE_PULL -> {
+                        pullItems = CatalogSyncEngine.getPullableDiffItems(visibleDiffs, forceAll = true)
+                        pushSyncItems = emptyList()
+                        pushRemoveItems = emptyList()
+                    }
+                    CatalogSyncMode.PUSH_ONLY -> {
+                        pullItems = emptyList()
+                        val split = CatalogSyncEngine.getPushableDiffItems(visibleDiffs, forceAll = false)
+                        pushSyncItems = split.itemsToSync
+                        pushRemoveItems = split.itemsToRemove
+                    }
+                    CatalogSyncMode.FORCE_PUSH -> {
+                        pullItems = emptyList()
+                        val split = CatalogSyncEngine.getPushableDiffItems(visibleDiffs, forceAll = true)
+                        pushSyncItems = split.itemsToSync
+                        pushRemoveItems = split.itemsToRemove
+                    }
+                    CatalogSyncMode.SMART_SYNC -> {
+                        val plan = CatalogSyncEngine.getBidirectionalSyncPlan(visibleDiffs)
+                        pullItems = plan.itemsToPull
+                        pushSyncItems = plan.itemsToPush
+                        pushRemoveItems = plan.itemsToRemove
+                    }
+                }
+
+                if (pullItems.isEmpty() && pushSyncItems.isEmpty() && pushRemoveItems.isEmpty()) {
+                    showToast("Nothing to ${mode.name.lowercase().replace('_', ' ')} for ${target.shortName}")
+                    return@launch
+                }
+
+                var pulledCount = 0
+                var pushedCount = 0
+                var deletedCount = 0
+                var commitShaResult: String? = null
+                var batchesResult: Int? = null
+                var idIndexUpdated: Boolean? = null
+
+                // ---------------- PHASE A: PULL ----------------
+                if (pullItems.isNotEmpty()) {
+                    updateTargetSyncState(target) {
+                        it.copy(isPulling = true, inspectError = null, lastPullSummary = null, lastSyncSummary = null)
+                    }
+                    when (target) {
+                        SyncTargetType.GITHUB, SyncTargetType.R2 -> {
+                            var idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                                getFirebaseIdToken(forceRefresh = true)
+                            }
+                            if (idToken.isBlank()) throw Exception("Authentication required. Please sign in again.")
+                            val (resolvedRepo, resolvedPat) = resolveGitHubTargetParams(repoOverride, patOverride)
+                            val allPaths = pullItems.map { it.filePath }.distinct()
+                            val pulledChunksMap = linkedMapOf<String, JSONObject>()
+                            val pulledDigestsMap = linkedMapOf<String, RemoteTargetDigestEntry>()
+                            var latestVersionJson = inspectedState.remoteVersionJson
+
+                            val batches = allPaths.chunked(20)
+                            for ((idx, batch) in batches.withIndex()) {
+                                val (pullRes, tokNext) = executeWithTokenRefresh(idToken) { tok ->
+                                    if (target == SyncTargetType.GITHUB) {
+                                        ApiClient.pullGitHubChunks(resolvedRepo, resolvedPat, batch, idx == 0, tok).getOrThrow()
+                                    } else {
+                                        ApiClient.pullR2Chunks(batch, idx == 0, tok).getOrThrow()
+                                    }
+                                }
+                                idToken = tokNext
+                                pulledChunksMap.putAll(pullRes.chunks)
+                                pulledDigestsMap.putAll(pullRes.digests)
+                                if (pullRes.versionJson != null) {
+                                    latestVersionJson = pullRes.versionJson
+                                }
+                            }
+
+                            val diffByPath = pullItems.associateBy { it.filePath }
+                            val appliedCount = applyPulledTargetChunksToLocal(
+                                target = target,
+                                isForcePull = (mode == CatalogSyncMode.FORCE_PULL),
+                                pulledByPath = pulledChunksMap,
+                                diffByPath = diffByPath,
+                                serverDigests = pulledDigestsMap,
+                                clearFirestorePending = false
+                            )
+                            pulledCount = appliedCount
+                        }
+
+                        SyncTargetType.FIRESTORE -> {
+                            val pullRes = repo.pullFirestoreDiffItems(
+                                itemsToPull = pullItems,
+                                remoteVersions = inspectedState.remoteFirestoreVersions,
+                                existingRawSettings = _uiState.value.rawSettingsData
+                            )
+                            pulledCount = applyPulledFirestoreResultToLocal(
+                                pullRes = pullRes,
+                                isForcePull = (mode == CatalogSyncMode.FORCE_PULL),
+                                diffByKey = pullItems.associateBy { it.key }
+                            )
+                        }
+                    }
+                    updateTargetSyncState(target) {
+                        it.copy(
+                            isPulling = false,
+                            lastPullSummary = if (pulledCount > 0) {
+                                "Pulled $pulledCount item(s) from ${target.shortName} into local cache."
+                            } else null
+                        )
+                    }
+                }
+
+                // ---------------- PHASE B: PUSH / DELETE REMOTE ----------------
+                if (pushSyncItems.isNotEmpty() || pushRemoveItems.isNotEmpty()) {
+                    val freshState = _uiState.value
+                    val freshSnapshots = withContext(Dispatchers.IO) { buildCurrentLocalSnapshots(freshState) }
+                    val validPushSync = pushSyncItems.filter { item ->
+                        when (item.category) {
+                            LocalSyncCategory.CONTENT -> freshSnapshots.contentChunks.containsKey(item.key)
+                            LocalSyncCategory.METADATA -> freshSnapshots.metadata.hasData
+                            LocalSyncCategory.COLLECTIONS -> freshSnapshots.collections.hasData
+                            LocalSyncCategory.SETTINGS -> freshSnapshots.settings.hasData
+                        }
+                    }
+
+                    if (validPushSync.isNotEmpty() || pushRemoveItems.isNotEmpty()) {
+                        updateTargetSyncState(target) {
+                            it.copy(isPushing = true, inspectError = null)
+                        }
+                        when (target) {
+                            SyncTargetType.GITHUB, SyncTargetType.R2 -> {
+                                var idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                                    getFirebaseIdToken(forceRefresh = true)
+                                }
+                                if (idToken.isBlank()) throw Exception("Authentication required. Please sign in again.")
+                                val (resolvedRepo, resolvedPat) = resolveGitHubTargetParams(repoOverride, patOverride)
+                                val uploadPayload = withContext(Dispatchers.IO) {
+                                    CatalogSyncEngine.buildSelectiveUploadPayload(
+                                        snapshots = freshSnapshots,
+                                        itemsToSync = validPushSync,
+                                        itemsToRemove = pushRemoveItems,
+                                        remoteVersionJson = inspectedState.remoteVersionJson
+                                    )
+                                }
+                                if (uploadPayload.fileCount > 0 || uploadPayload.deleteCount > 0) {
+                                    val (syncRes, _) = executeWithTokenRefresh(idToken) { tok ->
+                                        if (target == SyncTargetType.GITHUB) {
+                                            ApiClient.syncGitHubChunks(
+                                                repo = resolvedRepo,
+                                                pat = resolvedPat,
+                                                files = uploadPayload.files,
+                                                deletePaths = uploadPayload.deletePaths,
+                                                versionUpdates = uploadPayload.versionUpdates,
+                                                idToken = tok,
+                                                commitMessage = "chore(data): sync ${uploadPayload.fileCount} catalog file(s) from Android Admin"
+                                            ).getOrThrow()
+                                        } else {
+                                            ApiClient.syncR2Chunks(
+                                                files = uploadPayload.files,
+                                                deletePaths = uploadPayload.deletePaths,
+                                                versionUpdates = uploadPayload.versionUpdates,
+                                                idToken = tok
+                                            ).getOrThrow()
+                                        }
+                                    }
+                                    pushedCount = syncRes.syncedPaths.size
+                                    deletedCount = syncRes.deletedPaths.size
+                                    commitShaResult = syncRes.commitSha
+                                    batchesResult = syncRes.batches
+                                    idIndexUpdated = syncRes.idIndexUpdated
+
+                                    withContext(Dispatchers.IO) {
+                                        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+                                        uploadPayload.stagedDigestsByKey.forEach { (k, dig) ->
+                                            val rVer = uploadPayload.stagedRemoteVersionsByKey[k].orEmpty()
+                                            savedDigests[k] = SavedRemoteSyncRecord(digest = dig, remoteVersion = rVer)
+                                        }
+                                        pushRemoveItems.forEach { rem -> savedDigests.remove(rem.key) }
+                                        LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
+
+                                        val localMeta = LocalAdminCache.loadChunkMetaVersions()
+                                        uploadPayload.stagedLocalVersionsByKey.forEach { (k, ver) ->
+                                            if (!localMeta.containsKey(k)) {
+                                                localMeta[k] = ver
+                                            }
+                                        }
+                                        LocalAdminCache.saveChunkMetaVersions(localMeta)
+                                    }
+                                }
+                            }
+
+                            SyncTargetType.FIRESTORE -> {
+                                val fsRes = repo.pushFirestoreSelectiveDiffItems(
+                                    snapshots = freshSnapshots,
+                                    itemsToSync = validPushSync,
+                                    itemsToRemove = pushRemoveItems,
+                                    remoteVersions = inspectedState.remoteFirestoreVersions,
+                                    includeSettings = canSyncFirestoreSettings() && _uiState.value.includeFirestoreSettingsSync
+                                )
+                                pushedCount = fsRes.pushedCount
+                                deletedCount = fsRes.deletedCount
+
+                                withContext(Dispatchers.IO) {
+                                    // Update local cached chunks & chunk_meta & synced signatures & digests
+                                    val cachedChunks = LocalAdminCache.loadCatalogChunks()
+                                    val syncedSigs = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
+                                    validPushSync.filter { it.category == LocalSyncCategory.CONTENT }.forEach { item ->
+                                        freshSnapshots.contentChunks[item.key]?.let { snap ->
+                                            cachedChunks[item.key] = snap.itemsMap.toMutableMap()
+                                            syncedSigs[item.key] = snap.digest
+                                        }
+                                    }
+                                    pushRemoveItems.filter { it.category == LocalSyncCategory.CONTENT }.forEach { rem ->
+                                        cachedChunks.remove(rem.key)
+                                        syncedSigs.remove(rem.key)
+                                    }
+                                    LocalAdminCache.saveCatalogChunks(cachedChunks)
+                                    LocalAdminCache.saveSyncedFirestoreChunkSignatures(syncedSigs)
+
+                                    val localMeta = LocalAdminCache.loadChunkMetaVersions()
+                                    fsRes.stagedLocalVersions.forEach { (k, v) -> localMeta[k] = v }
+                                    pushRemoveItems.forEach { rem -> localMeta.remove(rem.key) }
+                                    LocalAdminCache.saveChunkMetaVersions(localMeta)
+
+                                    val fsDigests = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.FIRESTORE)
+                                    fsDigests.putAll(fsRes.stagedDigests)
+                                    pushRemoveItems.forEach { rem -> fsDigests.remove(rem.key) }
+                                    LocalAdminCache.saveTargetSyncedDigests(SyncTargetType.FIRESTORE, fsDigests)
+                                }
+
+                                // Reconcile pending bundle for pushed categories
+                                val pushedContent = validPushSync.any { it.category == LocalSyncCategory.CONTENT } || pushRemoveItems.isNotEmpty()
+                                val pushedTax = validPushSync.any { it.category == LocalSyncCategory.METADATA }
+                                val pushedCols = validPushSync.any { it.category == LocalSyncCategory.COLLECTIONS }
+                                if (pushedContent || pushedTax || pushedCols) {
+                                    _uiState.update { cur ->
+                                        val nextBundle = reconcileCommittedBundle(
+                                            current = cur.pendingContentBundle,
+                                            committed = freshState.pendingContentBundle,
+                                            didCommitContent = pushedContent,
+                                            didCommitTaxonomy = pushedTax,
+                                            didCommitCollections = pushedCols
+                                        )
+                                        LocalAdminCache.savePendingContentBundle(nextBundle)
+                                        cur.copy(pendingContentBundle = nextBundle)
+                                    }
+                                }
+                            }
+                        }
+
+                        val extra = buildList {
+                            if (commitShaResult != null) add("commit ${commitShaResult.take(7)}")
+                            if (batchesResult != null && batchesResult > 0) add("$batchesResult batch")
+                            if (idIndexUpdated == true) add("id_index updated")
+                        }.joinToString(", ")
+                        val pushMsg = buildString {
+                            append("Pushed $pushedCount item(s)")
+                            if (deletedCount > 0) append(", removed $deletedCount")
+                            append(" to ${target.shortName}")
+                            if (extra.isNotBlank()) append(" ($extra)")
+                            append(".")
+                        }
+                        updateTargetSyncState(target) {
+                            it.copy(
+                                isPushing = false,
+                                lastSyncSummary = if (pushedCount > 0 || deletedCount > 0) pushMsg else null,
+                                lastCommitSha = commitShaResult ?: it.lastCommitSha
+                            )
+                        }
+                    }
+                }
+
+                // Refresh diff view immediately so all badges reflect the updated state
+                inspectTargetInternal(target, repoOverride, patOverride, preserveBanners = true)
+
+                val toastParts = buildList {
+                    if (pulledCount > 0) add("Pulled $pulledCount")
+                    if (pushedCount > 0) add("Pushed $pushedCount")
+                    if (deletedCount > 0) add("Removed $deletedCount")
+                }
+                showToast(
+                    if (toastParts.isNotEmpty()) "${target.shortName}: ${toastParts.joinToString(", ")}"
+                    else "${target.shortName}: Already in sync"
+                )
+            } catch (e: Exception) {
+                val msg = e.message ?: "${target.shortName} sync failed"
+                updateTargetSyncState(target) {
+                    it.copy(isInspecting = false, isPulling = false, isPushing = false, inspectError = msg)
+                }
+                showToast(msg)
+            }
+        }
+    }
+
+    private suspend fun applyPulledTargetChunksToLocal(
+        target: SyncTargetType,
+        isForcePull: Boolean,
+        pulledByPath: Map<String, JSONObject>,
+        diffByPath: Map<String, LocalRemoteDiffItem>,
+        serverDigests: Map<String, RemoteTargetDigestEntry>,
+        clearFirestorePending: Boolean
+    ): Int = withContext(Dispatchers.IO) {
+        val cachedChunks = LocalAdminCache.loadCatalogChunks()
+        val localMeta = LocalAdminCache.loadChunkMetaVersions()
+        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(target)
+
+        var genresOut = _uiState.value.genres
+        var langsOut = _uiState.value.languages
+        var qualsOut = _uiState.value.qualities
+        var colsOut = _uiState.value.collections
+        var appSettingsOut = _uiState.value.appSettings
+        var rawSettingsOut = _uiState.value.rawSettingsData
+        var contentUpdated = false
+        var pulledCount = 0
+
+        val pulledContentChunkKeys = linkedSetOf<String>()
+
+        for ((filePath, rawObj) in pulledByPath) {
+            val diffItem = diffByPath[filePath] ?: continue
+            val fallbackVer = diffItem.remoteVersion
+            when (diffItem.category) {
+                LocalSyncCategory.CONTENT -> {
+                    val parsed = CatalogSyncEngine.parsePulledContentChunk(rawObj, diffItem.key, fallbackVer)
+                    cachedChunks[diffItem.key] = parsed.itemsMap
+                    pulledContentChunkKeys.add(diffItem.key)
+                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
+                    if (verToStore.isNotBlank()) {
+                        localMeta[diffItem.key] = mapOf("updatedAt" to verToStore, "count" to parsed.itemsMap.size)
+                    }
+                    val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
+                    if (digestStr.isNotBlank()) {
+                        savedDigests[diffItem.key] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
+                    }
+                    contentUpdated = true
+                    pulledCount++
+                }
+
+                LocalSyncCategory.METADATA -> {
+                    val parsed = CatalogSyncEngine.parsePulledMetadataChunk(rawObj, fallbackVer)
+                    genresOut = parsed.genres
+                    langsOut = parsed.languages
+                    qualsOut = parsed.qualities
+                    LocalAdminCache.saveGenres(genresOut)
+                    LocalAdminCache.saveLanguages(langsOut)
+                    LocalAdminCache.saveQualities(qualsOut)
+                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
+                    if (verToStore.isNotBlank()) {
+                        localMeta["metadata"] = verToStore
+                    }
+                    val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
+                    if (digestStr.isNotBlank()) {
+                        savedDigests["metadata"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
+                    }
+                    pulledCount++
+                }
+
+                LocalSyncCategory.COLLECTIONS -> {
+                    val parsed = CatalogSyncEngine.parsePulledCollectionsChunk(rawObj, fallbackVer)
+                    colsOut = parsed.collections
+                    LocalAdminCache.saveCollections(colsOut)
+                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
+                    if (verToStore.isNotBlank()) {
+                        localMeta["collections"] = mapOf(
+                            "updatedAt" to verToStore,
+                            "latestChunkId" to "collection_chunk_0",
+                            "count" to colsOut.size
+                        )
+                    }
+                    val digestStr = serverDigests[filePath]?.digest ?: parsed.digest
+                    if (digestStr.isNotBlank()) {
+                        savedDigests["collections"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
+                    }
+                    pulledCount++
+                }
+
+                LocalSyncCategory.SETTINGS -> {
+                    val parsed = CatalogSyncEngine.parsePulledPublicSettingsChunk(rawObj, rawSettingsOut, fallbackVer)
+                    rawSettingsOut = parsed.rawMap
+                    appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
+                    LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
+                    val verToStore = parsed.updatedAt.ifBlank { fallbackVer }
+                    if (verToStore.isNotBlank()) {
+                        localMeta["settings"] = verToStore
+                    }
+                    val digestStr = serverDigests[filePath]?.digest ?: parsed.publicDigest
+                    if (digestStr.isNotBlank()) {
+                        savedDigests["settings"] = SavedRemoteSyncRecord(digest = digestStr, remoteVersion = verToStore)
+                    }
+                    pulledCount++
+                }
+            }
+        }
+
+        if (isForcePull && pulledContentChunkKeys.isNotEmpty()) {
+            val remoteKeys = diffByPath.values
+                .filter { it.category == LocalSyncCategory.CONTENT }
+                .map { it.key }
+                .toSet()
+            cachedChunks.keys.filter { !remoteKeys.contains(it) }.forEach { obsolete ->
+                cachedChunks.remove(obsolete)
+                localMeta.remove(obsolete)
+                savedDigests.remove(obsolete)
+            }
+            contentUpdated = true
+        }
+
+        if (contentUpdated) {
+            LocalAdminCache.saveCatalogChunks(cachedChunks)
+            LocalAdminCache.lastCatalogRefreshAt = System.currentTimeMillis()
+        }
+        LocalAdminCache.saveChunkMetaVersions(localMeta)
+        LocalAdminCache.saveTargetSyncedDigests(target, savedDigests)
+
+        val rebuiltContent = if (contentUpdated) {
+            val expanded = mutableListOf<ContentItem>()
+            cachedChunks.forEach { (chunkId, itemsMap) ->
+                itemsMap.forEach { (itemId, rawMap) ->
+                    expanded.add(ChunkCodec.expandContent(itemId, rawMap, chunkId))
+                }
+            }
+            expanded.sortedWith(
+                compareByDescending<ContentItem> { it.order }
+                    .thenByDescending { it.createdAt }
+            )
+        } else {
+            _uiState.value.contentList
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                contentList = rebuiltContent,
+                genres = genresOut,
+                languages = langsOut,
+                qualities = qualsOut,
+                collections = colsOut,
+                appSettings = appSettingsOut,
+                rawSettingsData = rawSettingsOut,
+                pendingContentBundle = if (clearFirestorePending) LocalAdminCache.PendingContentBundle() else st.pendingContentBundle
+            )
+        }
+        pulledCount
+    }
+
+    private suspend fun applyPulledFirestoreResultToLocal(
+        pullRes: AdminRepository.FirestorePullBundleResult,
+        isForcePull: Boolean,
+        diffByKey: Map<String, LocalRemoteDiffItem>
+    ): Int = withContext(Dispatchers.IO) {
+        val cachedChunks = LocalAdminCache.loadCatalogChunks()
+        val localMeta = LocalAdminCache.loadChunkMetaVersions()
+        val savedDigests = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.FIRESTORE)
+        val syncedSigs = LocalAdminCache.loadSyncedFirestoreChunkSignatures()
+
+        var genresOut = _uiState.value.genres
+        var langsOut = _uiState.value.languages
+        var qualsOut = _uiState.value.qualities
+        var colsOut = _uiState.value.collections
+        var appSettingsOut = _uiState.value.appSettings
+        var rawSettingsOut = _uiState.value.rawSettingsData
+        var contentUpdated = false
+
+        val pulledContentIds = linkedSetOf<String>()
+        pullRes.pulledContentChunks.forEach { (cid, parsed) ->
+            cachedChunks[cid] = parsed.itemsMap
+            pulledContentIds.addAll(parsed.itemsMap.keys)
+            val ver = parsed.updatedAt.ifBlank { diffByKey[cid]?.remoteVersion.orEmpty() }
+            if (ver.isNotBlank()) {
+                localMeta[cid] = mapOf("updatedAt" to ver, "count" to parsed.itemsMap.size)
+            }
+            if (parsed.digest.isNotBlank()) {
+                savedDigests[cid] = SavedRemoteSyncRecord(digest = parsed.digest, remoteVersion = ver)
+                syncedSigs[cid] = parsed.digest
+            }
+            contentUpdated = true
+        }
+
+        if (isForcePull && pullRes.pulledContentChunks.isNotEmpty()) {
+            val remoteKeys = diffByKey.values.filter { it.category == LocalSyncCategory.CONTENT }.map { it.key }.toSet()
+            cachedChunks.keys.filter { !remoteKeys.contains(it) }.forEach { obsolete ->
+                cachedChunks.remove(obsolete)
+                localMeta.remove(obsolete)
+                savedDigests.remove(obsolete)
+                syncedSigs.remove(obsolete)
+            }
+            contentUpdated = true
+        }
+
+        pullRes.pulledMetadata?.let { meta ->
+            genresOut = meta.genres
+            langsOut = meta.languages
+            qualsOut = meta.qualities
+            LocalAdminCache.saveGenres(genresOut)
+            LocalAdminCache.saveLanguages(langsOut)
+            LocalAdminCache.saveQualities(qualsOut)
+            val ver = meta.updatedAt.ifBlank { diffByKey["metadata"]?.remoteVersion.orEmpty() }
+            if (ver.isNotBlank()) localMeta["metadata"] = ver
+            if (meta.digest.isNotBlank()) {
+                savedDigests["metadata"] = SavedRemoteSyncRecord(digest = meta.digest, remoteVersion = ver)
+            }
+        }
+
+        pullRes.pulledCollections?.let { colRes ->
+            colsOut = colRes.collections
+            LocalAdminCache.saveCollections(colsOut)
+            val ver = colRes.updatedAt.ifBlank { diffByKey["collections"]?.remoteVersion.orEmpty() }
+            if (ver.isNotBlank()) {
+                localMeta["collections"] = mapOf(
+                    "updatedAt" to ver,
+                    "latestChunkId" to "collection_chunk_0",
+                    "count" to colsOut.size
+                )
+            }
+            if (colRes.digest.isNotBlank()) {
+                savedDigests["collections"] = SavedRemoteSyncRecord(digest = colRes.digest, remoteVersion = ver)
+            }
+        }
+
+        pullRes.pulledSettings?.let { setRes ->
+            rawSettingsOut = setRes.rawMap
+            appSettingsOut = repo.parseAppSettingsFromData(rawSettingsOut)
+            LocalAdminCache.saveAppSettingsRaw(rawSettingsOut)
+            val ver = setRes.updatedAt.ifBlank { diffByKey["settings"]?.remoteVersion.orEmpty() }
+            if (ver.isNotBlank()) localMeta["settings"] = ver
+            if (setRes.fullDigest.isNotBlank()) {
+                savedDigests["settings"] = SavedRemoteSyncRecord(digest = setRes.fullDigest, remoteVersion = ver)
+            }
+        }
+
+        if (contentUpdated) {
+            LocalAdminCache.saveCatalogChunks(cachedChunks)
+            LocalAdminCache.lastCatalogRefreshAt = System.currentTimeMillis()
+        }
+        LocalAdminCache.saveChunkMetaVersions(localMeta)
+        LocalAdminCache.saveTargetSyncedDigests(SyncTargetType.FIRESTORE, savedDigests)
+        LocalAdminCache.saveSyncedFirestoreChunkSignatures(syncedSigs)
+
+        val rebuiltContent = if (contentUpdated) {
+            val expanded = mutableListOf<ContentItem>()
+            cachedChunks.forEach { (chunkId, itemsMap) ->
+                itemsMap.forEach { (itemId, rawMap) ->
+                    expanded.add(ChunkCodec.expandContent(itemId, rawMap, chunkId))
+                }
+            }
+            expanded.sortedWith(
+                compareByDescending<ContentItem> { it.order }
+                    .thenByDescending { it.createdAt }
+            )
+        } else {
+            _uiState.value.contentList
+        }
+
+        _uiState.update { st ->
+            val curB = st.pendingContentBundle
+            val nextBundle = if (isForcePull) {
+                curB.copy(
+                    contentUpdates = if (contentUpdated) emptyMap() else curB.contentUpdates,
+                    deletedContentIds = if (contentUpdated) emptySet() else curB.deletedContentIds,
+                    contentReordered = if (contentUpdated) false else curB.contentReordered,
+                    genreUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.genreUpdates,
+                    deletedGenreIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedGenreIds,
+                    genresReordered = if (pullRes.pulledMetadata != null) false else curB.genresReordered,
+                    languageUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.languageUpdates,
+                    deletedLanguageIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedLanguageIds,
+                    languagesReordered = if (pullRes.pulledMetadata != null) false else curB.languagesReordered,
+                    qualityUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.qualityUpdates,
+                    deletedQualityIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedQualityIds,
+                    qualitiesReordered = if (pullRes.pulledMetadata != null) false else curB.qualitiesReordered,
+                    collectionUpdates = if (pullRes.pulledCollections != null) emptyMap() else curB.collectionUpdates,
+                    deletedCollectionIds = if (pullRes.pulledCollections != null) emptySet() else curB.deletedCollectionIds,
+                    collectionsReordered = if (pullRes.pulledCollections != null) false else curB.collectionsReordered
+                )
+            } else {
+                curB.copy(
+                    contentUpdates = curB.contentUpdates - pulledContentIds,
+                    deletedContentIds = curB.deletedContentIds - pulledContentIds,
+                    contentReordered = if (contentUpdated) false else curB.contentReordered,
+                    genreUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.genreUpdates,
+                    deletedGenreIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedGenreIds,
+                    genresReordered = if (pullRes.pulledMetadata != null) false else curB.genresReordered,
+                    languageUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.languageUpdates,
+                    deletedLanguageIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedLanguageIds,
+                    languagesReordered = if (pullRes.pulledMetadata != null) false else curB.languagesReordered,
+                    qualityUpdates = if (pullRes.pulledMetadata != null) emptyMap() else curB.qualityUpdates,
+                    deletedQualityIds = if (pullRes.pulledMetadata != null) emptySet() else curB.deletedQualityIds,
+                    qualitiesReordered = if (pullRes.pulledMetadata != null) false else curB.qualitiesReordered,
+                    collectionUpdates = if (pullRes.pulledCollections != null) emptyMap() else curB.collectionUpdates,
+                    deletedCollectionIds = if (pullRes.pulledCollections != null) emptySet() else curB.deletedCollectionIds,
+                    collectionsReordered = if (pullRes.pulledCollections != null) false else curB.collectionsReordered
+                )
+            }
+            LocalAdminCache.savePendingContentBundle(nextBundle)
+            st.copy(
+                contentList = rebuiltContent,
+                genres = genresOut,
+                languages = langsOut,
+                qualities = qualsOut,
+                collections = colsOut,
+                appSettings = appSettingsOut,
+                rawSettingsData = rawSettingsOut,
+                pendingContentBundle = nextBundle
+            )
+        }
+        pullRes.pulledCount
     }
 
     fun discardPendingContentChanges() {

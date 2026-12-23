@@ -38,18 +38,22 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,9 +111,17 @@ import com.moviznow.admin.data.model.Quality
 import com.moviznow.admin.data.model.SharePrepResult
 import com.moviznow.admin.data.model.TelegramDownloadResult
 import com.moviznow.admin.data.model.UpgradeCandidate
+import com.moviznow.admin.data.util.CatalogSyncEngine
+import com.moviznow.admin.data.util.CatalogSyncMode
+import com.moviznow.admin.data.util.LocalRemoteDiffItem
+import com.moviznow.admin.data.util.LocalSyncCategory
+import com.moviznow.admin.data.util.SyncAction
+import com.moviznow.admin.data.util.SyncDiffStatus
+import com.moviznow.admin.data.util.SyncTargetType
 import com.moviznow.admin.ui.theme.MovizColors
 import com.moviznow.admin.ui.theme.StatusBadge
 import com.moviznow.admin.ui.theme.parseHexColorOrDefault
+import com.moviznow.admin.ui.viewmodel.TargetCatalogSyncState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1858,7 +1870,6 @@ fun PendingChangesReviewDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContentSyncTargetsDialog(
     contentCount: Int,
@@ -1871,47 +1882,89 @@ fun ContentSyncTargetsDialog(
     pendingContentCount: Int,
     defaultGitHubRepo: String,
     defaultGitHubPat: String,
-    isSyncingGitHub: Boolean,
-    isSyncingR2: Boolean,
-    isSyncingFirestore: Boolean,
-    lastSummary: String?,
-    onDismiss: () -> Unit,
-    onClearSummary: () -> Unit,
-    onSyncTargets: (
-        syncGitHub: Boolean,
-        syncR2: Boolean,
-        syncFirestore: Boolean,
+    canSyncAppSettings: Boolean,
+    includeAppSettings: Boolean,
+    targetSyncStates: Map<SyncTargetType, TargetCatalogSyncState>,
+    onToggleIncludeAppSettings: (Boolean) -> Unit,
+    onInspectTarget: (target: SyncTargetType, repoOverride: String?, patOverride: String?) -> Unit,
+    onRunTargetAction: (
+        target: SyncTargetType,
+        mode: CatalogSyncMode,
         repoOverride: String?,
-        patOverride: String?,
-        forceFullFirestore: Boolean
-    ) -> Unit
+        patOverride: String?
+    ) -> Unit,
+    onClearTargetBanners: (SyncTargetType) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    var syncGitHub by remember { mutableStateOf(true) }
-    var syncR2 by remember { mutableStateOf(true) }
-    var syncFirestore by remember(pendingContentCount) { mutableStateOf(pendingContentCount > 0) }
+    var activeTarget by remember { mutableStateOf(SyncTargetType.R2) }
     var showGitHubOverrides by remember { mutableStateOf(false) }
     var repoInput by remember(defaultGitHubRepo) { mutableStateOf(defaultGitHubRepo) }
     var patInput by remember(defaultGitHubPat) { mutableStateOf(defaultGitHubPat) }
 
-    val isBusy = isSyncingGitHub || isSyncingR2 || isSyncingFirestore
-    val selectedCount = listOf(syncGitHub, syncR2, syncFirestore).count { it }
+    val activeState = targetSyncStates[activeTarget] ?: TargetCatalogSyncState()
+    val anyTargetBusy = targetSyncStates.values.any { it.isBusy }
+    val busy = activeState.isBusy
+
+    val repoArg = if (activeTarget == SyncTargetType.GITHUB) repoInput.trim() else null
+    val patArg = if (activeTarget == SyncTargetType.GITHUB) patInput.trim() else null
+
+    LaunchedEffect(activeTarget) {
+        val st = targetSyncStates[activeTarget]
+        if (st == null || (!st.hasInspected && !st.isInspecting)) {
+            onInspectTarget(activeTarget, repoArg, patArg)
+        }
+    }
+
+    val visibleDiffItems = remember(activeState.diffItems, activeTarget, canSyncAppSettings, includeAppSettings) {
+        if (activeTarget == SyncTargetType.FIRESTORE && !(canSyncAppSettings && includeAppSettings)) {
+            activeState.diffItems.filter { it.category != LocalSyncCategory.SETTINGS }
+        } else {
+            activeState.diffItems
+        }
+    }
+
+    val syncPlan = remember(visibleDiffItems) { CatalogSyncEngine.getBidirectionalSyncPlan(visibleDiffItems) }
+    val pullCount = syncPlan.itemsToPull.size
+    val pushCount = syncPlan.itemsToPush.size + syncPlan.itemsToRemove.size
+    val inSyncCount = remember(visibleDiffItems) { visibleDiffItems.count { it.status == SyncDiffStatus.IN_SYNC } }
+    val forcePullCount = remember(visibleDiffItems) { CatalogSyncEngine.getPullableDiffItems(visibleDiffItems, forceAll = true).size }
+    val forcePushSplit = remember(visibleDiffItems) { CatalogSyncEngine.getPushableDiffItems(visibleDiffItems, forceAll = true) }
+    val forcePushCount = forcePushSplit.itemsToSync.size + forcePushSplit.itemsToRemove.size
+
+    val accentColor = when (activeTarget) {
+        SyncTargetType.GITHUB -> MovizColors.Sky
+        SyncTargetType.R2 -> MovizColors.Purple
+        SyncTargetType.FIRESTORE -> MovizColors.Emerald
+    }
     val movieChunks = if (movieCount <= 0) 0 else ((movieCount + ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE - 1) / ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE)
     val seriesChunks = if (seriesCount <= 0) 0 else ((seriesCount + ChunkCodec.CONTENT_CHUNK_SERIES_SIZE - 1) / ChunkCodec.CONTENT_CHUNK_SERIES_SIZE)
-    val activeTargets = listOfNotNull(
-        if (isSyncingGitHub) "GitHub" else null,
-        if (isSyncingR2) "R2" else null,
-        if (isSyncingFirestore) "Firestore" else null
-    )
-    val activeStatusText = if (activeTargets.isEmpty()) null else "Syncing to ${activeTargets.joinToString(", ")}..."
+
+    val remoteLastSyncText = remember(activeTarget, activeState.remoteVersionJson, activeState.remoteFirestoreVersions, visibleDiffItems) {
+        val explicit = when (activeTarget) {
+            SyncTargetType.GITHUB, SyncTargetType.R2 -> {
+                activeState.remoteVersionJson.optString("updatedAt")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?: activeState.remoteVersionJson.optString("lastGlobalUpdate")
+                        .takeIf { it.isNotBlank() && it != "null" }
+            }
+            SyncTargetType.FIRESTORE -> {
+                activeState.remoteFirestoreVersions["lastGlobalUpdate"]?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            }
+        }
+        explicit ?: visibleDiffItems
+            .mapNotNull { it.remoteVersion.takeIf { v -> v.isNotBlank() } }
+            .maxByOrNull { ChunkCodec.parseVersionTime(it) }
+    }
 
     SelectableDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
+        onDismissRequest = { if (!anyTargetBusy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
@@ -1919,9 +1972,10 @@ fun ContentSyncTargetsDialog(
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1929,123 +1983,227 @@ fun ContentSyncTargetsDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Sync Contents (Local → Targets)",
+                            "Local Cache ↔ ${activeTarget.displayName}",
                             color = MovizColors.TextPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Text(
-                            "Push local catalog chunks, metadata & collections",
+                            "Compare local chunks vs remote • Pull, Push, Force Pull, Force Push & Sync",
                             color = MovizColors.TextSecondary,
                             fontSize = 11.sp
                         )
                     }
-                    IconButton(onClick = onDismiss, enabled = !isBusy) {
+                    IconButton(onClick = onDismiss, enabled = !anyTargetBusy) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MovizColors.BgElevated,
-                    border = BorderStroke(1.dp, MovizColors.Border),
-                    modifier = Modifier.fillMaxWidth()
+                // Target Tabs (GitHub / Cloudflare R2 / Firestore)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "$contentCount items ($movieCount movies • $seriesCount series)",
-                            color = MovizColors.TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            "$movieChunks movie chunk(s) • $seriesChunks series chunk(s) • $genresCount genres • $languagesCount langs • $qualitiesCount qualities • $collectionsCount collections",
-                            color = MovizColors.TextMuted,
-                            fontSize = 10.sp
-                        )
-                        if (contentCount == 0) {
-                            Text(
-                                "Local content list is empty — content chunks will be skipped to protect remote data.",
-                                color = MovizColors.Amber,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
-                            )
+                    SyncTargetType.entries.forEach { target ->
+                        val selected = target == activeTarget
+                        val tState = targetSyncStates[target]
+                        val tAccent = when (target) {
+                            SyncTargetType.GITHUB -> MovizColors.Sky
+                            SyncTargetType.R2 -> MovizColors.Purple
+                            SyncTargetType.FIRESTORE -> MovizColors.Emerald
                         }
-                        if (pendingContentCount > 0) {
-                            Text(
-                                "$pendingContentCount pending Firestore edit(s) queued locally",
-                                color = MovizColors.Amber,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
+                        val tDiffs = if (tState?.hasInspected == true) {
+                            val list = if (target == SyncTargetType.FIRESTORE && !(canSyncAppSettings && includeAppSettings)) {
+                                tState.diffItems.filter { it.category != LocalSyncCategory.SETTINGS }
+                            } else tState.diffItems
+                            CatalogSyncEngine.getBidirectionalSyncPlan(list).totalChanges
+                        } else null
 
-                // Target: GitHub
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (syncGitHub) MovizColors.Sky.copy(alpha = 0.12f) else MovizColors.BgElevated,
-                    border = BorderStroke(1.dp, if (syncGitHub) MovizColors.Sky.copy(alpha = 0.55f) else MovizColors.Border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isBusy) { syncGitHub = !syncGitHub }
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Checkbox(
-                                checked = syncGitHub,
-                                onCheckedChange = { if (!isBusy) syncGitHub = it },
-                                enabled = !isBusy,
-                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Sky)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("GitHub Repository", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) tAccent.copy(alpha = 0.16f) else MovizColors.BgElevated,
+                            border = BorderStroke(1.dp, if (selected) tAccent else MovizColors.Border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(enabled = !busy) { activeTarget = target }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        target.shortName,
+                                        color = if (selected) tAccent else MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                    if (tState?.isBusy == true) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = tAccent
+                                        )
+                                    } else if (tDiffs != null && tDiffs > 0) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MovizColors.Amber.copy(alpha = 0.22f)
+                                        ) {
+                                            Text(
+                                                tDiffs.toString(),
+                                                color = MovizColors.Amber,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.sp,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    } else if (tState?.hasInspected == true && tState.diffItems.isNotEmpty()) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "In sync",
+                                            tint = MovizColors.Emerald,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    repoInput.trim().ifBlank { "Server default (moviznow/MovizNow)" },
-                                    color = MovizColors.Sky,
-                                    fontSize = 11.sp,
+                                    when (target) {
+                                        SyncTargetType.GITHUB -> "data/*.json"
+                                        SyncTargetType.R2 -> "Worker R2"
+                                        SyncTargetType.FIRESTORE -> "Cloud DB"
+                                    },
+                                    color = MovizColors.TextMuted,
+                                    fontSize = 9.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (isSyncingGitHub) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Sky)
-                            } else {
+                        }
+                    }
+                }
+
+                // Local Cache Overview
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Local: $contentCount items ($movieCount movies • $seriesCount series) • $collectionsCount collections",
+                            color = MovizColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            "$movieChunks movie chunk(s) • $seriesChunks series chunk(s) • $genresCount genres • $languagesCount langs • $qualitiesCount qualities",
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                // Target-specific options
+                if (activeTarget == SyncTargetType.GITHUB) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("GitHub Target", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                                    Text(
+                                        repoInput.trim().ifBlank { activeState.targetLabel.ifBlank { "Server default (moviznow/MovizNow)" } },
+                                        color = MovizColors.Sky,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 TextButton(
                                     onClick = { showGitHubOverrides = !showGitHubOverrides },
-                                    enabled = !isBusy,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text(if (showGitHubOverrides) "Hide" else "Edit", fontSize = 11.sp, color = MovizColors.TextSecondary)
+                                    Text(if (showGitHubOverrides) "Hide" else "Edit Repo/PAT", fontSize = 11.sp, color = MovizColors.Sky)
                                 }
                             }
+                            if (showGitHubOverrides) {
+                                OutlinedTextField(
+                                    value = repoInput,
+                                    onValueChange = { repoInput = it },
+                                    label = { Text("Repo (owner/repo, optional)") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = patInput,
+                                    onValueChange = { patInput = it },
+                                    label = { Text("GitHub PAT (blank for server default)") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
-                        if (showGitHubOverrides) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedTextField(
-                                value = repoInput,
-                                onValueChange = { repoInput = it },
-                                label = { Text("Repo (owner/repo, optional)") },
-                                singleLine = true,
-                                enabled = !isBusy,
-                                modifier = Modifier.fillMaxWidth()
+                    }
+                } else if (activeTarget == SyncTargetType.FIRESTORE) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (canSyncAppSettings) MovizColors.Emerald.copy(alpha = 0.08f) else MovizColors.BgElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (canSyncAppSettings) MovizColors.Emerald.copy(alpha = 0.35f) else MovizColors.Border
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !busy && canSyncAppSettings) {
+                                onToggleIncludeAppSettings(!includeAppSettings)
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Checkbox(
+                                checked = canSyncAppSettings && includeAppSettings,
+                                onCheckedChange = { if (!busy && canSyncAppSettings) onToggleIncludeAppSettings(it) },
+                                enabled = !busy && canSyncAppSettings,
+                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedTextField(
-                                value = patInput,
-                                onValueChange = { patInput = it },
-                                label = { Text("GitHub PAT (leave blank for server default)") },
-                                singleLine = true,
-                                enabled = !isBusy,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (patInput.isBlank() && defaultGitHubPat.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(3.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Default.Settings, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        "Include App Settings (Public + Admin Config)",
+                                        color = MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
                                 Text(
-                                    "Cleared — will use server default GitHub token",
-                                    color = MovizColors.Sky,
+                                    if (canSyncAppSettings) {
+                                        "Syncs settings/app_settings & settings/admin_settings" +
+                                            if (pendingContentCount > 0) " • $pendingContentCount local change(s) queued" else ""
+                                    } else {
+                                        "Requires Admin or Owner role"
+                                    },
+                                    color = MovizColors.TextSecondary,
                                     fontSize = 10.sp
                                 )
                             }
@@ -2053,189 +2211,400 @@ fun ContentSyncTargetsDialog(
                     }
                 }
 
-                // Target: Cloudflare R2
+                // Compare Status Summary & Re-Check Bar
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (syncR2) MovizColors.Purple.copy(alpha = 0.12f) else MovizColors.BgElevated,
-                    border = BorderStroke(1.dp, if (syncR2) MovizColors.Purple.copy(alpha = 0.55f) else MovizColors.Border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isBusy) { syncR2 = !syncR2 }
+                    shape = RoundedCornerShape(10.dp),
+                    color = MovizColors.BgElevated,
+                    border = BorderStroke(1.dp, MovizColors.Border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
-                            checked = syncR2,
-                            onCheckedChange = { if (!isBusy) syncR2 = it },
-                            enabled = !isBusy,
-                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Purple)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Cloudflare R2 Storage", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(
-                                "Updates data/*.json, version.json & id_index.json",
-                                color = MovizColors.TextSecondary,
-                                fontSize = 11.sp
-                            )
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            when {
+                                activeState.isInspecting -> {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = accentColor)
+                                    Text(
+                                        "Comparing local cache vs ${activeTarget.shortName}...",
+                                        color = MovizColors.TextSecondary,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                syncPlan.totalChanges > 0 -> {
+                                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MovizColors.Amber, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        "${syncPlan.totalChanges} change(s) ($pullCount pull, $pushCount push • $inSyncCount in sync)",
+                                        color = MovizColors.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                visibleDiffItems.isNotEmpty() -> {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = MovizColors.Emerald, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        "All $inSyncCount local item(s) match ${activeTarget.shortName}",
+                                        color = MovizColors.Emerald,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        if (activeState.hasInspected) "No chunks found locally or on ${activeTarget.shortName}" else "Not compared yet",
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
                         }
-                        if (isSyncingR2) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Purple)
+
+                        OutlinedButton(
+                            onClick = { onInspectTarget(activeTarget, repoArg, patArg) },
+                            enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = accentColor)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Compare", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MovizColors.TextPrimary)
                         }
                     }
                 }
 
-                // Target: Firestore
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (syncFirestore) MovizColors.Emerald.copy(alpha = 0.12f) else MovizColors.BgElevated,
-                    border = BorderStroke(1.dp, if (syncFirestore) MovizColors.Emerald.copy(alpha = 0.55f) else MovizColors.Border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isBusy) { syncFirestore = !syncFirestore }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Checkbox(
-                            checked = syncFirestore,
-                            onCheckedChange = { if (!isBusy) syncFirestore = it },
-                            enabled = !isBusy,
-                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Firestore Database", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(
-                                if (pendingContentCount > 0) {
-                                    "Commits $pendingContentCount pending edit(s) & clears queue"
-                                } else {
-                                    "Full local catalog rewrite (uses more Firestore writes)"
-                                },
-                                color = if (pendingContentCount > 0) MovizColors.Emerald else MovizColors.Amber,
-                                fontSize = 11.sp
-                            )
-                        }
-                        if (isSyncingFirestore) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MovizColors.Emerald)
-                        }
-                    }
-                }
-
-                if (activeStatusText != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MovizColors.Amber)
-                        Text(activeStatusText, color = MovizColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                if (!lastSummary.isNullOrBlank()) {
-                    val hasError = lastSummary.contains("Failed", ignoreCase = true) || lastSummary.contains("required", ignoreCase = true)
-                    val hasSkipped = lastSummary.contains("Skipped", ignoreCase = true)
-                    val summaryColor = when {
-                        hasError -> MovizColors.Red
-                        hasSkipped -> MovizColors.Amber
-                        else -> MovizColors.Emerald
-                    }
+                // Error Banner
+                activeState.inspectError?.takeIf { it.isNotBlank() }?.let { err ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = summaryColor.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, summaryColor.copy(alpha = 0.45f)),
+                        color = MovizColors.Red.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, MovizColors.Red.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = lastSummary,
-                                color = summaryColor,
-                                fontSize = 11.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = onClearSummary, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss status", tint = summaryColor, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MovizColors.Red, modifier = Modifier.size(15.dp))
+                            Text(err, color = MovizColors.Red, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { onClearTargetBanners(activeTarget) }, modifier = Modifier.size(22.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MovizColors.Red, modifier = Modifier.size(13.dp))
                             }
                         }
                     }
                 }
 
+                // Pull Banner
+                activeState.lastPullSummary?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.Indigo.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MovizColors.Indigo.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = MovizColors.Indigo, modifier = Modifier.size(15.dp))
+                            Text(msg, color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Push / Sync Banner
+                activeState.lastSyncSummary?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accentColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, tint = accentColor, modifier = Modifier.size(15.dp))
+                            Text(msg, color = MovizColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Per-Chunk Comparison List
+                if (visibleDiffItems.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MovizColors.BgElevated,
+                        border = BorderStroke(1.dp, MovizColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 90.dp, max = 250.dp)
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        ) {
+                            items(visibleDiffItems, key = { it.key }) { item ->
+                                DiffComparisonRow(
+                                    item = item,
+                                    targetShortName = activeTarget.shortName,
+                                    targetAccent = accentColor
+                                )
+                                HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+
+                // Explanation + Remote Timestamp
                 Text(
-                    "Note: Syncing only to GitHub or R2 keeps pending Firestore edits queued locally until you sync to Firestore.",
+                    buildString {
+                        append("Sync keeps the newer version per chunk (pulls newer ")
+                        append(activeTarget.shortName)
+                        append(" chunks, pushes newer local chunks). Use Pull / Push for incremental one-way sync, or Force Pull / Force Push to overwrite.")
+                        if (!remoteLastSyncText.isNullOrBlank()) {
+                            append(" Last ")
+                            append(activeTarget.shortName)
+                            append(" update: ")
+                            append(ChunkCodec.formatLocalDateTime(remoteLastSyncText))
+                            append(".")
+                        }
+                    },
                     color = MovizColors.TextMuted,
                     fontSize = 10.sp
                 )
 
                 HorizontalDivider(color = MovizColors.Border)
 
-                FlowRow(
+                // Directional Actions: Pull / Push / Force Pull / Force Push
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            onSyncTargets(
-                                true,
-                                false,
-                                false,
-                                repoInput.trim(),
-                                patInput.trim(),
-                                false
-                            )
-                        },
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        onClick = { onRunTargetAction(activeTarget, CatalogSyncMode.PULL_ONLY, repoArg, patArg) },
+                        enabled = !busy && pullCount > 0,
+                        border = BorderStroke(1.dp, if (pullCount > 0 && !busy) MovizColors.Indigo.copy(alpha = 0.6f) else MovizColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("GitHub Only", color = MovizColors.Sky, fontSize = 11.sp)
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Indigo)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "Pull ($pullCount)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MovizColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
-                        onClick = { onSyncTargets(false, true, false, null, null, false) },
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        onClick = { onRunTargetAction(activeTarget, CatalogSyncMode.PUSH_ONLY, repoArg, patArg) },
+                        enabled = !busy && pushCount > 0,
+                        border = BorderStroke(1.dp, if (pushCount > 0 && !busy) MovizColors.Sky.copy(alpha = 0.6f) else MovizColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("R2 Only", color = MovizColors.Purple, fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { onSyncTargets(false, false, true, null, null, pendingContentCount == 0) },
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Firestore Only", color = MovizColors.Emerald, fontSize = 11.sp)
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Sky)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "Push ($pushCount)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MovizColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
-                Button(
-                    onClick = {
-                        onSyncTargets(
-                            syncGitHub,
-                            syncR2,
-                            syncFirestore,
-                            repoInput.trim(),
-                            patInput.trim(),
-                            syncFirestore && pendingContentCount == 0
-                        )
-                    },
-                    enabled = !isBusy && selectedCount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
-                    } else {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    OutlinedButton(
+                        onClick = { onRunTargetAction(activeTarget, CatalogSyncMode.FORCE_PULL, repoArg, patArg) },
+                        enabled = !busy && forcePullCount > 0,
+                        border = BorderStroke(1.dp, if (forcePullCount > 0 && !busy) MovizColors.Indigo.copy(alpha = 0.6f) else MovizColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (activeState.isPulling) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = MovizColors.Indigo)
+                        } else {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Indigo)
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            if (activeState.isPulling) "Pulling..." else "Force Pull ($forcePullCount)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MovizColors.Indigo,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        if (isBusy) " Syncing..." else " Sync Selected ($selectedCount)",
-                        fontWeight = FontWeight.Bold
-                    )
+                    OutlinedButton(
+                        onClick = { onRunTargetAction(activeTarget, CatalogSyncMode.FORCE_PUSH, repoArg, patArg) },
+                        enabled = !busy && forcePushCount > 0,
+                        border = BorderStroke(1.dp, if (forcePushCount > 0 && !busy) MovizColors.Amber.copy(alpha = 0.65f) else MovizColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp), tint = MovizColors.Amber)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "Force Push ($forcePushCount)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MovizColors.Amber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Primary Bidirectional Sync Button (Newer Wins)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !anyTargetBusy,
+                        modifier = Modifier.weight(0.38f)
+                    ) {
+                        Text("Close", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { onRunTargetAction(activeTarget, CatalogSyncMode.SMART_SYNC, repoArg, patArg) },
+                        enabled = !busy && syncPlan.totalChanges > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color(0xFF022C22)),
+                        modifier = Modifier.weight(0.62f)
+                    ) {
+                        if (activeState.isPulling || activeState.isPushing) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (activeState.isPulling) "Pulling..." else "Syncing...",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                "Sync (${syncPlan.totalChanges})",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DiffComparisonRow(
+    item: LocalRemoteDiffItem,
+    targetShortName: String,
+    targetAccent: Color
+) {
+    val (badgeText, badgeColor) = when (item.status) {
+        SyncDiffStatus.IN_SYNC -> "In Sync" to MovizColors.Emerald
+        SyncDiffStatus.MISSING -> "Push • Local Only" to targetAccent
+        SyncDiffStatus.REMOVED -> if (item.syncAction == SyncAction.DELETE_REMOTE) {
+            "Remove on $targetShortName" to MovizColors.Red
+        } else {
+            "Pull • Missing Locally" to MovizColors.Indigo
+        }
+        SyncDiffStatus.OUTDATED -> if (item.syncAction == SyncAction.PULL) {
+            "Pull • $targetShortName Newer" to MovizColors.Indigo
+        } else {
+            "Push • Local Newer" to MovizColors.Amber
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    item.label,
+                    color = MovizColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (item.localCount != null || item.remoteCount != null) {
+                    val countStr = buildString {
+                        append("(")
+                        append(if (item.localCount != null) "Local: ${item.localCount}" else "Local: —")
+                        if (item.remoteCount != null) {
+                            append(", $targetShortName: ${item.remoteCount}")
+                        }
+                        append(")")
+                    }
+                    Text(countStr, color = MovizColors.TextMuted, fontSize = 10.sp)
+                }
+            }
+            Text(
+                "Local: ${item.localVersion.ifBlank { "—" }}",
+                color = targetAccent,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "$targetShortName: ${item.remoteVersion.ifBlank { "Not set" }}",
+                color = MovizColors.TextSecondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = badgeColor.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+        ) {
+            Text(
+                badgeText,
+                color = badgeColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
     }
 }
