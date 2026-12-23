@@ -3866,6 +3866,8 @@ class AdminRepository {
                         out["settings"] = RemoteTargetDigestEntry(digest = digest, updatedAt = upd)
                     }
                 }
+
+                LocalSyncCategory.REVIEWS, LocalSyncCategory.PLAYSTORE -> Unit
             }
         }
         out
@@ -3977,6 +3979,8 @@ class AdminRepository {
                     )
                     pulledKeys.add("settings")
                 }
+
+                LocalSyncCategory.REVIEWS, LocalSyncCategory.PLAYSTORE -> Unit
             }
         }
 
