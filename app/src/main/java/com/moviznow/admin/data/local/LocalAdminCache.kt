@@ -67,6 +67,7 @@ object LocalAdminCache {
     private const val FILE_PLAYSTORE_CACHE = "playstore_version_cache.json"
     private const val FILE_R2_USER_REVIEWS_CACHE = "r2_user_reviews_cache.json"
     private const val FILE_USERS_REVIEWS_STATE = "users_reviews_state.json"
+    private const val FILE_READ_EMAIL_IDS = "read_received_email_ids.json"
     private const val KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC = "include_firestore_settings_sync"
     private const val KEY_PENDING_SETTINGS_UPDATES = "admin_pending_settings_updates"
 
@@ -1234,6 +1235,16 @@ object LocalAdminCache {
             )
         }
         writeJsonText(FILE_PENDING_MEMBERSHIP_BASELINE, obj.toString())
+    }
+
+    fun loadReadEmailIds(): Set<String> {
+        val raw = readJsonText(FILE_READ_EMAIL_IDS) ?: return emptySet()
+        return runCatching { jsonArrToSet(JSONArray(raw)) }.getOrDefault(emptySet())
+    }
+
+    fun saveReadEmailIds(ids: Set<String>) {
+        val trimmed = ids.toList().takeLast(500)
+        writeJsonText(FILE_READ_EMAIL_IDS, JSONArray(trimmed).toString())
     }
 
     private fun jsonArrToSet(arr: JSONArray?): Set<String> {

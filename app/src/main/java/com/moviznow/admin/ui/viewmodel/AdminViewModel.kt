@@ -48,6 +48,10 @@ import com.moviznow.admin.data.model.NotificationTemplate
 import com.moviznow.admin.data.model.OrderRecord
 import com.moviznow.admin.data.model.PendingChangeItem
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.ReceivedEmailDetail
+import com.moviznow.admin.data.model.ReceivedEmailSummary
+import com.moviznow.admin.data.model.SentEmailDetail
+import com.moviznow.admin.data.model.SentEmailSummary
 import com.moviznow.admin.data.model.ReportedLinkRecord
 import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.SharePrepResult
@@ -230,6 +234,33 @@ data class AdminUiState(
     val selectedUserReviews: List<UserReview> = emptyList(),
     val allUserReviews: List<UserReview> = emptyList(),
     val isLoadingUserReviews: Boolean = false,
+    // Received Emails (Resend Receiving API)
+    val receivedEmails: List<ReceivedEmailSummary> = emptyList(),
+    val isLoadingReceivedEmails: Boolean = false,
+    val isLoadingMoreReceivedEmails: Boolean = false,
+    val receivedEmailsHasMore: Boolean = false,
+    val receivedEmailsLastId: String? = null,
+    val receivedEmailsDomain: String = "",
+    val receivedEmailsError: String? = null,
+    val receivedEmailsHint: String? = null,
+    val readEmailIds: Set<String> = emptySet(),
+    val selectedReceivedEmail: ReceivedEmailDetail? = null,
+    val isLoadingEmailDetail: Boolean = false,
+    val isSendingEmailReply: Boolean = false,
+    // Sent Emails & Compose (Resend API)
+    val sentEmails: List<SentEmailSummary> = emptyList(),
+    val sentEmailEventCounts: Map<String, Int> = emptyMap(),
+    val isLoadingSentEmails: Boolean = false,
+    val isLoadingMoreSentEmails: Boolean = false,
+    val sentEmailsHasMore: Boolean = false,
+    val sentEmailsLastId: String? = null,
+    val sentEmailsSenderEmail: String = "",
+    val sentEmailsDomain: String = "",
+    val sentEmailsError: String? = null,
+    val sentEmailsHint: String? = null,
+    val selectedSentEmail: SentEmailDetail? = null,
+    val isLoadingSentEmailDetail: Boolean = false,
+    val isSendingNewEmail: Boolean = false,
     val batchFetchStatusMap: Map<String, String> = emptyMap(),
     val chunkMetaRawJson: String = "{}",
     val telegramResult: TelegramDownloadResult? = null,
@@ -468,6 +499,7 @@ enum class AdminNavDestination(val id: String, val label: String) {
     REQUESTS_REPORTS("Requests", "Requests & Reports"),
     REVIEWS("Reviews", "Reviews Manager"),
     NOTIFICATIONS("Notifications", "Notifications"),
+    EMAILS("Emails", "Emails"),
     ANALYTICS_INCOME("Analytics", "Analytics & Income"),
     SETTINGS_SYNC("Settings", "Settings & Sync")
 }
@@ -809,6 +841,7 @@ class AdminViewModel(
         "requests", "reported_links", "Requests" -> AdminNavDestination.REQUESTS_REPORTS
         "reviews", "Reviews" -> AdminNavDestination.REVIEWS
         "notifications", "Notifications" -> AdminNavDestination.NOTIFICATIONS
+        "emails", "Emails" -> AdminNavDestination.EMAILS
         "analytics", "income", "Analytics" -> AdminNavDestination.ANALYTICS_INCOME
         "sync", "settings", "Settings" -> AdminNavDestination.SETTINGS_SYNC
         else -> null
@@ -1180,6 +1213,212 @@ class AdminViewModel(
                     _uiState.update { it.copy(isRefreshing = false) }
                     showToast("Catalog refresh failed: ${err.message}")
                 }
+        }
+    }
+
+    /**
+     * Content-tab main Refresh button handler:
+     * - Checks and compares local cache against Cloudflare R2.
+     * - Pushes local chunks that need pushing (local newer / local-only / deleted locally after sync).
+     * - Fetches ONLY newer versions from R2 (never force-pulls or overwrites local pending edits).
+     */
+    fun refreshCatalogViaR2() {
+        val curState = _uiState.value
+        if (curState.isRefreshing) return
+        if (curState.targetSyncStates[SyncTargetType.R2]?.isBusy == true) {
+            showToast("R2 sync already in progress...")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            try {
+                val inspectedState = inspectTargetInternal(
+                    target = SyncTargetType.R2,
+                    repoOverride = null,
+                    patOverride = null,
+                    preserveBanners = false
+                )
+                if (!inspectedState.inspectError.isNullOrBlank() && inspectedState.diffItems.isEmpty()) {
+                    throw Exception(inspectedState.inspectError)
+                }
+
+                val plan = CatalogSyncEngine.extractR2RefreshPlan(inspectedState.diffItems)
+                if (plan.totalActions == 0) {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    showToast("R2 refresh: all catalog items are up to date")
+                    return@launch
+                }
+
+                var idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                if (idToken.isBlank()) {
+                    throw Exception("Authentication required. Please sign in again.")
+                }
+
+                var pushedCount = 0
+                var deletedCount = 0
+                var updatedNewerCount = 0
+
+                // Phase 1: Push items that need pushing to R2
+                if (plan.itemsToPush.isNotEmpty() || plan.itemsToRemove.isNotEmpty()) {
+                    val freshSnapshots = withContext(Dispatchers.IO) { buildCurrentLocalSnapshots(_uiState.value) }
+                    val validPushSync = plan.itemsToPush.filter { item ->
+                        when (item.category) {
+                            LocalSyncCategory.CONTENT -> freshSnapshots.contentChunks.containsKey(item.key)
+                            LocalSyncCategory.METADATA -> freshSnapshots.metadata.hasData
+                            LocalSyncCategory.COLLECTIONS -> freshSnapshots.collections.hasData
+                            LocalSyncCategory.SETTINGS -> freshSnapshots.settings.hasData
+                            LocalSyncCategory.REVIEWS -> freshSnapshots.reviews.hasData
+                            LocalSyncCategory.PLAYSTORE -> false
+                        }
+                    }
+                    if (validPushSync.isNotEmpty() || plan.itemsToRemove.isNotEmpty()) {
+                        updateTargetSyncState(SyncTargetType.R2) { it.copy(isPushing = true, inspectError = null) }
+                        val uploadPayload = withContext(Dispatchers.IO) {
+                            CatalogSyncEngine.buildSelectiveUploadPayload(
+                                snapshots = freshSnapshots,
+                                itemsToSync = validPushSync,
+                                itemsToRemove = plan.itemsToRemove,
+                                remoteVersionJson = inspectedState.remoteVersionJson
+                            )
+                        }
+                        if (uploadPayload.fileCount > 0 || uploadPayload.deleteCount > 0) {
+                            val (syncRes, tokNext) = executeWithTokenRefresh(idToken) { tok ->
+                                ApiClient.syncR2Chunks(
+                                    files = uploadPayload.files,
+                                    deletePaths = uploadPayload.deletePaths,
+                                    versionUpdates = uploadPayload.versionUpdates,
+                                    idToken = tok
+                                ).getOrThrow()
+                            }
+                            idToken = tokNext
+                            pushedCount = syncRes.syncedPaths.size
+                            deletedCount = syncRes.deletedPaths.size
+
+                            withContext(Dispatchers.IO) {
+                                val savedDigests = LocalAdminCache.loadTargetSyncedDigests(SyncTargetType.R2)
+                                uploadPayload.stagedDigestsByKey.forEach { (k, dig) ->
+                                    val rVer = uploadPayload.stagedRemoteVersionsByKey[k].orEmpty()
+                                    savedDigests[k] = SavedRemoteSyncRecord(digest = dig, remoteVersion = rVer)
+                                }
+                                plan.itemsToRemove.forEach { rem -> savedDigests.remove(rem.key) }
+                                LocalAdminCache.saveTargetSyncedDigests(SyncTargetType.R2, savedDigests)
+
+                                val localMeta = LocalAdminCache.loadChunkMetaVersions()
+                                uploadPayload.stagedLocalVersionsByKey.forEach { (k, ver) ->
+                                    when {
+                                        k.startsWith("movie_chunk_") || k.startsWith("series_chunk_") -> {
+                                            val cnt = freshSnapshots.contentChunks[k]?.count ?: 0
+                                            localMeta[k] = mapOf("updatedAt" to ver, "count" to cnt)
+                                        }
+                                        k == "collections" -> {
+                                            localMeta[k] = mapOf(
+                                                "updatedAt" to ver,
+                                                "latestChunkId" to freshSnapshots.collections.latestChunkId,
+                                                "count" to freshSnapshots.collections.count
+                                            )
+                                        }
+                                        k == "userReviews" -> {
+                                            localMeta[k] = mapOf(
+                                                "updatedAt" to ver,
+                                                "count" to freshSnapshots.reviews.count
+                                            )
+                                        }
+                                        else -> localMeta[k] = mapOf("updatedAt" to ver)
+                                    }
+                                }
+                                plan.itemsToRemove.forEach { rem -> localMeta.remove(rem.key) }
+                                LocalAdminCache.saveChunkMetaVersions(localMeta)
+                                uploadPayload.stagedLocalVersionsByKey["settings"]?.let { settingsVer ->
+                                    val curRaw = _uiState.value.rawSettingsData.toMutableMap()
+                                    curRaw["updatedAt"] = settingsVer
+                                    LocalAdminCache.saveAppSettingsRaw(curRaw)
+                                    LocalAdminCache.pendingSettingsUpdates = false
+                                    _uiState.update { stCur -> stCur.copy(rawSettingsData = curRaw) }
+                                }
+                            }
+                        }
+                        updateTargetSyncState(SyncTargetType.R2) {
+                            it.copy(
+                                isPushing = false,
+                                lastSyncSummary = if (pushedCount > 0 || deletedCount > 0) {
+                                    buildString {
+                                        append("Pushed $pushedCount item(s)")
+                                        if (deletedCount > 0) append(", removed $deletedCount")
+                                        append(" to R2.")
+                                    }
+                                } else it.lastSyncSummary
+                            )
+                        }
+                    }
+                }
+
+                // Phase 2: Fetch ONLY newer remote versions from R2 (no full pull / no overwrite of local edits)
+                if (plan.newerRemoteItems.isNotEmpty()) {
+                    updateTargetSyncState(SyncTargetType.R2) { it.copy(isPulling = true, inspectError = null) }
+                    val allPaths = plan.newerRemoteItems.map { it.filePath }.distinct()
+                    val pulledChunksMap = linkedMapOf<String, JSONObject>()
+                    val pulledDigestsMap = linkedMapOf<String, RemoteTargetDigestEntry>()
+                    var latestVersionJson = inspectedState.remoteVersionJson
+                    for ((idx, batch) in allPaths.chunked(20).withIndex()) {
+                        val (pullRes, tokNext) = executeWithTokenRefresh(idToken) { tok ->
+                            ApiClient.pullR2Chunks(batch, idx == 0, tok).getOrThrow()
+                        }
+                        idToken = tokNext
+                        pulledChunksMap.putAll(pullRes.chunks)
+                        pulledDigestsMap.putAll(pullRes.digests)
+                        if (pullRes.versionJson != null) {
+                            latestVersionJson = pullRes.versionJson
+                        }
+                    }
+                    updatedNewerCount = applyPulledTargetChunksToLocal(
+                        target = SyncTargetType.R2,
+                        isForcePull = false,
+                        pulledByPath = pulledChunksMap,
+                        diffByPath = plan.newerRemoteItems.associateBy { it.filePath },
+                        serverDigests = pulledDigestsMap,
+                        remoteVersionJsonFallback = latestVersionJson,
+                        clearFirestorePending = false
+                    )
+                    updateTargetSyncState(SyncTargetType.R2) {
+                        it.copy(
+                            isPulling = false,
+                            lastPullSummary = if (updatedNewerCount > 0) {
+                                "Updated $updatedNewerCount newer item(s) from R2."
+                            } else it.lastPullSummary
+                        )
+                    }
+                }
+
+                inspectTargetInternal(
+                    target = SyncTargetType.R2,
+                    repoOverride = null,
+                    patOverride = null,
+                    preserveBanners = true
+                )
+                _uiState.update { it.copy(isRefreshing = false) }
+                val parts = buildList {
+                    if (pushedCount > 0) add("pushed $pushedCount")
+                    if (deletedCount > 0) add("removed $deletedCount")
+                    if (updatedNewerCount > 0) add("updated $updatedNewerCount newer")
+                }
+                showToast(
+                    if (parts.isNotEmpty()) "R2 refresh: ${parts.joinToString(", ")}"
+                    else "R2 refresh: all catalog items are up to date"
+                )
+            } catch (err: Exception) {
+                updateTargetSyncState(SyncTargetType.R2) {
+                    it.copy(
+                        isInspecting = false,
+                        isPulling = false,
+                        isPushing = false,
+                        inspectError = err.message ?: "R2 refresh failed"
+                    )
+                }
+                _uiState.update { it.copy(isRefreshing = false) }
+                showToast("R2 refresh failed: ${err.message}")
+            }
         }
     }
 
@@ -1774,6 +2013,397 @@ class AdminViewModel(
         viewModelScope.launch {
             val refreshed = withContext(Dispatchers.IO) { repo.getAllCachedUserReviews() }
             _uiState.update { it.copy(allUserReviews = refreshed) }
+        }
+    }
+
+    // ==================== RECEIVED EMAILS (RESEND API) ====================
+
+    fun refreshReceivedEmails(silent: Boolean = false) {
+        if (_uiState.value.isLoadingReceivedEmails) return
+        viewModelScope.launch {
+            val savedReadIds = withContext(Dispatchers.IO) { LocalAdminCache.loadReadEmailIds() }
+            _uiState.update {
+                it.copy(
+                    isLoadingReceivedEmails = true,
+                    receivedEmailsError = null,
+                    receivedEmailsHint = null,
+                    readEmailIds = if (it.readEmailIds.isEmpty()) savedReadIds else it.readEmailIds
+                )
+            }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                if (idToken.isBlank()) {
+                    throw Exception("Authentication required. Please sign in again.")
+                }
+                val (res, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchReceivedEmails(tok, limit = 50).getOrThrow()
+                }
+                if (!res.configured) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingReceivedEmails = false,
+                            receivedEmails = emptyList(),
+                            receivedEmailsHasMore = false,
+                            receivedEmailsLastId = null,
+                            receivedEmailsError = res.error ?: "Resend API key is not configured.",
+                            receivedEmailsHint = res.hint
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        isLoadingReceivedEmails = false,
+                        receivedEmails = res.emails,
+                        receivedEmailsHasMore = res.hasMore,
+                        receivedEmailsLastId = res.lastId,
+                        receivedEmailsDomain = res.senderDomain,
+                        receivedEmailsError = null,
+                        receivedEmailsHint = null
+                    )
+                }
+                if (!silent) {
+                    showToast("Loaded ${res.emails.size} received email(s)")
+                }
+            } catch (err: Exception) {
+                val raw = err.message ?: "Failed to load received emails."
+                val lines = raw.split("\n", limit = 2)
+                _uiState.update {
+                    it.copy(
+                        isLoadingReceivedEmails = false,
+                        receivedEmailsError = lines.firstOrNull().orEmpty(),
+                        receivedEmailsHint = lines.getOrNull(1)
+                    )
+                }
+                if (!silent) showToast("Emails load failed: ${lines.firstOrNull().orEmpty()}")
+            }
+        }
+    }
+
+    fun loadMoreReceivedEmails() {
+        val st = _uiState.value
+        val cursor = st.receivedEmailsLastId
+        if (!st.receivedEmailsHasMore || cursor.isNullOrBlank() || st.isLoadingMoreReceivedEmails) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreReceivedEmails = true) }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                val (res, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchReceivedEmails(tok, limit = 50, after = cursor).getOrThrow()
+                }
+                _uiState.update { cur ->
+                    val seen = cur.receivedEmails.map { it.id }.toHashSet()
+                    val merged = cur.receivedEmails + res.emails.filterNot { seen.contains(it.id) }
+                    cur.copy(
+                        isLoadingMoreReceivedEmails = false,
+                        receivedEmails = merged,
+                        receivedEmailsHasMore = res.hasMore,
+                        receivedEmailsLastId = res.lastId ?: cursor
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isLoadingMoreReceivedEmails = false) }
+                showToast("Failed to load more emails: ${err.message}")
+            }
+        }
+    }
+
+    fun toggleReceivedEmailRead(emailId: String, isRead: Boolean) {
+        val next = _uiState.value.readEmailIds.toMutableSet()
+        if (isRead) next.add(emailId) else next.remove(emailId)
+        _uiState.update { it.copy(readEmailIds = next) }
+        viewModelScope.launch(Dispatchers.IO) {
+            LocalAdminCache.saveReadEmailIds(next)
+        }
+    }
+
+    fun openReceivedEmail(summary: ReceivedEmailSummary) {
+        toggleReceivedEmailRead(summary.id, true)
+        _uiState.update {
+            it.copy(
+                selectedReceivedEmail = ReceivedEmailDetail(
+                    id = summary.id,
+                    from = summary.from,
+                    fromName = summary.fromName,
+                    fromEmail = summary.fromEmail,
+                    suggestedReplyTo = summary.replyTo.firstOrNull().orEmpty().ifBlank { summary.fromEmail },
+                    to = summary.to,
+                    cc = summary.cc,
+                    replyTo = summary.replyTo,
+                    subject = summary.subject,
+                    createdAt = summary.createdAt,
+                    messageId = summary.messageId,
+                    attachments = summary.attachments
+                ),
+                isLoadingEmailDetail = true
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                val (detail, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchReceivedEmailDetail(summary.id, tok).getOrThrow()
+                }
+                _uiState.update {
+                    if (it.selectedReceivedEmail?.id == summary.id) {
+                        it.copy(selectedReceivedEmail = detail, isLoadingEmailDetail = false)
+                    } else it.copy(isLoadingEmailDetail = false)
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isLoadingEmailDetail = false) }
+                showToast("Failed to load email body: ${err.message}")
+            }
+        }
+    }
+
+    fun closeReceivedEmail() {
+        _uiState.update { it.copy(selectedReceivedEmail = null, isLoadingEmailDetail = false) }
+    }
+
+    fun openReceivedEmailAttachment(
+        emailId: String,
+        attachmentId: String,
+        onUrlReady: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                val (url, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchReceivedEmailAttachmentUrl(emailId, attachmentId, tok).getOrThrow()
+                }
+                onUrlReady(url)
+            } catch (err: Exception) {
+                showToast("Could not open attachment: ${err.message}")
+            }
+        }
+    }
+
+    fun replyToReceivedEmail(
+        emailId: String,
+        to: String,
+        subject: String,
+        body: String,
+        cc: String = "",
+        onDone: (Boolean) -> Unit
+    ) {
+        if (_uiState.value.isSendingEmailReply) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingEmailReply = true) }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.replyToReceivedEmail(emailId, to, subject, body, tok, cc).getOrThrow()
+                }
+                _uiState.update { it.copy(isSendingEmailReply = false) }
+                showToast("Reply sent to $to")
+                onDone(true)
+                refreshSentEmails(silent = true)
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isSendingEmailReply = false) }
+                showToast("Reply failed: ${err.message}")
+                onDone(false)
+            }
+        }
+    }
+
+    // ==================== SENT EMAILS & COMPOSE (RESEND API) ====================
+
+    fun refreshSentEmails(silent: Boolean = false) {
+        if (_uiState.value.isLoadingSentEmails) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingSentEmails = true,
+                    sentEmailsError = null,
+                    sentEmailsHint = null
+                )
+            }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                if (idToken.isBlank()) {
+                    throw Exception("Authentication required. Please sign in again.")
+                }
+                val (res, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchSentEmails(tok, limit = 50).getOrThrow()
+                }
+                if (!res.configured) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingSentEmails = false,
+                            sentEmails = emptyList(),
+                            sentEmailEventCounts = emptyMap(),
+                            sentEmailsHasMore = false,
+                            sentEmailsLastId = null,
+                            sentEmailsError = res.error ?: "Resend API key is not configured.",
+                            sentEmailsHint = res.hint
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        isLoadingSentEmails = false,
+                        sentEmails = res.emails,
+                        sentEmailEventCounts = res.eventCounts,
+                        sentEmailsHasMore = res.hasMore,
+                        sentEmailsLastId = res.lastId,
+                        sentEmailsSenderEmail = res.senderEmail,
+                        sentEmailsDomain = res.senderDomain,
+                        sentEmailsError = null,
+                        sentEmailsHint = null
+                    )
+                }
+                if (!silent) {
+                    showToast("Loaded ${res.emails.size} sent email(s)")
+                }
+            } catch (err: Exception) {
+                val raw = err.message ?: "Failed to load sent emails."
+                val lines = raw.split("\n", limit = 2)
+                _uiState.update {
+                    it.copy(
+                        isLoadingSentEmails = false,
+                        sentEmailsError = lines.firstOrNull().orEmpty(),
+                        sentEmailsHint = lines.getOrNull(1)
+                    )
+                }
+                if (!silent) showToast("Sent emails load failed: ${lines.firstOrNull().orEmpty()}")
+            }
+        }
+    }
+
+    fun loadMoreSentEmails() {
+        val st = _uiState.value
+        val cursor = st.sentEmailsLastId
+        if (!st.sentEmailsHasMore || cursor.isNullOrBlank() || st.isLoadingMoreSentEmails) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreSentEmails = true) }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                val (res, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchSentEmails(tok, limit = 50, after = cursor).getOrThrow()
+                }
+                _uiState.update { cur ->
+                    val seen = cur.sentEmails.map { it.id }.toHashSet()
+                    val merged = cur.sentEmails + res.emails.filterNot { seen.contains(it.id) }
+                    val counts = merged.groupingBy { it.lastEvent.lowercase() }.eachCount()
+                    cur.copy(
+                        isLoadingMoreSentEmails = false,
+                        sentEmails = merged,
+                        sentEmailEventCounts = counts,
+                        sentEmailsHasMore = res.hasMore,
+                        sentEmailsLastId = res.lastId ?: cursor
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isLoadingMoreSentEmails = false) }
+                showToast("Failed to load more sent emails: ${err.message}")
+            }
+        }
+    }
+
+    fun openSentEmail(summary: SentEmailSummary) {
+        _uiState.update {
+            it.copy(
+                selectedSentEmail = SentEmailDetail(
+                    id = summary.id,
+                    from = summary.from,
+                    fromName = summary.fromName,
+                    fromEmail = summary.fromEmail,
+                    to = summary.to,
+                    cc = summary.cc,
+                    bcc = summary.bcc,
+                    replyTo = summary.replyTo,
+                    subject = summary.subject,
+                    createdAt = summary.createdAt,
+                    scheduledAt = summary.scheduledAt,
+                    messageId = summary.messageId,
+                    lastEvent = summary.lastEvent
+                ),
+                isLoadingSentEmailDetail = true
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                val (detail, _) = executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.fetchSentEmailDetail(summary.id, tok).getOrThrow()
+                }
+                _uiState.update {
+                    if (it.selectedSentEmail?.id == summary.id) {
+                        it.copy(selectedSentEmail = detail, isLoadingSentEmailDetail = false)
+                    } else it.copy(isLoadingSentEmailDetail = false)
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isLoadingSentEmailDetail = false) }
+                showToast("Failed to load sent email body: ${err.message}")
+            }
+        }
+    }
+
+    fun closeSentEmail() {
+        _uiState.update { it.copy(selectedSentEmail = null, isLoadingSentEmailDetail = false) }
+    }
+
+    fun sendNewEmail(
+        to: String,
+        cc: String,
+        bcc: String,
+        replyTo: String,
+        fromEmail: String,
+        senderName: String,
+        subject: String,
+        body: String,
+        mode: String,
+        inReplyTo: String = "",
+        onDone: (Boolean) -> Unit
+    ) {
+        if (_uiState.value.isSendingNewEmail) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingNewEmail = true) }
+            try {
+                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                    getFirebaseIdToken(forceRefresh = true)
+                }
+                executeWithTokenRefresh(idToken) { tok ->
+                    ApiClient.sendAdminEmail(
+                        to = to,
+                        cc = cc,
+                        bcc = bcc,
+                        replyTo = replyTo,
+                        fromEmail = fromEmail,
+                        senderName = senderName,
+                        subject = subject,
+                        bodyText = body,
+                        mode = mode,
+                        inReplyTo = inReplyTo,
+                        idToken = tok
+                    ).getOrThrow()
+                }
+                _uiState.update { it.copy(isSendingNewEmail = false) }
+                showToast("Email sent successfully")
+                onDone(true)
+                refreshSentEmails(silent = true)
+            } catch (err: Exception) {
+                _uiState.update { it.copy(isSendingNewEmail = false) }
+                showToast("Send failed: ${err.message}")
+                onDone(false)
+            }
         }
     }
 
@@ -4165,7 +4795,10 @@ class AdminViewModel(
             localMetaVersions = LocalAdminCache.loadChunkMetaVersions(),
             syncedFirestoreChunkSignatures = LocalAdminCache.loadSyncedFirestoreChunkSignatures(),
             allUserReviews = st.allUserReviews,
-            localPlayStore = st.localPlayStoreState
+            localPlayStore = st.localPlayStoreState,
+            pendingSettingsUpdates = LocalAdminCache.pendingSettingsUpdates,
+            cachedRawChunks = LocalAdminCache.loadCatalogChunks(),
+            cachedR2ReviewsJson = LocalAdminCache.loadR2UserReviewsCache()
         )
     }
 

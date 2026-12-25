@@ -445,6 +445,7 @@ data class BankAccount(
 
 data class EmailSettings(
     val resendApiKey: String = "",
+    val resendWebhookSecret: String = "",
     val emailProvider: String = "auto", // auto | resend | smtp
     val smtpHost: String = "",
     val smtpPort: Int = 465,
@@ -498,7 +499,7 @@ data class AppSettings(
     val hiddenAdminTabs: List<String> = emptyList(),
     val adminTabsOrder: List<String> = listOf(
         "dashboard", "users", "user_managers", "orders", "content", "taxonomy", "error_links",
-        "notifications", "analytics", "income", "requests", "reported_links",
+        "notifications", "emails", "analytics", "income", "requests", "reported_links",
         "selected_content", "sync", "settings"
     ),
     val emailSettings: EmailSettings = EmailSettings(),
@@ -861,3 +862,81 @@ data class AdminUpdateInfo(
     val isUpdateAvailable: Boolean
         get() = latestVersionCode > com.moviznow.admin.BuildConfig.VERSION_CODE
 }
+
+data class ReceivedEmailAttachment(
+    val id: String = "",
+    val filename: String = "attachment",
+    val size: Long = 0L,
+    val contentType: String = "application/octet-stream",
+    val contentId: String? = null,
+    val contentDisposition: String? = null
+)
+
+data class ReceivedEmailSummary(
+    val id: String = "",
+    val from: String = "",
+    val fromName: String = "",
+    val fromEmail: String = "",
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val replyTo: List<String> = emptyList(),
+    val subject: String = "(No subject)",
+    val createdAt: String = "",
+    val messageId: String = "",
+    val attachmentCount: Int = 0,
+    val attachments: List<ReceivedEmailAttachment> = emptyList()
+)
+
+data class ReceivedEmailDetail(
+    val id: String = "",
+    val from: String = "",
+    val fromName: String = "",
+    val fromEmail: String = "",
+    val suggestedReplyTo: String = "",
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val replyTo: List<String> = emptyList(),
+    val subject: String = "(No subject)",
+    val createdAt: String = "",
+    val messageId: String = "",
+    val html: String = "",
+    val text: String = "",
+    val hasHtml: Boolean = false,
+    val attachments: List<ReceivedEmailAttachment> = emptyList()
+)
+
+data class SentEmailSummary(
+    val id: String = "",
+    val from: String = "",
+    val fromName: String = "",
+    val fromEmail: String = "",
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val replyTo: List<String> = emptyList(),
+    val subject: String = "(No subject)",
+    val createdAt: String = "",
+    val scheduledAt: String? = null,
+    val messageId: String = "",
+    val lastEvent: String = "sent"
+)
+
+data class SentEmailDetail(
+    val id: String = "",
+    val from: String = "",
+    val fromName: String = "",
+    val fromEmail: String = "",
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val replyTo: List<String> = emptyList(),
+    val subject: String = "(No subject)",
+    val createdAt: String = "",
+    val scheduledAt: String? = null,
+    val messageId: String = "",
+    val lastEvent: String = "sent",
+    val html: String = "",
+    val text: String = "",
+    val hasHtml: Boolean = false
+)
+

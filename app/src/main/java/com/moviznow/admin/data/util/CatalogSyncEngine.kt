@@ -101,7 +101,8 @@ data class LocalRemoteDiffItem(
     val canDeleteRemote: Boolean = false,
     val status: SyncDiffStatus = SyncDiffStatus.IN_SYNC,
     val syncAction: SyncAction = SyncAction.IN_SYNC,
-    val newerSide: NewerSide = NewerSide.SAME
+    val newerSide: NewerSide = NewerSide.SAME,
+    val diffReason: String = ""
 )
 
 data class BidirectionalSyncPlan(
@@ -110,6 +111,14 @@ data class BidirectionalSyncPlan(
     val itemsToRemove: List<LocalRemoteDiffItem>,
     val totalChanges: Int
 )
+
+data class R2RefreshPlan(
+    val itemsToPush: List<LocalRemoteDiffItem>,
+    val itemsToRemove: List<LocalRemoteDiffItem>,
+    val newerRemoteItems: List<LocalRemoteDiffItem>
+) {
+    val totalActions: Int get() = itemsToPush.size + itemsToRemove.size + newerRemoteItems.size
+}
 
 data class PushableItemsSplit(
     val itemsToSync: List<LocalRemoteDiffItem>,
@@ -681,7 +690,8 @@ object CatalogSyncEngine {
             hasLocalPending: Boolean,
             status: SyncDiffStatus,
             action: SyncAction,
-            newerSide: NewerSide
+            newerSide: NewerSide,
+            diffReason: String = ""
         ) = LocalRemoteDiffItem(
             key = PLAYSTORE_DIFF_KEY,
             category = LocalSyncCategory.PLAYSTORE,
@@ -694,12 +704,13 @@ object CatalogSyncEngine {
             canDeleteRemote = false,
             status = status,
             syncAction = action,
-            newerSide = newerSide
+            newerSide = newerSide,
+            diffReason = diffReason
         )
 
         if (!hasLocal && !hasRemote) return buildItem(false, SyncDiffStatus.IN_SYNC, SyncAction.IN_SYNC, NewerSide.SAME)
-        if (!hasLocal && hasRemote) return buildItem(false, SyncDiffStatus.REMOVED, SyncAction.PULL, NewerSide.REMOTE)
-        if (hasLocal && !hasRemote) return buildItem(true, SyncDiffStatus.MISSING, SyncAction.PUSH, NewerSide.LOCAL)
+        if (!hasLocal && hasRemote) return buildItem(false, SyncDiffStatus.REMOVED, SyncAction.PULL, NewerSide.REMOTE, "Missing locally")
+        if (hasLocal && !hasRemote) return buildItem(true, SyncDiffStatus.MISSING, SyncAction.PUSH, NewerSide.LOCAL, "Not set on remote")
 
         val versionMatches = localVer == remoteVer
         val buildMatches = (localBuild ?: 0) == (remoteBuild ?: 0)
@@ -718,23 +729,24 @@ object CatalogSyncEngine {
             val localMatchesSaved = localVer == savedVer && (localBuild ?: 0) == savedBuild && !whatsNewDiffers
             val remoteMatchesSaved = remoteVer == savedVer && (remoteBuild ?: 0) == savedBuild
             if (localMatchesSaved && !remoteMatchesSaved) {
-                return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+                return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE, "Remote updated")
             }
             if (!localMatchesSaved && remoteMatchesSaved) {
-                return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+                return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL, "Local updated")
             }
         }
 
         if ((remoteBuild ?: 0) > (localBuild ?: 0) && !whatsNewDiffers) {
-            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE, "Remote build newer")
         }
         if ((localBuild ?: 0) > (remoteBuild ?: 0)) {
-            return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+            return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL, "Local build newer")
         }
         if (localVer != remoteVer && compareSemverStrings(localVer, remoteVer) < 0 && !whatsNewDiffers) {
-            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE)
+            return buildItem(false, SyncDiffStatus.OUTDATED, SyncAction.PULL, NewerSide.REMOTE, "Remote version newer")
         }
-        return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL)
+        val reason = if (whatsNewDiffers && versionMatches && buildMatches) "What's New modified" else "Local version newer"
+        return buildItem(true, SyncDiffStatus.OUTDATED, SyncAction.PUSH, NewerSide.LOCAL, reason)
     }
 
     fun applyPlayStoreFieldChange(
@@ -870,7 +882,7 @@ object CatalogSyncEngine {
         out["apkVersion"] = appSettings.apkVersion
         out["bankAccounts"] = appSettings.bankAccounts.map { b ->
             linkedMapOf<String, Any?>().apply {
-                put("id", b.id.ifBlank { "bank_${System.currentTimeMillis()}" })
+                if (b.id.isNotBlank()) put("id", b.id.trim())
                 put("name", b.name.trim())
                 put("accountNumber", b.accountNumber.trim())
                 put("accountTitle", b.accountTitle.trim())
@@ -884,6 +896,7 @@ object CatalogSyncEngine {
         out["adminTabsOrder"] = appSettings.adminTabsOrder
         out["emailSettings"] = mapOf(
             "resendApiKey" to appSettings.emailSettings.resendApiKey.trim(),
+            "resendWebhookSecret" to appSettings.emailSettings.resendWebhookSecret.trim(),
             "emailProvider" to appSettings.emailSettings.emailProvider,
             "smtpHost" to appSettings.emailSettings.smtpHost.trim(),
             "smtpPort" to appSettings.emailSettings.smtpPort,
@@ -1025,7 +1038,8 @@ object CatalogSyncEngine {
         val newerSide: NewerSide,
         val hasLocalPending: Boolean,
         val needsRemoteVerify: Boolean,
-        val verifiedInSync: Boolean
+        val verifiedInSync: Boolean,
+        val diffReason: String = ""
     )
 
     fun evaluateLocalVsRemoteStatus(
@@ -1069,7 +1083,8 @@ object CatalogSyncEngine {
                 newerSide = if (wasDeletedLocallyAfterSync) NewerSide.LOCAL else NewerSide.REMOTE,
                 hasLocalPending = false,
                 needsRemoteVerify = false,
-                verifiedInSync = false
+                verifiedInSync = false,
+                diffReason = if (wasDeletedLocallyAfterSync) "Deleted locally after sync" else "Missing locally"
             )
         }
 
@@ -1080,7 +1095,8 @@ object CatalogSyncEngine {
                 newerSide = NewerSide.LOCAL,
                 hasLocalPending = false,
                 needsRemoteVerify = false,
-                verifiedInSync = false
+                verifiedInSync = false,
+                diffReason = "Not found on remote"
             )
         }
 
@@ -1091,6 +1107,7 @@ object CatalogSyncEngine {
         }
 
         val countsDiffer = remoteCount != null && localCount != null && localCount != remoteCount
+        val sameTimestamp = timestampsMatch(localVersion, remoteVersion)
         val matchesLastSync = savedRemoteSync != null &&
             !localDigest.isNullOrBlank() &&
             savedRemoteSync.digest == localDigest &&
@@ -1117,7 +1134,28 @@ object CatalogSyncEngine {
             ) {
                 return SyncAction.PULL to NewerSide.REMOTE
             }
+            if (sameTimestamp && !hasFirestorePendingFlag && !changedSinceLastSync && savedRemoteSync != null && savedRemoteSync.digest == localDigest) {
+                return SyncAction.PULL to NewerSide.REMOTE
+            }
             return SyncAction.PUSH to NewerSide.LOCAL
+        }
+
+        fun buildReason(side: NewerSide, countDiff: Boolean, digestMismatch: Boolean): String {
+            val delta = if (countDiff && localCount != null && remoteCount != null) localCount - remoteCount else 0
+            val deltaStr = if (delta > 0) "+$delta" else delta.toString()
+            return when {
+                countDiff && remoteIsNewer && !localIsNewer -> "Remote newer • Count differs ($deltaStr)"
+                countDiff && localIsNewer && !remoteIsNewer -> "Local newer • Count differs ($deltaStr)"
+                countDiff -> "Count differs ($deltaStr) • Same timestamp"
+                remoteIsNewer && !localIsNewer -> "Remote timestamp newer"
+                localIsNewer && !remoteIsNewer -> "Local timestamp newer"
+                digestMismatch && sameTimestamp -> "Content differs • Same timestamp"
+                digestMismatch -> "Payload digest mismatch"
+                hasFirestorePendingFlag -> "Local pending edit"
+                changedSinceLastSync -> "Modified since last sync"
+                side == NewerSide.REMOTE -> "Remote differs"
+                else -> "Local differs"
+            }
         }
 
         if (countsDiffer) {
@@ -1131,7 +1169,8 @@ object CatalogSyncEngine {
                 newerSide = side,
                 hasLocalPending = hasPending,
                 needsRemoteVerify = false,
-                verifiedInSync = false
+                verifiedInSync = false,
+                diffReason = buildReason(side, countDiff = true, digestMismatch = false)
             )
         }
 
@@ -1143,7 +1182,8 @@ object CatalogSyncEngine {
                     newerSide = NewerSide.SAME,
                     hasLocalPending = false,
                     needsRemoteVerify = false,
-                    verifiedInSync = true
+                    verifiedInSync = true,
+                    diffReason = "Digest verified match"
                 )
             }
             val (act, side) = resolveOutdatedDirection()
@@ -1151,9 +1191,10 @@ object CatalogSyncEngine {
                 status = SyncDiffStatus.OUTDATED,
                 syncAction = act,
                 newerSide = side,
-                hasLocalPending = changedSinceLastSync || hasFirestorePendingFlag || side == NewerSide.LOCAL,
+                hasLocalPending = changedSinceLastSync || hasFirestorePendingFlag || localIsNewer,
                 needsRemoteVerify = false,
-                verifiedInSync = false
+                verifiedInSync = false,
+                diffReason = buildReason(side, countDiff = false, digestMismatch = true)
             )
         }
 
@@ -1164,7 +1205,8 @@ object CatalogSyncEngine {
                 newerSide = NewerSide.SAME,
                 hasLocalPending = false,
                 needsRemoteVerify = false,
-                verifiedInSync = false
+                verifiedInSync = false,
+                diffReason = "Matches last sync"
             )
         }
 
@@ -1172,7 +1214,7 @@ object CatalogSyncEngine {
             localIsNewer ||
             remoteIsNewer ||
             changedSinceLastSync ||
-            (localVersion.isNotBlank() && remoteVersion.isNotBlank() && !timestampsMatch(localVersion, remoteVersion))
+            (localVersion.isNotBlank() && remoteVersion.isNotBlank() && !sameTimestamp)
 
         if (!hasPotentialDiff) {
             return EvalStatusResult(
@@ -1192,7 +1234,8 @@ object CatalogSyncEngine {
             newerSide = side,
             hasLocalPending = changedSinceLastSync || hasFirestorePendingFlag || localIsNewer,
             needsRemoteVerify = !localDigest.isNullOrBlank(),
-            verifiedInSync = false
+            verifiedInSync = false,
+            diffReason = buildReason(side, countDiff = false, digestMismatch = false)
         )
     }
 
@@ -1211,77 +1254,173 @@ object CatalogSyncEngine {
         syncedFirestoreChunkSignatures: Map<String, String> = LocalAdminCache.loadSyncedFirestoreChunkSignatures(),
         allUserReviews: List<UserReview> = emptyList(),
         localPlayStore: PlayStoreVersionState? = LocalAdminCache.loadLocalPlayStoreState(),
-        pendingSettingsUpdates: Boolean = LocalAdminCache.pendingSettingsUpdates
+        pendingSettingsUpdates: Boolean = LocalAdminCache.pendingSettingsUpdates,
+        cachedRawChunks: Map<String, Map<String, Map<String, Any?>>>? = null,
+        cachedR2ReviewsJson: String? = null
     ): LocalCatalogSnapshots {
-        val sortedContent = allContent
-            .sortedWith(
-                compareByDescending<ContentItem> { it.order }
-                    .thenByDescending { it.createdAt }
-            )
-            .distinctBy { it.id }
-
-        val (series, movies) = sortedContent.partition { CatalogSyncPayloadBuilder.isSeriesItem(it) }
         val chunkSnapshots = linkedMapOf<String, LocalContentChunkSnapshot>()
         val pendingChunkIds = linkedSetOf<String>()
 
-        fun emitSnapshot(chunkId: String, normalizedType: String, slice: List<ContentItem>) {
-            val itemsMap = linkedMapOf<String, Map<String, Any?>>()
-            val fixedItems = ArrayList<ContentItem>(slice.size)
-            var maxUpdated = ""
-            var maxUpdatedMs = 0L
-            var hasPendingUpdate = pendingBundle.contentReordered || pendingBundle.deletedContentIds.isNotEmpty()
-            for (item in slice) {
-                val withChunk = item.copy(type = normalizedType, chunkId = chunkId)
-                fixedItems.add(withChunk)
-                val minified = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(withChunk)
-                itemsMap[withChunk.id] = minified
-                if (pendingBundle.contentUpdates.containsKey(withChunk.id)) {
-                    hasPendingUpdate = true
+        val validCachedChunks = cachedRawChunks
+            ?.filterKeys { it.startsWith("movie_chunk_") || it.startsWith("series_chunk_") }
+            .orEmpty()
+        val canUseCachedLayout = validCachedChunks.isNotEmpty() && !pendingBundle.contentReordered
+
+        if (canUseCachedLayout) {
+            // Preserve exact remote chunk IDs and raw item JSON maps so digests match R2/GitHub/Firestore byte-for-byte.
+            val workingChunks = linkedMapOf<String, LinkedHashMap<String, Map<String, Any?>>>()
+            val itemToChunk = mutableMapOf<String, String>()
+            for (cid in sortContentChunkIds(validCachedChunks.keys)) {
+                val mapCopy = LinkedHashMap<String, Map<String, Any?>>()
+                validCachedChunks[cid].orEmpty().forEach { (itemId, rawMap) ->
+                    mapCopy[itemId] = rawMap
+                    itemToChunk[itemId] = cid
                 }
-                val itemTs = withChunk.updatedAt.ifBlank { withChunk.createdAt }
-                val itemMs = parsePureVersionTime(itemTs)
-                if (itemMs > maxUpdatedMs) {
-                    maxUpdatedMs = itemMs
-                    maxUpdated = itemTs
+                workingChunks[cid] = mapCopy
+            }
+
+            // Apply pending deletions in-place
+            for (delId in pendingBundle.deletedContentIds) {
+                val ownerCid = itemToChunk.remove(delId)
+                if (ownerCid != null) {
+                    workingChunks[ownerCid]?.remove(delId)
+                    pendingChunkIds.add(ownerCid)
                 }
             }
-            val canonicalStr = canonicalizeJson(itemsMap)
-            val digest = sha256Hex(canonicalStr)
-            val syncedSig = syncedFirestoreChunkSignatures[chunkId]
-            if (hasPendingUpdate || (syncedSig != null && syncedSig != digest)) {
-                pendingChunkIds.add(chunkId)
+
+            // Apply pending updates / additions in-place
+            for ((itemId, item) in pendingBundle.contentUpdates) {
+                if (pendingBundle.deletedContentIds.contains(itemId)) continue
+                val isSeries = CatalogSyncPayloadBuilder.isSeriesItem(item)
+                val targetPrefix = if (isSeries) "series_chunk_" else "movie_chunk_"
+                val existingCid = itemToChunk[itemId]
+                val itemChunkId = item.chunkId
+                val destCid = when {
+                    existingCid != null && existingCid.startsWith(targetPrefix) -> existingCid
+                    !itemChunkId.isNullOrBlank() && itemChunkId.startsWith(targetPrefix) && workingChunks.containsKey(itemChunkId) -> itemChunkId
+                    else -> sortContentChunkIds(workingChunks.keys.filter { it.startsWith(targetPrefix) }).lastOrNull()
+                        ?: "${targetPrefix}0"
+                }
+                if (existingCid != null && existingCid != destCid) {
+                    workingChunks[existingCid]?.remove(itemId)
+                    pendingChunkIds.add(existingCid)
+                }
+                val destMap = workingChunks.getOrPut(destCid) { linkedMapOf() }
+                val normalizedItem = item.copy(type = if (isSeries) "series" else "movie", chunkId = destCid)
+                destMap[itemId] = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(normalizedItem)
+                itemToChunk[itemId] = destCid
+                pendingChunkIds.add(destCid)
             }
-            chunkSnapshots[chunkId] = LocalContentChunkSnapshot(
-                chunkId = chunkId,
-                type = normalizedType,
-                itemsMap = itemsMap,
-                itemsList = fixedItems,
-                count = itemsMap.size,
-                digest = digest,
-                canonicalItemsStr = canonicalStr,
-                maxItemUpdatedAt = maxUpdated
-            )
+
+            for (cid in sortContentChunkIds(workingChunks.keys)) {
+                val itemsMap = workingChunks[cid].orEmpty()
+                if (itemsMap.isEmpty()) continue
+                val normalizedType = if (cid.startsWith("series_chunk_")) "series" else "movie"
+                val fixedItems = ArrayList<ContentItem>(itemsMap.size)
+                var maxUpdated = ""
+                var maxUpdatedMs = 0L
+                itemsMap.forEach { (itemId, rawMap) ->
+                    val expanded = pendingBundle.contentUpdates[itemId]?.copy(
+                        type = normalizedType,
+                        chunkId = cid
+                    ) ?: ChunkCodec.expandContent(itemId, rawMap, cid)
+                    fixedItems.add(expanded)
+                    val itemTs = expanded.updatedAt.ifBlank { expanded.createdAt }
+                    val itemMs = parsePureVersionTime(itemTs)
+                    if (itemMs > maxUpdatedMs) {
+                        maxUpdatedMs = itemMs
+                        maxUpdated = itemTs
+                    }
+                }
+                val canonicalStr = canonicalizeJson(itemsMap)
+                val digest = sha256Hex(canonicalStr)
+                val syncedSig = syncedFirestoreChunkSignatures[cid]
+                if (syncedSig != null && syncedSig != digest) {
+                    pendingChunkIds.add(cid)
+                }
+                chunkSnapshots[cid] = LocalContentChunkSnapshot(
+                    chunkId = cid,
+                    type = normalizedType,
+                    itemsMap = itemsMap,
+                    itemsList = fixedItems,
+                    count = itemsMap.size,
+                    digest = digest,
+                    canonicalItemsStr = canonicalStr,
+                    maxItemUpdatedAt = maxUpdated
+                )
+            }
+        } else {
+            val sortedContent = allContent
+                .sortedWith(
+                    compareByDescending<ContentItem> { it.order }
+                        .thenByDescending { it.createdAt }
+                )
+                .distinctBy { it.id }
+
+            val (series, movies) = sortedContent.partition { CatalogSyncPayloadBuilder.isSeriesItem(it) }
+
+            fun emitSnapshot(chunkId: String, normalizedType: String, slice: List<ContentItem>) {
+                val itemsMap = linkedMapOf<String, Map<String, Any?>>()
+                val fixedItems = ArrayList<ContentItem>(slice.size)
+                var maxUpdated = ""
+                var maxUpdatedMs = 0L
+                var hasPendingUpdate = pendingBundle.contentReordered || pendingBundle.deletedContentIds.isNotEmpty()
+                for (item in slice) {
+                    val withChunk = item.copy(type = normalizedType, chunkId = chunkId)
+                    fixedItems.add(withChunk)
+                    val minified = CatalogSyncPayloadBuilder.minifyPreservingUpdatedAt(withChunk)
+                    itemsMap[withChunk.id] = minified
+                    if (pendingBundle.contentUpdates.containsKey(withChunk.id)) {
+                        hasPendingUpdate = true
+                    }
+                    val itemTs = withChunk.updatedAt.ifBlank { withChunk.createdAt }
+                    val itemMs = parsePureVersionTime(itemTs)
+                    if (itemMs > maxUpdatedMs) {
+                        maxUpdatedMs = itemMs
+                        maxUpdated = itemTs
+                    }
+                }
+                val canonicalStr = canonicalizeJson(itemsMap)
+                val digest = sha256Hex(canonicalStr)
+                val syncedSig = syncedFirestoreChunkSignatures[chunkId]
+                if (hasPendingUpdate || (syncedSig != null && syncedSig != digest)) {
+                    pendingChunkIds.add(chunkId)
+                }
+                chunkSnapshots[chunkId] = LocalContentChunkSnapshot(
+                    chunkId = chunkId,
+                    type = normalizedType,
+                    itemsMap = itemsMap,
+                    itemsList = fixedItems,
+                    count = itemsMap.size,
+                    digest = digest,
+                    canonicalItemsStr = canonicalStr,
+                    maxItemUpdatedAt = maxUpdated
+                )
+            }
+
+            movies.chunked(ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE).forEachIndexed { idx, slice ->
+                emitSnapshot("movie_chunk_$idx", "movie", slice)
+            }
+            series.chunked(ChunkCodec.CONTENT_CHUNK_SERIES_SIZE).forEachIndexed { idx, slice ->
+                emitSnapshot("series_chunk_$idx", "series", slice)
+            }
         }
 
-        movies.chunked(ChunkCodec.CONTENT_CHUNK_MOVIE_SIZE).forEachIndexed { idx, slice ->
-            emitSnapshot("movie_chunk_$idx", "movie", slice)
-        }
-        series.chunked(ChunkCodec.CONTENT_CHUNK_SERIES_SIZE).forEachIndexed { idx, slice ->
-            emitSnapshot("series_chunk_$idx", "series", slice)
-        }
-
-        // Metadata snapshot
+        // Metadata snapshot (preserve exact pulled order when not reordered locally)
         val sortedGenres = genres.sortedBy { it.order }.mapIndexed { idx, g ->
-            mapOf("id" to g.id, "name" to g.name, "order" to (idx + 1))
+            val ord = if (pendingBundle.genresReordered || g.order <= 0) idx + 1 else g.order
+            mapOf("id" to g.id, "name" to g.name, "order" to ord)
         }
         val sortedLangs = languages.sortedBy { it.order }.mapIndexed { idx, l ->
-            mapOf("id" to l.id, "name" to l.name, "order" to (idx + 1))
+            val ord = if (pendingBundle.languagesReordered || l.order <= 0) idx + 1 else l.order
+            mapOf("id" to l.id, "name" to l.name, "order" to ord)
         }
         val sortedQuals = qualities.sortedBy { it.order }.mapIndexed { idx, q ->
+            val ord = if (pendingBundle.qualitiesReordered || q.order <= 0) idx + 1 else q.order
             linkedMapOf<String, Any>(
                 "id" to q.id,
                 "name" to q.name,
-                "order" to (idx + 1)
+                "order" to ord
             ).apply {
                 if (!q.color.isNullOrBlank()) put("color", q.color)
             }
@@ -1315,26 +1454,30 @@ object CatalogSyncEngine {
             pending = metaPending
         )
 
-        // Collections snapshot
+        // Collections snapshot (preserve pulled order and timestamps unless locally modified)
+        val colPending = pendingBundle.collectionUpdates.isNotEmpty() ||
+            pendingBundle.deletedCollectionIds.isNotEmpty() ||
+            pendingBundle.collectionsReordered
         val sortedCols = collections.sortedBy { it.order }
         val colItemsMap = linkedMapOf<String, Map<String, Any>>()
-        val fallbackColTs = extractVersionString(localMetaVersions["collections"])
-            .ifBlank { ChunkCodec.getNowUtcIso() }
+        val fallbackColTs = if (colPending) {
+            extractVersionString(localMetaVersions["collections"]).ifBlank { ChunkCodec.getNowUtcIso() }
+        } else {
+            ""
+        }
         sortedCols.forEachIndexed { idx, col ->
+            val ord = if (pendingBundle.collectionsReordered) idx + 1 else col.order
             colItemsMap[col.id] = linkedMapOf<String, Any>(
                 "id" to col.id,
                 "title" to col.title,
                 "description" to (col.description ?: ""),
                 "contentIds" to col.contentIds,
-                "order" to (idx + 1),
+                "order" to ord,
                 "createdAt" to col.createdAt.ifBlank { fallbackColTs },
                 "updatedAt" to col.updatedAt.ifBlank { fallbackColTs }
             )
         }
         val hasCols = colItemsMap.isNotEmpty()
-        val colPending = pendingBundle.collectionUpdates.isNotEmpty() ||
-            pendingBundle.deletedCollectionIds.isNotEmpty() ||
-            pendingBundle.collectionsReordered
         val colDigest = if (hasCols) {
             computeChunkPayloadDigest(LocalSyncCategory.COLLECTIONS, colItemsMap)
         } else ""
@@ -1347,8 +1490,12 @@ object CatalogSyncEngine {
             pending = colPending
         )
 
-        // Settings snapshot
-        val mergedRawSettings = buildRawSettingsMapFromState(appSettings, rawSettingsData)
+        // Settings snapshot (use rawSettingsData directly when no local edit is pending to avoid injecting default keys)
+        val mergedRawSettings = if (!pendingSettingsUpdates && rawSettingsData.isNotEmpty()) {
+            rawSettingsData.toMutableMap()
+        } else {
+            buildRawSettingsMapFromState(appSettings, rawSettingsData)
+        }
         val hasSettings = mergedRawSettings.isNotEmpty()
         val publicSettings = sanitizePublicAppSettingsMap(mergedRawSettings)
         val adminSettings = extractAdminOnlyAppSettingsMap(mergedRawSettings)
@@ -1378,20 +1525,29 @@ object CatalogSyncEngine {
             val rid = compact["id"]?.toString().orEmpty()
             if (rid.isNotBlank()) compactById[rid] = compact
         }
-        val compactReviewsList = compactById.values.sortedWith(
+        val adminReviewsList = compactById.values.sortedWith(
             compareByDescending<Map<String, Any>> { parsePureVersionTime(it["u"]) }
                 .thenBy { it["id"]?.toString().orEmpty() }
         )
-        var latestRevAt = ""
-        var latestRevMs = 0L
-        for (r in compactReviewsList) {
+        var adminLatestRevAt = ""
+        var adminLatestRevMs = 0L
+        for (r in adminReviewsList) {
             val ts = r["u"]?.toString().orEmpty()
             val ms = parsePureVersionTime(ts)
-            if (ms > latestRevMs) {
-                latestRevMs = ms
-                latestRevAt = ts
+            if (ms > adminLatestRevMs) {
+                adminLatestRevMs = ms
+                adminLatestRevAt = ts
             }
         }
+        val cachedR2Parsed = cachedR2ReviewsJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { parsePulledReviewsChunk(JSONObject(raw)) }.getOrNull()
+        }
+        val cachedR2Ms = parsePureVersionTime(cachedR2Parsed?.updatedAt)
+        val useCachedR2Reviews = cachedR2Parsed != null && cachedR2Parsed.compactReviews.isNotEmpty() && (
+            adminReviewsList.isEmpty() || cachedR2Ms >= adminLatestRevMs
+            )
+        val compactReviewsList = if (useCachedR2Reviews) cachedR2Parsed!!.compactReviews else adminReviewsList
+        val latestRevAt = if (useCachedR2Reviews) cachedR2Parsed!!.updatedAt.ifBlank { adminLatestRevAt } else adminLatestRevAt
         val hasReviews = compactReviewsList.isNotEmpty()
         val reviewsDigest = if (hasReviews) {
             computeChunkPayloadDigest(LocalSyncCategory.REVIEWS, compactReviewsList)
@@ -1514,7 +1670,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = !hasLocal && fileExists && evalRes.syncAction == SyncAction.DELETE_REMOTE,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1557,7 +1714,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1606,7 +1764,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1651,7 +1810,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1704,7 +1864,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1795,7 +1956,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = !hasLocal && existsOnRemote && evalRes.syncAction == SyncAction.DELETE_REMOTE,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1839,7 +2001,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1898,7 +2061,8 @@ object CatalogSyncEngine {
                     canDeleteRemote = false,
                     status = evalRes.status,
                     syncAction = evalRes.syncAction,
-                    newerSide = evalRes.newerSide
+                    newerSide = evalRes.newerSide,
+                    diffReason = evalRes.diffReason
                 )
             )
         }
@@ -1947,7 +2111,8 @@ object CatalogSyncEngine {
                         canDeleteRemote = false,
                         status = evalRes.status,
                         syncAction = evalRes.syncAction,
-                        newerSide = evalRes.newerSide
+                        newerSide = evalRes.newerSide,
+                        diffReason = evalRes.diffReason
                     )
                 )
             }
@@ -2000,6 +2165,30 @@ object CatalogSyncEngine {
             itemsToPush = pushSplit.itemsToSync,
             itemsToRemove = pushSplit.itemsToRemove,
             totalChanges = itemsToPull.size + pushSplit.itemsToSync.size + pushSplit.itemsToRemove.size
+        )
+    }
+
+    /**
+     * Plans the Content-tab R2 refresh flow:
+     * - Checks and compares local cache vs R2.
+     * - Pushes items that need pushing (local newer / local-only / deleted locally after sync).
+     * - Fetches ONLY newer versions from R2 (plus remote chunks missing locally), never force-pulling.
+     */
+    fun extractR2RefreshPlan(diffItems: List<LocalRemoteDiffItem>): R2RefreshPlan {
+        val catalogItems = diffItems.filter { it.category != LocalSyncCategory.PLAYSTORE }
+        val pushSplit = getPushableDiffItems(catalogItems, forceAll = false)
+        val newerRemote = catalogItems.filter { item ->
+            item.syncAction == SyncAction.PULL &&
+                (item.fileExistsOnRemote || item.remoteVersion.isNotBlank()) &&
+                (
+                    item.status == SyncDiffStatus.REMOVED ||
+                        (item.status == SyncDiffStatus.OUTDATED && item.newerSide == NewerSide.REMOTE)
+                    )
+        }
+        return R2RefreshPlan(
+            itemsToPush = pushSplit.itemsToSync,
+            itemsToRemove = pushSplit.itemsToRemove,
+            newerRemoteItems = newerRemote
         )
     }
 

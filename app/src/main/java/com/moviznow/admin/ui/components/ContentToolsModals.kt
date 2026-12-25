@@ -2001,6 +2001,7 @@ fun ContentSyncTargetsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
                 .padding(12.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
@@ -2008,7 +2009,7 @@ fun ContentSyncTargetsDialog(
         ) {
             Column(
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth()
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2036,6 +2037,15 @@ fun ContentSyncTargetsDialog(
                     }
                 }
 
+                // Unified Scrollable Body (Play Store card moves naturally with chunk rows)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "sync_controls_top") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Target Tabs (GitHub / Cloudflare R2 / Firestore)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2376,67 +2386,66 @@ fun ContentSyncTargetsDialog(
                         }
                     }
                 }
+                        }
+                    }
 
-                // Play Store Version Card (R2 / GitHub only)
-                if (playStoreDiffItem != null) {
-                    PlayStoreSyncCard(
-                        targetShortName = activeTarget.shortName,
-                        targetAccent = accentColor,
-                        diffItem = playStoreDiffItem,
-                        localPlayStore = localPlayStoreState,
-                        remotePlayStore = remotePlayStoreState,
-                        busy = busy,
-                        onChangeField = { playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew ->
-                            onUpdatePlayStoreField(playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew, activeTarget)
-                        },
-                        onQuickPush = { onSyncPlayStore(activeTarget, true, repoArg, patArg) },
-                        onQuickPull = { onSyncPlayStore(activeTarget, false, repoArg, patArg) }
-                    )
-                }
+                    // Play Store Version Card (scrolls naturally with all other rows)
+                    if (playStoreDiffItem != null) {
+                        item(key = "playstore_sync_card") {
+                            PlayStoreSyncCard(
+                                targetShortName = activeTarget.shortName,
+                                targetAccent = accentColor,
+                                diffItem = playStoreDiffItem,
+                                localPlayStore = localPlayStoreState,
+                                remotePlayStore = remotePlayStoreState,
+                                busy = busy,
+                                onChangeField = { playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew ->
+                                    onUpdatePlayStoreField(playVer, playBuildRaw, playWhatsNew, markEdited, resetWhatsNew, activeTarget)
+                                },
+                                onQuickPush = { onSyncPlayStore(activeTarget, true, repoArg, patArg) },
+                                onQuickPull = { onSyncPlayStore(activeTarget, false, repoArg, patArg) }
+                            )
+                        }
+                    }
 
-                // Per-Chunk Comparison List
-                if (regularDiffItems.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MovizColors.BgElevated,
-                        border = BorderStroke(1.dp, MovizColors.Border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 90.dp, max = 250.dp)
-                    ) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(vertical = 4.dp)
-                        ) {
-                            items(regularDiffItems, key = { it.key }) { item ->
+                    // Per-Chunk Comparison List (same unified scroll container)
+                    if (regularDiffItems.isNotEmpty()) {
+                        items(regularDiffItems, key = { "diff_${it.key}" }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MovizColors.BgElevated,
+                                border = BorderStroke(1.dp, MovizColors.Border.copy(alpha = 0.75f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 DiffComparisonRow(
                                     item = item,
                                     targetShortName = activeTarget.shortName,
                                     targetAccent = accentColor
                                 )
-                                HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.5f))
                             }
                         }
                     }
-                }
 
-                // Explanation + Remote Timestamp
-                Text(
-                    buildString {
-                        append("Sync keeps the newer version per chunk (pulls newer ")
-                        append(activeTarget.shortName)
-                        append(" chunks, pushes newer local chunks). Use Pull / Push for incremental one-way sync, or Force Pull / Force Push to overwrite.")
-                        if (!remoteLastSyncText.isNullOrBlank()) {
-                            append(" Last ")
-                            append(activeTarget.shortName)
-                            append(" update: ")
-                            append(ChunkCodec.formatLocalDateTime(remoteLastSyncText))
-                            append(".")
-                        }
-                    },
-                    color = MovizColors.TextMuted,
-                    fontSize = 10.sp
-                )
+                    // Explanation + Remote Timestamp
+                    item(key = "sync_explanation_footer") {
+                        Text(
+                            buildString {
+                                append("Sync keeps the newer version per chunk (pulls newer ")
+                                append(activeTarget.shortName)
+                                append(" chunks, pushes newer local chunks). Use Pull / Push for incremental one-way sync, or Force Pull / Force Push to overwrite.")
+                                if (!remoteLastSyncText.isNullOrBlank()) {
+                                    append(" Last ")
+                                    append(activeTarget.shortName)
+                                    append(" update: ")
+                                    append(ChunkCodec.formatLocalDateTime(remoteLastSyncText))
+                                    append(".")
+                                }
+                            },
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
 
                 HorizontalDivider(color = MovizColors.Border)
 
@@ -2571,12 +2580,26 @@ fun ContentSyncTargetsDialog(
     }
 }
 
+private fun formatCompactSyncTimestamp(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isBlank()) return "—"
+    if (clean == "Local cache ready") return clean
+    return clean.replace('T', ' ')
+}
+
 @Composable
 private fun DiffComparisonRow(
     item: LocalRemoteDiffItem,
     targetShortName: String,
     targetAccent: Color
 ) {
+    val localTsNewer = item.localVersion.isNotBlank() &&
+        item.remoteVersion.isNotBlank() &&
+        CatalogSyncEngine.isPureTimestampOutdated(item.localVersion, item.remoteVersion)
+    val remoteTsNewer = item.localVersion.isNotBlank() &&
+        item.remoteVersion.isNotBlank() &&
+        CatalogSyncEngine.isPureTimestampOutdated(item.remoteVersion, item.localVersion)
+
     val (badgeText, badgeColor) = when (item.status) {
         SyncDiffStatus.IN_SYNC -> "In Sync" to MovizColors.Emerald
         SyncDiffStatus.MISSING -> "Push • Local Only" to targetAccent
@@ -2586,11 +2609,14 @@ private fun DiffComparisonRow(
             "Pull • Missing Locally" to MovizColors.Indigo
         }
         SyncDiffStatus.OUTDATED -> if (item.syncAction == SyncAction.PULL) {
-            "Pull • $targetShortName Newer" to MovizColors.Indigo
+            (if (remoteTsNewer) "Pull • $targetShortName Newer" else "Pull • Differs") to MovizColors.Indigo
         } else {
-            "Push • Local Newer" to MovizColors.Amber
+            (if (localTsNewer) "Push • Local Newer" else "Push • Differs") to MovizColors.Amber
         }
     }
+
+    val countsDiffer = item.localCount != null && item.remoteCount != null && item.localCount != item.remoteCount
+    val deltaVal = if (countsDiffer) (item.localCount!! - item.remoteCount!!) else 0
 
     Column(
         modifier = Modifier
@@ -2635,37 +2661,51 @@ private fun DiffComparisonRow(
 
         if (item.localCount != null || item.remoteCount != null) {
             val countStr = buildString {
-                append(if (item.localCount != null) "Local: ${item.localCount} items" else "Local: —")
+                append(if (item.localCount != null) "Local: ${item.localCount}" else "Local: —")
                 if (item.remoteCount != null) {
                     append(" • $targetShortName: ${item.remoteCount}")
+                }
+                if (countsDiffer) {
+                    val sign = if (deltaVal > 0) "+$deltaVal" else deltaVal.toString()
+                    append(" (Δ $sign)")
                 }
             }
             Text(
                 countStr,
-                color = MovizColors.TextMuted,
+                color = if (countsDiffer) MovizColors.Amber else MovizColors.TextMuted,
+                fontWeight = if (countsDiffer) FontWeight.SemiBold else FontWeight.Normal,
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
+        if (item.status != SyncDiffStatus.IN_SYNC && item.diffReason.isNotBlank()) {
+            Text(
+                item.diffReason,
+                color = badgeColor.copy(alpha = 0.9f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         Text(
-            "Local: ${item.localVersion.ifBlank { "—" }}",
-            color = targetAccent,
+            "L: ${formatCompactSyncTimestamp(item.localVersion)}",
+            color = if (localTsNewer) MovizColors.Amber else MovizColors.TextSecondary,
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             lineHeight = 14.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2
         )
         Text(
-            "$targetShortName: ${item.remoteVersion.ifBlank { "Not set" }}",
-            color = MovizColors.TextSecondary,
+            "R: ${formatCompactSyncTimestamp(item.remoteVersion).ifBlank { "Not set" }}",
+            color = if (remoteTsNewer) MovizColors.Indigo else MovizColors.TextSecondary,
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             lineHeight = 14.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2
         )
     }
 }

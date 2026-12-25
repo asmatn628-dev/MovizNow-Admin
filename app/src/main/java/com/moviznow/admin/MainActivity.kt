@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
@@ -129,6 +130,7 @@ import com.moviznow.admin.ui.components.PendingChangesReviewDialog
 import com.moviznow.admin.ui.screens.AnalyticsAndIncomeScreen
 import com.moviznow.admin.ui.screens.ContentScreen
 import com.moviznow.admin.ui.screens.DashboardScreen
+import com.moviznow.admin.ui.screens.EmailsScreen
 import com.moviznow.admin.ui.screens.ErrorLinksScreen
 import com.moviznow.admin.ui.screens.LoginScreen
 import com.moviznow.admin.ui.screens.NotificationsScreen
@@ -412,10 +414,21 @@ fun MovizNowAdminRoot(
             }
         }
         val uri = incomingIntent?.data
+        val emailNotifTypes = setOf(
+            "new_email",
+            "email_bounced",
+            "email_failed",
+            "email_complained",
+            "email_suppressed",
+            "email_delivery_delayed"
+        )
         if (uri != null) {
             val isOrderUri =
                 (uri.scheme.equals("moviznowadmin", ignoreCase = true) && uri.host.equals("orders", ignoreCase = true)) ||
                 (uri.path?.startsWith("/admin/orders", ignoreCase = true) == true)
+            val isEmailUri =
+                (uri.scheme.equals("moviznowadmin", ignoreCase = true) && uri.host.equals("emails", ignoreCase = true)) ||
+                (uri.path?.startsWith("/admin/emails", ignoreCase = true) == true)
             if (isOrderUri) {
                 currentDest = AdminNavDestination.ORDERS
                 val orderId = uri.getQueryParameter("orderId").orEmpty().trim()
@@ -424,10 +437,13 @@ fun MovizNowAdminRoot(
                 if (orderId.isNotBlank()) {
                     vm.handleOrderDeepLink(orderId = orderId, userId = userId, action = action)
                 }
+            } else if (isEmailUri) {
+                currentDest = AdminNavDestination.EMAILS
             }
         } else {
             val extraOrderId = incomingIntent?.getStringExtra("orderId").orEmpty().trim()
-            val extraType = incomingIntent?.getStringExtra("type").orEmpty().trim()
+            val extraType = incomingIntent?.getStringExtra("type").orEmpty().trim().lowercase()
+            val extraUrl = incomingIntent?.getStringExtra("url").orEmpty().trim().lowercase()
             if (extraOrderId.isNotBlank() || extraType == "new_order") {
                 currentDest = AdminNavDestination.ORDERS
                 if (extraOrderId.isNotBlank()) {
@@ -435,6 +451,8 @@ fun MovizNowAdminRoot(
                     val extraAction = incomingIntent?.getStringExtra("action")?.trim()
                     vm.handleOrderDeepLink(orderId = extraOrderId, userId = extraUserId, action = extraAction)
                 }
+            } else if (extraType in emailNotifTypes || extraUrl.startsWith("/admin/emails")) {
+                currentDest = AdminNavDestination.EMAILS
             }
         }
     }
@@ -759,9 +777,15 @@ fun MovizNowAdminRoot(
                                     AdminNavDestination.REVIEWS -> vm.refreshUsersDelta()
                                     AdminNavDestination.CONTENT,
                                     AdminNavDestination.TAXONOMY,
-                                    AdminNavDestination.ERROR_LINKS -> vm.refreshCatalogDelta()
+                                    AdminNavDestination.ERROR_LINKS -> vm.refreshCatalogViaR2()
                                     AdminNavDestination.ANALYTICS_INCOME -> vm.refreshAnalyticsData()
                                     AdminNavDestination.NOTIFICATIONS -> vm.refreshNotificationsOnly()
+                                    AdminNavDestination.EMAILS -> {
+                                        vm.refreshReceivedEmails()
+                                        if (state.sentEmails.isNotEmpty()) {
+                                            vm.refreshSentEmails(silent = true)
+                                        }
+                                    }
                                     AdminNavDestination.SETTINGS_SYNC -> vm.refreshSettingsAndSyncMetaOnly()
                                     AdminNavDestination.DASHBOARD -> vm.loadAllAdminData(isManualRefresh = true)
                                 }
@@ -1127,6 +1151,37 @@ fun MovizNowAdminRoot(
                             onClearExpirySummary = vm::clearExpiryCheckSummary,
                             onRefreshUsers = { vm.refreshUsersDelta(forceFull = false, silent = false) }
                         )
+                        AdminNavDestination.EMAILS -> EmailsScreen(
+                            state = state,
+                            onRefreshEmails = { vm.refreshReceivedEmails() },
+                            onLoadMoreEmails = { vm.loadMoreReceivedEmails() },
+                            onOpenEmail = { vm.openReceivedEmail(it) },
+                            onCloseEmail = { vm.closeReceivedEmail() },
+                            onToggleRead = { id, read -> vm.toggleReceivedEmailRead(id, read) },
+                            onOpenAttachment = { eid, aid, cb -> vm.openReceivedEmailAttachment(eid, aid, cb) },
+                            onSendReply = { eid, to, cc, sub, body, cb ->
+                                vm.replyToReceivedEmail(eid, to, sub, body, cc, cb)
+                            },
+                            onRefreshSent = { vm.refreshSentEmails() },
+                            onLoadMoreSent = { vm.loadMoreSentEmails() },
+                            onOpenSent = { vm.openSentEmail(it) },
+                            onCloseSent = { vm.closeSentEmail() },
+                            onSendNewEmail = { to, cc, bcc, replyTo, fromEmail, senderName, subject, body, mode, inReplyTo, cb ->
+                                vm.sendNewEmail(
+                                    to = to,
+                                    cc = cc,
+                                    bcc = bcc,
+                                    replyTo = replyTo,
+                                    fromEmail = fromEmail,
+                                    senderName = senderName,
+                                    subject = subject,
+                                    body = body,
+                                    mode = mode,
+                                    inReplyTo = inReplyTo,
+                                    onDone = cb
+                                )
+                            }
+                        )
                         AdminNavDestination.ANALYTICS_INCOME -> AnalyticsAndIncomeScreen(
                             state = state,
                             onAddIncome = vm::addIncomeRecord,
@@ -1370,6 +1425,7 @@ private fun iconForDest(dest: AdminNavDestination): ImageVector = when (dest) {
     AdminNavDestination.REQUESTS_REPORTS -> Icons.Default.ReportProblem
     AdminNavDestination.REVIEWS -> Icons.Default.Star
     AdminNavDestination.NOTIFICATIONS -> Icons.Default.Notifications
+    AdminNavDestination.EMAILS -> Icons.Default.Email
     AdminNavDestination.ANALYTICS_INCOME -> Icons.Default.Analytics
     AdminNavDestination.SETTINGS_SYNC -> Icons.Default.Settings
 }

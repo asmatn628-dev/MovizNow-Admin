@@ -165,6 +165,7 @@ fun SyncAndSettingsScreen(
     // Email / SMTP Settings
     var emailProvider by remember(cur) { mutableStateOf(cur.emailSettings.emailProvider) }
     var resendApiKey by remember(cur) { mutableStateOf(cur.emailSettings.resendApiKey) }
+    var resendWebhookSecret by remember(cur) { mutableStateOf(cur.emailSettings.resendWebhookSecret) }
     var smtpHost by remember(cur) { mutableStateOf(cur.emailSettings.smtpHost) }
     var smtpPort by remember(cur) { mutableStateOf(cur.emailSettings.smtpPort.toString()) }
     var smtpUser by remember(cur) { mutableStateOf(cur.emailSettings.smtpUser) }
@@ -258,6 +259,7 @@ fun SyncAndSettingsScreen(
         hiddenAdminTabs = hiddenAdminTabs,
         emailSettings = EmailSettings(
             resendApiKey = resendApiKey.trim(),
+            resendWebhookSecret = resendWebhookSecret.trim(),
             emailProvider = emailProvider,
             smtpHost = smtpHost.trim(),
             smtpPort = smtpPort.toIntOrNull() ?: 465,
@@ -698,6 +700,7 @@ fun SyncAndSettingsScreen(
                                 }
                             }
                             OutlinedTextField(value = resendApiKey, onValueChange = { resendApiKey = it }, label = { Text("Resend API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = resendWebhookSecret, onValueChange = { resendWebhookSecret = it }, label = { Text("Resend Webhook Signing Secret (whsec_...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = { Text("SMTP Host") }, singleLine = true, modifier = Modifier.weight(1.4f))
                                 OutlinedTextField(value = smtpPort, onValueChange = { smtpPort = it }, label = { Text("Port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(0.6f))

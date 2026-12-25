@@ -4791,6 +4791,7 @@ class AdminRepository {
         val emailSettings = if (emailMap != null) {
             EmailSettings(
                 resendApiKey = emailMap["resendApiKey"]?.toString().orEmpty(),
+                resendWebhookSecret = emailMap["resendWebhookSecret"]?.toString().orEmpty(),
                 emailProvider = emailMap["emailProvider"]?.toString() ?: "auto",
                 smtpHost = emailMap["smtpHost"]?.toString().orEmpty(),
                 smtpPort = (emailMap["smtpPort"] as? Number)?.toInt() ?: 465,

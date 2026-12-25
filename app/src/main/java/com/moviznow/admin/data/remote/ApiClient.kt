@@ -14,6 +14,11 @@ import com.moviznow.admin.data.model.Language
 import com.moviznow.admin.data.model.LinkCheckCandidate
 import com.moviznow.admin.data.model.LinkCheckResult
 import com.moviznow.admin.data.model.Quality
+import com.moviznow.admin.data.model.ReceivedEmailAttachment
+import com.moviznow.admin.data.model.ReceivedEmailDetail
+import com.moviznow.admin.data.model.ReceivedEmailSummary
+import com.moviznow.admin.data.model.SentEmailDetail
+import com.moviznow.admin.data.model.SentEmailSummary
 import com.moviznow.admin.data.model.Season
 import com.moviznow.admin.data.model.Episode
 import com.moviznow.admin.data.model.SyncDiffItem
@@ -62,6 +67,28 @@ data class ProviderScrapeResponse(
     val totalFound: Int = 0,
     val totalPages: Int = 1,
     val hasMore: Boolean = false
+)
+
+data class ReceivedEmailsListResult(
+    val configured: Boolean = true,
+    val senderDomain: String = "",
+    val emails: List<ReceivedEmailSummary> = emptyList(),
+    val hasMore: Boolean = false,
+    val lastId: String? = null,
+    val error: String? = null,
+    val hint: String? = null
+)
+
+data class SentEmailsListResult(
+    val configured: Boolean = true,
+    val senderEmail: String = "",
+    val senderDomain: String = "",
+    val emails: List<SentEmailSummary> = emptyList(),
+    val eventCounts: Map<String, Int> = emptyMap(),
+    val hasMore: Boolean = false,
+    val lastId: String? = null,
+    val error: String? = null,
+    val hint: String? = null
 )
 
 class ApiHttpException(val statusCode: Int, message: String) : Exception(message)
@@ -129,6 +156,48 @@ object ApiClient {
                         .ifBlank { json.optJSONObject("error")?.optString("message").orEmpty() }
                         .ifBlank { friendlyHttp }
                     Result.failure(ApiHttpException(res.code, errMsg))
+                } else {
+                    Result.success(json)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun getJsonWithClient(
+        httpClient: OkHttpClient,
+        path: String,
+        headers: Map<String, String> = emptyMap()
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            val url = if (path.startsWith("http")) path else "${getBaseUrl()}$path"
+            val builder = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            httpClient.newCall(builder.build()).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                val json = try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw)
+                    else JSONObject().put("raw", raw)
+                } catch (_: Exception) {
+                    JSONObject().put("raw", raw)
+                }
+                if (!res.isSuccessful) {
+                    val friendlyHttp = when (res.code) {
+                        504 -> "HTTP 504 Gateway Timeout (server timed out)"
+                        502, 503 -> "HTTP ${res.code} Service temporarily unavailable"
+                        else -> "HTTP ${res.code}"
+                    }
+                    val errMsg = json.optString("error")
+                        .ifBlank { json.optString("reason") }
+                        .ifBlank { json.optString("message") }
+                        .ifBlank { friendlyHttp }
+                    val hint = json.optString("hint")
+                    val fullMsg = if (hint.isNotBlank()) "$errMsg\n$hint" else errMsg
+                    Result.failure(ApiHttpException(res.code, fullMsg))
                 } else {
                     Result.success(json)
                 }
@@ -2496,6 +2565,302 @@ object ApiClient {
         return postJsonWithClient(syncClient, "/api/r2/sync-settings", body, headers).mapCatching { json ->
             if (!json.optBoolean("success", true)) {
                 throw Exception(json.optString("error").ifBlank { "R2 settings sync failed" })
+            }
+            json
+        }
+    }
+
+    private fun parseReceivedAttachments(arr: JSONArray?): List<ReceivedEmailAttachment> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<ReceivedEmailAttachment>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim()
+            if (id.isBlank()) continue
+            out.add(
+                ReceivedEmailAttachment(
+                    id = id,
+                    filename = o.optString("filename").ifBlank { "attachment" },
+                    size = o.optLong("size", 0L).coerceAtLeast(0L),
+                    contentType = o.optString("contentType").ifBlank { "application/octet-stream" },
+                    contentId = o.optString("contentId").takeIf { it.isNotBlank() && it != "null" },
+                    contentDisposition = o.optString("contentDisposition").takeIf { it.isNotBlank() && it != "null" }
+                )
+            )
+        }
+        return out
+    }
+
+    private fun jsonStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotBlank()) out.add(s)
+        }
+        return out
+    }
+
+    suspend fun fetchReceivedEmails(
+        idToken: String,
+        limit: Int = 50,
+        after: String? = null
+    ): Result<ReceivedEmailsListResult> {
+        val qs = buildString {
+            append("?limit=").append(limit.coerceIn(1, 100))
+            if (!after.isNullOrBlank()) {
+                append("&after=").append(URLEncoder.encode(after.trim(), "UTF-8"))
+            }
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJsonWithClient(client, "/api/email/received$qs", headers).mapCatching { json ->
+            val configured = json.optBoolean("configured", true)
+            val err = json.optString("error").takeIf { it.isNotBlank() }
+            val hint = json.optString("hint").takeIf { it.isNotBlank() }
+            if (!json.optBoolean("success", true) && configured) {
+                throw Exception(listOfNotNull(err, hint).joinToString("\n").ifBlank { "Failed to load received emails" })
+            }
+            val arr = json.optJSONArray("emails")
+            val emails = mutableListOf<ReceivedEmailSummary>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val atts = parseReceivedAttachments(o.optJSONArray("attachments"))
+                    emails.add(
+                        ReceivedEmailSummary(
+                            id = o.optString("id"),
+                            from = o.optString("from"),
+                            fromName = o.optString("fromName").ifBlank { o.optString("fromEmail") },
+                            fromEmail = o.optString("fromEmail"),
+                            to = jsonStringList(o.optJSONArray("to")),
+                            cc = jsonStringList(o.optJSONArray("cc")),
+                            replyTo = jsonStringList(o.optJSONArray("replyTo")),
+                            subject = o.optString("subject").ifBlank { "(No subject)" },
+                            createdAt = o.optString("createdAt"),
+                            messageId = o.optString("messageId"),
+                            attachmentCount = o.optInt("attachmentCount", atts.size),
+                            attachments = atts
+                        )
+                    )
+                }
+            }
+            ReceivedEmailsListResult(
+                configured = configured,
+                senderDomain = json.optString("senderDomain"),
+                emails = emails,
+                hasMore = json.optBoolean("hasMore", false),
+                lastId = json.optString("lastId").takeIf { it.isNotBlank() && it != "null" },
+                error = err,
+                hint = hint
+            )
+        }
+    }
+
+    suspend fun fetchReceivedEmailDetail(
+        emailId: String,
+        idToken: String
+    ): Result<ReceivedEmailDetail> {
+        val safeId = URLEncoder.encode(emailId.trim(), "UTF-8")
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJsonWithClient(client, "/api/email/received/$safeId", headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Failed to load email detail" })
+            }
+            val o = json.optJSONObject("email") ?: throw Exception("Email content missing from response")
+            val html = o.optString("html")
+            ReceivedEmailDetail(
+                id = o.optString("id").ifBlank { emailId },
+                from = o.optString("from"),
+                fromName = o.optString("fromName").ifBlank { o.optString("fromEmail") },
+                fromEmail = o.optString("fromEmail"),
+                suggestedReplyTo = o.optString("suggestedReplyTo").ifBlank { o.optString("fromEmail") },
+                to = jsonStringList(o.optJSONArray("to")),
+                cc = jsonStringList(o.optJSONArray("cc")),
+                replyTo = jsonStringList(o.optJSONArray("replyTo")),
+                subject = o.optString("subject").ifBlank { "(No subject)" },
+                createdAt = o.optString("createdAt"),
+                messageId = o.optString("messageId"),
+                html = html,
+                text = o.optString("text"),
+                hasHtml = o.optBoolean("hasHtml", html.isNotBlank()),
+                attachments = parseReceivedAttachments(o.optJSONArray("attachments"))
+            )
+        }
+    }
+
+    suspend fun fetchReceivedEmailAttachmentUrl(
+        emailId: String,
+        attachmentId: String,
+        idToken: String
+    ): Result<String> {
+        val safeEmailId = URLEncoder.encode(emailId.trim(), "UTF-8")
+        val safeAttId = URLEncoder.encode(attachmentId.trim(), "UTF-8")
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJsonWithClient(client, "/api/email/received/$safeEmailId/attachments/$safeAttId", headers)
+            .mapCatching { json ->
+                if (!json.optBoolean("success", true)) {
+                    throw Exception(json.optString("error").ifBlank { "Failed to get attachment link" })
+                }
+                val url = json.optJSONObject("attachment")?.optString("downloadUrl").orEmpty().trim()
+                if (!url.startsWith("https://")) {
+                    throw Exception("Unsafe or missing attachment download URL")
+                }
+                url
+            }
+    }
+
+    suspend fun replyToReceivedEmail(
+        emailId: String,
+        to: String,
+        subject: String,
+        bodyText: String,
+        idToken: String,
+        cc: String = ""
+    ): Result<JSONObject> {
+        val safeEmailId = URLEncoder.encode(emailId.trim(), "UTF-8")
+        val payload = JSONObject().apply {
+            put("to", to.trim())
+            if (cc.isNotBlank()) put("cc", cc.trim())
+            put("subject", subject.trim())
+            put("body", bodyText.trim())
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/email/received/$safeEmailId/reply", payload, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Failed to send reply" })
+            }
+            json
+        }
+    }
+
+    suspend fun fetchSentEmails(
+        idToken: String,
+        limit: Int = 50,
+        after: String? = null
+    ): Result<SentEmailsListResult> {
+        val qs = buildString {
+            append("?limit=").append(limit.coerceIn(1, 100))
+            if (!after.isNullOrBlank()) {
+                append("&after=").append(URLEncoder.encode(after.trim(), "UTF-8"))
+            }
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJsonWithClient(client, "/api/email/sent$qs", headers).mapCatching { json ->
+            val configured = json.optBoolean("configured", true)
+            val err = json.optString("error").takeIf { it.isNotBlank() }
+            val hint = json.optString("hint").takeIf { it.isNotBlank() }
+            if (!json.optBoolean("success", true) && configured) {
+                throw Exception(listOfNotNull(err, hint).joinToString("\n").ifBlank { "Failed to load sent emails" })
+            }
+            val arr = json.optJSONArray("emails")
+            val emails = mutableListOf<SentEmailSummary>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    emails.add(
+                        SentEmailSummary(
+                            id = o.optString("id"),
+                            from = o.optString("from"),
+                            fromName = o.optString("fromName").ifBlank { o.optString("fromEmail") },
+                            fromEmail = o.optString("fromEmail"),
+                            to = jsonStringList(o.optJSONArray("to")),
+                            cc = jsonStringList(o.optJSONArray("cc")),
+                            bcc = jsonStringList(o.optJSONArray("bcc")),
+                            replyTo = jsonStringList(o.optJSONArray("replyTo")),
+                            subject = o.optString("subject").ifBlank { "(No subject)" },
+                            createdAt = o.optString("createdAt"),
+                            scheduledAt = o.optString("scheduledAt").takeIf { it.isNotBlank() && it != "null" },
+                            messageId = o.optString("messageId"),
+                            lastEvent = o.optString("lastEvent").ifBlank { "sent" }.lowercase()
+                        )
+                    )
+                }
+            }
+            val countsObj = json.optJSONObject("eventCounts")
+            val eventCounts = mutableMapOf<String, Int>()
+            if (countsObj != null) {
+                val keys = countsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    eventCounts[k.lowercase()] = countsObj.optInt(k, 0)
+                }
+            }
+            SentEmailsListResult(
+                configured = configured,
+                senderEmail = json.optString("senderEmail"),
+                senderDomain = json.optString("senderDomain"),
+                emails = emails,
+                eventCounts = eventCounts,
+                hasMore = json.optBoolean("hasMore", false),
+                lastId = json.optString("lastId").takeIf { it.isNotBlank() && it != "null" },
+                error = err,
+                hint = hint
+            )
+        }
+    }
+
+    suspend fun fetchSentEmailDetail(
+        emailId: String,
+        idToken: String
+    ): Result<SentEmailDetail> {
+        val safeId = URLEncoder.encode(emailId.trim(), "UTF-8")
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJsonWithClient(client, "/api/email/sent/$safeId", headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Failed to load sent email detail" })
+            }
+            val o = json.optJSONObject("email") ?: throw Exception("Email content missing from response")
+            val html = o.optString("html")
+            SentEmailDetail(
+                id = o.optString("id").ifBlank { emailId },
+                from = o.optString("from"),
+                fromName = o.optString("fromName").ifBlank { o.optString("fromEmail") },
+                fromEmail = o.optString("fromEmail"),
+                to = jsonStringList(o.optJSONArray("to")),
+                cc = jsonStringList(o.optJSONArray("cc")),
+                bcc = jsonStringList(o.optJSONArray("bcc")),
+                replyTo = jsonStringList(o.optJSONArray("replyTo")),
+                subject = o.optString("subject").ifBlank { "(No subject)" },
+                createdAt = o.optString("createdAt"),
+                scheduledAt = o.optString("scheduledAt").takeIf { it.isNotBlank() && it != "null" },
+                messageId = o.optString("messageId"),
+                lastEvent = o.optString("lastEvent").ifBlank { "sent" }.lowercase(),
+                html = html,
+                text = o.optString("text"),
+                hasHtml = o.optBoolean("hasHtml", html.isNotBlank())
+            )
+        }
+    }
+
+    suspend fun sendAdminEmail(
+        to: String,
+        cc: String,
+        bcc: String,
+        replyTo: String,
+        fromEmail: String,
+        senderName: String,
+        subject: String,
+        bodyText: String,
+        mode: String,
+        inReplyTo: String,
+        idToken: String
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("to", to.trim())
+            if (cc.isNotBlank()) put("cc", cc.trim())
+            if (bcc.isNotBlank()) put("bcc", bcc.trim())
+            if (replyTo.isNotBlank()) put("replyTo", replyTo.trim())
+            if (fromEmail.isNotBlank()) put("fromEmail", fromEmail.trim())
+            if (senderName.isNotBlank()) put("senderName", senderName.trim())
+            put("subject", subject.trim())
+            put("body", bodyText)
+            put("mode", if (mode.equals("html", ignoreCase = true)) "html" else "text")
+            if (inReplyTo.isNotBlank()) put("inReplyTo", inReplyTo.trim())
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/email/send", payload, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Failed to send email" })
             }
             json
         }
