@@ -3830,10 +3830,7 @@ class AdminViewModel(
                             isResolvedPlayOrder = ChunkCodec.getPlaySubOrderId(matchedDeltaUser.playSub) == req.orderId &&
                                 matchedDeltaUser.orders.none { it.id == req.orderId }
                         }
-                        val merged = ChunkCodec.mergeUsersByUid(
-                            existing = _uiState.value.users,
-                            incoming = delta.users
-                        )
+                        val merged = applyPendingUsersOverlay(delta.users, _uiState.value.pendingUserUpdates)
                         _uiState.update { st ->
                             st.copy(
                                 users = merged,
