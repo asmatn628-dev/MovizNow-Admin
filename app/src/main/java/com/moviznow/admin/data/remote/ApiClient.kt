@@ -2890,13 +2890,18 @@ object ApiClient {
         return postJson("/api/contacts/bridge-register", payload, headers)
     }
 
-    suspend fun fetchContactsBridgeDeltas(
+    suspend fun fetchContactsVersion(
         idToken: String,
-        sinceIso: String
+        fresh: Boolean = true
     ): Result<JSONObject> {
-        val qs = if (sinceIso.isNotBlank()) "?since=${java.net.URLEncoder.encode(sinceIso, "UTF-8")}" else ""
+        val qs = if (fresh) "?fresh=1" else ""
         val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
-        return getJson("/api/contacts/deltas$qs", headers)
+        return getJson("/api/contacts/version$qs", headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Contacts version check failed" })
+            }
+            json
+        }
     }
 
     suspend fun pushContactsSnapshot(

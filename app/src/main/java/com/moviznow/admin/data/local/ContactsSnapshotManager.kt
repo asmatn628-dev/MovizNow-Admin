@@ -15,6 +15,7 @@ import java.util.TimeZone
  */
 object ContactsSnapshotManager {
     const val SCHEMA_VERSION = 1
+    const val DEFAULT_UPDATED_AT = "2000-01-01T00:00:00.000Z"
 
     data class CompactContactRecord(
         val uid: String,
@@ -175,6 +176,7 @@ object ContactsSnapshotManager {
             sb.append(','); appendJsonEscapedString(sb, c.effectiveStatus)
             sb.append(','); appendJsonEscapedString(sb, c.expiryDate.orEmpty())
             sb.append(','); sb.append(if (c.isUserManager) 1 else 0)
+            sb.append(','); appendJsonEscapedString(sb, c.updatedAt.orEmpty())
             sb.append(']')
         }
         sb.append(']')
@@ -227,7 +229,7 @@ object ContactsSnapshotManager {
                     }
                     if (!rec.expiryDate.isNullOrBlank()) put("ed", rec.expiryDate)
                     if (rec.isUserManager) put("um", 1)
-                    if (!rec.updatedAt.isNullOrBlank()) put("ua", rec.updatedAt)
+                    put("ua", rec.updatedAt?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATED_AT)
                 })
             }
             put("d", arr)
@@ -288,7 +290,7 @@ object ContactsSnapshotManager {
                 ?: u.createdAt.trim().takeIf { it.isNotBlank() })?.let { rawTs ->
                 val ms = ChunkCodec.parseIsoTimestampMillis(rawTs)
                 if (ms > 0L) formatIsoUtc(ms) else rawTs.take(60)
-            }
+            } ?: DEFAULT_UPDATED_AT
 
             records.add(
                 CompactContactRecord(
@@ -340,6 +342,9 @@ object ContactsSnapshotManager {
             ?: rootRaw
         val rawArr = obj.optJSONArray("d") ?: obj.optJSONArray("contacts") ?: return null
 
+        val generatedAt = obj.optString("t").ifBlank { obj.optString("generatedAt") }
+            .trim().takeIf { it.isNotBlank() && it != "null" }
+            ?: ChunkCodec.getNowUtcIso()
         val seenUids = hashSetOf<String>()
         val records = mutableListOf<CompactContactRecord>()
         var active = 0
@@ -349,14 +354,14 @@ object ContactsSnapshotManager {
 
         for (i in 0 until rawArr.length()) {
             val item = rawArr.optJSONObject(i) ?: continue
+            val rawPhone = item.optString("p").ifBlank { item.optString("phone") }
+            val stdPhone = normalizePhoneForSnapshot(rawPhone) ?: continue
+            val phoneDigits = stdPhone.filter { it.isDigit() }
             val uid = cleanText(
                 item.optString("u").ifBlank { item.optString("uid") },
                 128
-            )
+            ).ifBlank { "waflow_$phoneDigits" }
             if (uid.isBlank() || !seenUids.add(uid)) continue
-
-            val rawPhone = item.optString("p").ifBlank { item.optString("phone") }
-            val stdPhone = normalizePhoneForSnapshot(rawPhone) ?: continue
 
             val status = cleanText(
                 item.optString("s").ifBlank { item.optString("status") },
@@ -398,6 +403,11 @@ object ContactsSnapshotManager {
             val isUm = item.optInt("um", 0) == 1 || item.optBoolean("isUserManager", false)
             val rawUpdatedAt = item.optString("ua").ifBlank { item.optString("updatedAt") }
                 .trim().takeIf { it.isNotBlank() && it != "null" }
+                ?.let { rawTs ->
+                    val ms = ChunkCodec.parseIsoTimestampMillis(rawTs)
+                    if (ms > 0L) formatIsoUtc(ms) else rawTs.take(60)
+                }
+                ?: DEFAULT_UPDATED_AT
 
             records.add(
                 CompactContactRecord(
@@ -431,9 +441,6 @@ object ContactsSnapshotManager {
             expired = expired,
             pending = pending
         )
-        val generatedAt = obj.optString("t").ifBlank { obj.optString("generatedAt") }
-            .trim().takeIf { it.isNotBlank() && it != "null" }
-            ?: ChunkCodec.getNowUtcIso()
         val versionHash = computeContactsVersionHash(records)
         val json = serializeCompactSnapshot(versionHash, generatedAt, stats, records)
         return BuiltContactsSnapshot(

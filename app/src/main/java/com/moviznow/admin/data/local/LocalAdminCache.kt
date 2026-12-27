@@ -74,6 +74,7 @@ object LocalAdminCache {
     private const val FILE_READ_EMAIL_IDS = "read_received_email_ids.json"
     private const val FILE_CONTACTS_SNAPSHOT = "waflow_contacts_snapshot.json"
     private const val FILE_CONTACTS_VERSION = "waflow_contacts_version.json"
+    private const val FILE_CONTACTS_UPDATED_AT_MAP = "waflow_contacts_updated_at_map.json"
     private const val KEY_INCLUDE_FIRESTORE_SETTINGS_SYNC = "include_firestore_settings_sync"
     private const val KEY_PENDING_SETTINGS_UPDATES = "admin_pending_settings_updates"
 
@@ -81,6 +82,7 @@ object LocalAdminCache {
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
     private val notifLock = Any()
+    private val contactsSyncLock = Any()
     private val _notificationHistoryUpdates = MutableSharedFlow<List<AppNotification>>(extraBufferCapacity = 8)
     val notificationHistoryUpdates: SharedFlow<List<AppNotification>> = _notificationHistoryUpdates.asSharedFlow()
     private val _contactsBridgeUpdates = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -1001,59 +1003,134 @@ object LocalAdminCache {
     }
 
     fun loadContactsVersionState(): ContactsVersionState {
-        val raw = readJsonText(FILE_CONTACTS_VERSION) ?: return ContactsVersionState()
-        return runCatching {
-            val o = JSONObject(raw)
-            val savedMap = mutableMapOf<String, String>()
-            o.optJSONObject("savedAccountVersions")?.let { obj ->
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next().trim().lowercase(Locale.US)
-                    val v = obj.optString(k, "").trim()
-                    if (k.isNotBlank() && v.isNotBlank()) savedMap[k] = v
+        return synchronized(contactsSyncLock) {
+            val raw = readJsonText(FILE_CONTACTS_VERSION) ?: return@synchronized ContactsVersionState()
+            runCatching {
+                val o = JSONObject(raw)
+                val savedMap = mutableMapOf<String, String>()
+                o.optJSONObject("savedAccountVersions")?.let { obj ->
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val rawKey = keys.next()
+                        val k = rawKey.trim().lowercase(Locale.US)
+                        val v = obj.optString(rawKey, "").trim()
+                        if (k.isNotBlank() && v.isNotBlank()) savedMap[k] = v
+                    }
                 }
-            }
-            ContactsVersionState(
-                versionHash = o.optString("versionHash", "").trim(),
-                count = o.optInt("count", 0),
-                bytes = o.optInt("bytes", 0),
-                generatedAt = o.optString("generatedAt", "").trim(),
-                r2FileKey = o.optString("r2FileKey", "").trim(),
-                r2VersionHash = o.optString("r2VersionHash", "").trim(),
-                r2UpdatedAt = o.optString("r2UpdatedAt", "").trim(),
-                savedAccountVersions = savedMap
-            )
-        }.getOrDefault(ContactsVersionState())
+                ContactsVersionState(
+                    versionHash = o.optString("versionHash", "").trim(),
+                    count = o.optInt("count", 0),
+                    bytes = o.optInt("bytes", 0),
+                    generatedAt = o.optString("generatedAt", "").trim(),
+                    r2FileKey = o.optString("r2FileKey", "").trim(),
+                    r2VersionHash = o.optString("r2VersionHash", "").trim(),
+                    r2UpdatedAt = o.optString("r2UpdatedAt", "").trim(),
+                    savedAccountVersions = savedMap
+                )
+            }.getOrDefault(ContactsVersionState())
+        }
     }
 
     fun saveContactsVersionState(state: ContactsVersionState) {
-        val obj = JSONObject().apply {
-            put("versionHash", state.versionHash)
-            put("count", state.count)
-            put("bytes", state.bytes)
-            put("generatedAt", state.generatedAt)
-            if (state.r2FileKey.isNotBlank()) put("r2FileKey", state.r2FileKey)
-            if (state.r2VersionHash.isNotBlank()) put("r2VersionHash", state.r2VersionHash)
-            if (state.r2UpdatedAt.isNotBlank()) put("r2UpdatedAt", state.r2UpdatedAt)
-            val accObj = JSONObject()
-            state.savedAccountVersions.forEach { (acc, hash) ->
-                val cleanKey = acc.trim().lowercase(Locale.US)
-                if (cleanKey.isNotBlank() && hash.isNotBlank()) accObj.put(cleanKey, hash)
+        synchronized(contactsSyncLock) {
+            val obj = JSONObject().apply {
+                put("versionHash", state.versionHash)
+                put("count", state.count)
+                put("bytes", state.bytes)
+                put("generatedAt", state.generatedAt)
+                if (state.r2FileKey.isNotBlank()) put("r2FileKey", state.r2FileKey)
+                if (state.r2VersionHash.isNotBlank()) put("r2VersionHash", state.r2VersionHash)
+                if (state.r2UpdatedAt.isNotBlank()) put("r2UpdatedAt", state.r2UpdatedAt)
+                val accObj = JSONObject()
+                state.savedAccountVersions.forEach { (acc, hash) ->
+                    val cleanKey = acc.trim().lowercase(Locale.US)
+                    if (cleanKey.isNotBlank() && hash.isNotBlank()) accObj.put(cleanKey, hash)
+                }
+                put("savedAccountVersions", accObj)
             }
-            put("savedAccountVersions", accObj)
+            writeJsonText(FILE_CONTACTS_VERSION, obj.toString())
         }
-        writeJsonText(FILE_CONTACTS_VERSION, obj.toString())
     }
 
     fun markContactsAccountSaved(accountKey: String, versionHash: String): ContactsVersionState {
-        val current = loadContactsVersionState()
-        val cleanKey = accountKey.trim().lowercase(Locale.US)
-        if (cleanKey.isBlank() || versionHash.isBlank()) return current
-        val nextMap = current.savedAccountVersions.toMutableMap()
-        nextMap[cleanKey] = versionHash
-        val updated = current.copy(savedAccountVersions = nextMap)
-        saveContactsVersionState(updated)
-        return updated
+        return synchronized(contactsSyncLock) {
+            val current = loadContactsVersionState()
+            val cleanKey = accountKey.trim().lowercase(Locale.US)
+            if (cleanKey.isBlank() || versionHash.isBlank()) return@synchronized current
+            val nextMap = current.savedAccountVersions.toMutableMap()
+            nextMap[cleanKey] = versionHash
+            val updated = current.copy(savedAccountVersions = nextMap)
+            saveContactsVersionState(updated)
+            updated
+        }
+    }
+
+    fun loadContactsUpdatedAtMap(accountEmail: String): Map<String, String> {
+        return synchronized(contactsSyncLock) {
+            val accountKey = accountEmail.trim().lowercase(Locale.US).ifBlank { "default" }
+            val raw = readJsonText(FILE_CONTACTS_UPDATED_AT_MAP) ?: return@synchronized emptyMap()
+            runCatching {
+                val root = JSONObject(raw)
+                val accountsObj = root.optJSONObject("accounts") ?: return@runCatching emptyMap()
+                val obj = accountsObj.optJSONObject(accountKey) ?: return@runCatching emptyMap()
+                val map = mutableMapOf<String, String>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val rawKey = keys.next()
+                    val k = rawKey.trim()
+                    val v = obj.optString(rawKey, "").trim()
+                    if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+                }
+                map
+            }.getOrDefault(emptyMap())
+        }
+    }
+
+    fun saveContactsUpdatedAtMap(accountEmail: String, map: Map<String, String>) {
+        synchronized(contactsSyncLock) {
+            val accountKey = accountEmail.trim().lowercase(Locale.US).ifBlank { "default" }
+            val root = runCatching {
+                readJsonText(FILE_CONTACTS_UPDATED_AT_MAP)?.let { JSONObject(it) } ?: JSONObject()
+            }.getOrDefault(JSONObject())
+            val accountsObj = root.optJSONObject("accounts") ?: JSONObject()
+            val accObj = JSONObject()
+            map.forEach { (k, v) ->
+                val ck = k.trim()
+                val cv = v.trim()
+                if (ck.isNotBlank() && cv.isNotBlank()) accObj.put(ck, cv)
+            }
+            accountsObj.put(accountKey, accObj)
+            root.put("accounts", accountsObj)
+            writeJsonText(FILE_CONTACTS_UPDATED_AT_MAP, root.toString())
+        }
+    }
+
+    fun upsertContactUpdatedAt(accountEmail: String, uid: String?, phone: String?, updatedAtIso: String) {
+        synchronized(contactsSyncLock) {
+            val cleanIso = updatedAtIso.trim()
+            if (cleanIso.isBlank()) return@synchronized
+            val incomingMs = com.moviznow.admin.data.firebase.ChunkCodec.parseIsoTimestampMillis(cleanIso)
+            val map = loadContactsUpdatedAtMap(accountEmail).toMutableMap()
+            var changed = false
+            val cleanUid = uid?.trim().orEmpty()
+            if (cleanUid.isNotBlank()) {
+                val existingMs = com.moviznow.admin.data.firebase.ChunkCodec.parseIsoTimestampMillis(map[cleanUid])
+                if (incomingMs >= existingMs) {
+                    map[cleanUid] = cleanIso
+                    changed = true
+                }
+            }
+            val digits = phone?.filter { it.isDigit() }.orEmpty()
+            if (digits.length >= 7) {
+                val key = "p:$digits"
+                val existingMs = com.moviznow.admin.data.firebase.ChunkCodec.parseIsoTimestampMillis(map[key])
+                if (incomingMs >= existingMs) {
+                    map[key] = cleanIso
+                    changed = true
+                }
+            }
+            if (changed) saveContactsUpdatedAtMap(accountEmail, map)
+        }
     }
 
     fun loadBackendServerUrl(): String? {
