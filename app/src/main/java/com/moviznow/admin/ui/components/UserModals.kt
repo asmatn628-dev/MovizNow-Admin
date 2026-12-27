@@ -2921,6 +2921,7 @@ fun PhoneWhitelistManagerModal(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoogleContactsCompareModal(
     state: AdminUiState,
@@ -2976,288 +2977,454 @@ fun GoogleContactsCompareModal(
         }
     }
 
+    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
+        value = withContext(Dispatchers.Default) {
+            var createCnt = 0
+            var updateCnt = 0
+            var syncedCnt = 0
+            var skippedCnt = 0
+            var selectedCnt = 0
+            state.googleContactComparisons.forEach { c ->
+                when (c.action) {
+                    "create" -> createCnt++
+                    "update" -> updateCnt++
+                    "skip_unlabeled" -> skippedCnt++
+                    "synced" -> syncedCnt++
+                }
+                if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
+            }
+            listOf(createCnt, updateCnt, syncedCnt, skippedCnt, selectedCnt)
+        }
+    }
+    val createCnt = contactCounts[0]
+    val updateCnt = contactCounts[1]
+    val syncedCnt = contactCounts[2]
+    val skippedCnt = contactCounts[3]
+    val selectedToSync = contactCounts[4]
+
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 18.dp),
             shape = RoundedCornerShape(18.dp),
             color = MovizColors.BgSurface,
             border = BorderStroke(1.dp, MovizColors.Border)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Contacts, contentDescription = null, tint = MovizColors.Emerald)
-                        Column {
-                            Text("Device Contacts Sync", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                if (hasLivePerm) "Target Account: ${state.selectedContactsAccount}" else "Contacts Permission Needed",
-                                color = if (hasLivePerm) MovizColors.Emerald else MovizColors.Amber,
-                                fontSize = 11.sp
-                            )
-                        }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Pinned header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Contacts,
+                        contentDescription = null,
+                        tint = MovizColors.Emerald,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Device Contacts Sync",
+                            color = MovizColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (hasLivePerm) "Target Account: ${state.selectedContactsAccount}" else "Contacts Permission Needed",
+                            color = if (hasLivePerm) MovizColors.Emerald else MovizColors.Amber,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = null) }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = MovizColors.TextSecondary)
+                    }
                 }
 
-                Surface(shape = RoundedCornerShape(10.dp), color = MovizColors.BgElevated, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!hasLivePerm) {
-                            Text(
-                                "Reads & saves customer contacts directly in your phone's signed-in Google account via Android Contacts (no OAuth token needed). Google's built-in Contacts app syncs them to your cloud automatically.",
-                                color = MovizColors.TextSecondary,
-                                fontSize = 11.sp
-                            )
-                            Button(
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.READ_CONTACTS,
-                                            Manifest.permission.WRITE_CONTACTS
-                                        )
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Grant Contacts Permission", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        } else {
-                            Text(
-                                "Saved locally to Google account on this device (syncs to Google cloud automatically):",
-                                color = MovizColors.TextSecondary,
-                                fontSize = 11.sp
-                            )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                state.availableContactsAccounts.forEach { acc ->
-                                    FilterChip(
-                                        selected = state.selectedContactsAccount.equals(acc, ignoreCase = true),
-                                        onClick = { onSelectAccount(acc) },
-                                        label = { Text(acc, fontSize = 11.sp) }
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = customEmailInput,
-                                    onValueChange = { customEmailInput = it },
-                                    label = { Text("Other Google Email") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        if (customEmailInput.isNotBlank()) {
-                                            onSelectAccount(customEmailInput.trim())
-                                            customEmailInput = ""
-                                        }
-                                    }
-                                ) { Text("Use", fontSize = 11.sp) }
-                                OutlinedButton(
-                                    onClick = {
-                                        val intent = AccountManager.newChooseAccountIntent(
-                                            null,
-                                            null,
-                                            arrayOf(LocalContactsManager.GOOGLE_ACCOUNT_TYPE),
-                                            null,
-                                            null,
-                                            null,
-                                            null
-                                        )
-                                        accountPickerLauncher.launch(intent)
-                                    }
-                                ) { Text("Pick", fontSize = 11.sp) }
-                            }
-                        }
+                HorizontalDivider(color = MovizColors.Border)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                // Scrollable middle (hugs content before scan, scrolls smoothly with pinned header/footer after scan)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    item(key = "controls") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MovizColors.BgElevated,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Live Contacts Bridge (This Phone Only)",
-                                    color = MovizColors.TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                val bridgeSub = if (state.isContactsBridgeEnabled) {
-                                    if (state.lastContactsBridgeSyncAt.isNotBlank()) {
-                                        "Active · Last live update: ${state.lastContactsBridgeSyncAt.substringBefore("T")}"
-                                    } else {
-                                        "Active · Listening for WaFlow edits"
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (!hasLivePerm) {
+                                    Text(
+                                        "Reads & saves customer contacts directly in your phone's signed-in Google account via Android Contacts (no OAuth token needed). Google's built-in Contacts app syncs them to your cloud automatically.",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                    Button(
+                                        onClick = {
+                                            permissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.READ_CONTACTS,
+                                                    Manifest.permission.WRITE_CONTACTS
+                                                )
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Amber, contentColor = Color(0xFF451A03)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text(" Grant Contacts Permission", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 } else {
-                                    "Turn ON only on your WA Business phone"
+                                    Text(
+                                        "Saved locally to Google account (auto-syncs to Google cloud):",
+                                        color = MovizColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                    if (state.availableContactsAccounts.isNotEmpty()) {
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            state.availableContactsAccounts.forEach { acc ->
+                                                FilterChip(
+                                                    selected = state.selectedContactsAccount.equals(acc, ignoreCase = true),
+                                                    onClick = { onSelectAccount(acc) },
+                                                    label = {
+                                                        Text(
+                                                            acc,
+                                                            fontSize = 11.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customEmailInput,
+                                            onValueChange = { customEmailInput = it },
+                                            label = { Text("Other Google Email", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (customEmailInput.isNotBlank()) {
+                                                        onSelectAccount(customEmailInput.trim())
+                                                        customEmailInput = ""
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f).height(38.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                            ) { Text("Use Email", fontSize = 11.sp, maxLines = 1) }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val intent = AccountManager.newChooseAccountIntent(
+                                                        null,
+                                                        null,
+                                                        arrayOf(LocalContactsManager.GOOGLE_ACCOUNT_TYPE),
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null
+                                                    )
+                                                    accountPickerLauncher.launch(intent)
+                                                },
+                                                modifier = Modifier.weight(1f).height(38.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                            ) { Text("Pick Account", fontSize = 11.sp, maxLines = 1) }
+                                        }
+                                    }
                                 }
-                                Text(
-                                    bridgeSub,
-                                    color = if (state.isContactsBridgeEnabled) MovizColors.Emerald else MovizColors.TextMuted,
-                                    fontSize = 10.sp
-                                )
-                            }
-                            Switch(
-                                checked = state.isContactsBridgeEnabled,
-                                onCheckedChange = onToggleContactsBridge,
-                                enabled = hasLivePerm,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color(0xFF022C22),
-                                    checkedTrackColor = MovizColors.Emerald
-                                )
-                            )
-                        }
-                        Text(
-                            "Clean names only · Details saved in native fields · Existing personal contacts (not labeled by MovizNow) are always skipped.",
-                            color = MovizColors.TextMuted,
-                            fontSize = 10.sp
-                        )
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                onClick = onCompare,
-                                enabled = !state.isComparingContacts && hasLivePerm,
-                                colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                if (state.isComparingContacts) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(
-                                    if (state.googleContactComparisons.isEmpty()) " Scan & Compare Contacts" else " Re-Scan Contacts",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            OutlinedButton(onClick = onRefreshPermissionAndAccounts) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                    }
-                }
+                                HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.6f))
 
-                if (state.contactsSyncProgress != null) {
-                    val (done, total) = state.contactsSyncProgress
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Syncing contacts: $done / $total", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        LinearProgressIndicator(
-                            progress = { if (total > 0) done.toFloat() / total else 0f },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MovizColors.Emerald
-                        )
-                    }
-                }
-
-                if (state.googleContactComparisons.isNotEmpty()) {
-                    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
-                        value = withContext(Dispatchers.Default) {
-                            var createCnt = 0
-                            var updateCnt = 0
-                            var syncedCnt = 0
-                            var skippedCnt = 0
-                            var selectedCnt = 0
-                            state.googleContactComparisons.forEach { c ->
-                                when (c.action) {
-                                    "create" -> createCnt++
-                                    "update" -> updateCnt++
-                                    "skip_unlabeled" -> skippedCnt++
-                                    "synced" -> syncedCnt++
-                                }
-                                if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
-                            }
-                            listOf(createCnt, updateCnt, syncedCnt, skippedCnt, selectedCnt)
-                        }
-                    }
-                    val createCnt = contactCounts[0]
-                    val updateCnt = contactCounts[1]
-                    val syncedCnt = contactCounts[2]
-                    val skippedCnt = contactCounts[3]
-                    val selectedToSync = contactCounts[4]
-
-                    // KPI Summary Strip
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            Triple("Update", updateCnt, MovizColors.Amber),
-                            Triple("Missing", createCnt, MovizColors.Sky),
-                            Triple("Skipped", skippedCnt, MovizColors.TextSecondary),
-                            Triple("Synced", syncedCnt, MovizColors.Emerald)
-                        ).forEach { (lbl, cnt, clr) ->
-                            Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.weight(1f)) {
-                                Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("$cnt", color = clr, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(lbl, color = MovizColors.TextMuted, fontSize = 10.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "needs_action" to "Pending (${createCnt + updateCnt})",
-                            "create" to "Create ($createCnt)",
-                            "update" to "Update ($updateCnt)",
-                            "skip_unlabeled" to "Skipped ($skippedCnt)",
-                            "synced" to "Synced ($syncedCnt)",
-                            "all" to "All (${state.googleContactComparisons.size})"
-                        ).forEach { (k, lbl) ->
-                            FilterChip(selected = filterAction == k, onClick = { filterAction = k }, label = { Text(lbl, fontSize = 11.sp) })
-                        }
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().height(230.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(list, key = { it.user.uid }) { item ->
-                            val isActionable = item.action == "create" || item.action == "update"
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MovizColors.BgElevated,
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = isActionable) { onToggleSelection(item.user.uid) }
-                            ) {
-                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (isActionable) {
-                                        Checkbox(
-                                            checked = item.selected,
-                                            onCheckedChange = { onToggleSelection(item.user.uid) },
-                                            colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "Live Contacts Bridge (This Phone Only)",
+                                            color = MovizColors.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 16.sp
+                                        )
+                                        val bridgeSub = if (state.isContactsBridgeEnabled) {
+                                            if (state.lastContactsBridgeSyncAt.isNotBlank()) {
+                                                "Active · Last live update: ${state.lastContactsBridgeSyncAt.substringBefore("T")}"
+                                            } else {
+                                                "Active · Listening for WaFlow edits"
+                                            }
+                                        } else {
+                                            "Turn ON only on your WA Business phone"
+                                        }
+                                        Text(
+                                            bridgeSub,
+                                            color = if (state.isContactsBridgeEnabled) MovizColors.Emerald else MovizColors.TextMuted,
+                                            fontSize = 10.sp
                                         )
                                     }
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            StatusBadge(
-                                                text = if (item.action == "skip_unlabeled") "SKIPPED" else item.action.uppercase(),
-                                                color = when (item.action) {
-                                                    "create" -> MovizColors.Sky
-                                                    "update" -> MovizColors.Amber
-                                                    "skip_unlabeled" -> MovizColors.TextSecondary
-                                                    else -> MovizColors.Emerald
-                                                }
-                                            )
-                                            Text(item.user.phone.orEmpty(), color = MovizColors.TextMuted, fontSize = 11.sp)
-                                        }
-                                        if (item.currentContactName.isNotBlank() && item.currentContactName != item.expectedContactName) {
-                                            Text("${item.currentContactName} → ${item.expectedContactName}", color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Switch(
+                                        checked = state.isContactsBridgeEnabled,
+                                        onCheckedChange = onToggleContactsBridge,
+                                        enabled = hasLivePerm,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color(0xFF022C22),
+                                            checkedTrackColor = MovizColors.Emerald
+                                        )
+                                    )
+                                }
+                                Text(
+                                    "Clean names only · Details saved in native fields · Unlabeled personal contacts are always skipped.",
+                                    color = MovizColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = onCompare,
+                                        enabled = !state.isComparingContacts && hasLivePerm,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49)),
+                                        modifier = Modifier.weight(1f).height(40.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                    ) {
+                                        if (state.isComparingContacts) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                         } else {
-                                            Text(item.expectedContactName, color = MovizColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
                                         }
-                                        Text(item.diffReason, color = MovizColors.TextSecondary, fontSize = 11.sp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (state.googleContactComparisons.isEmpty()) "Scan & Compare Contacts" else "Re-Scan Contacts",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onRefreshPermissionAndAccounts,
+                                        modifier = Modifier.size(width = 48.dp, height = 40.dp),
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", modifier = Modifier.size(17.dp))
                                     }
                                 }
                             }
                         }
                     }
 
+                    if (state.contactsSyncProgress != null) {
+                        val (done, total) = state.contactsSyncProgress
+                        item(key = "progress") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Syncing contacts: $done / $total", color = MovizColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                LinearProgressIndicator(
+                                    progress = { if (total > 0) done.toFloat() / total else 0f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = MovizColors.Emerald
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.googleContactComparisons.isNotEmpty()) {
+                        item(key = "kpis") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    Triple("Update", updateCnt, MovizColors.Amber),
+                                    Triple("Missing", createCnt, MovizColors.Sky),
+                                    Triple("Skipped", skippedCnt, MovizColors.TextSecondary),
+                                    Triple("Synced", syncedCnt, MovizColors.Emerald)
+                                ).forEach { (lbl, cnt, clr) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MovizColors.BgElevated,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("$cnt", color = clr, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                            Text(lbl, color = MovizColors.TextMuted, fontSize = 10.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "filters") {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                listOf(
+                                    "needs_action" to "Pending (${createCnt + updateCnt})",
+                                    "create" to "Create ($createCnt)",
+                                    "update" to "Update ($updateCnt)",
+                                    "skip_unlabeled" to "Skipped ($skippedCnt)",
+                                    "synced" to "Synced ($syncedCnt)",
+                                    "all" to "All (${state.googleContactComparisons.size})"
+                                ).forEach { (k, lbl) ->
+                                    FilterChip(
+                                        selected = filterAction == k,
+                                        onClick = { filterAction = k },
+                                        label = { Text(lbl, fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (list.isEmpty()) {
+                            item(key = "empty_filter") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "No contacts in this filter.",
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(list, key = { it.user.uid }) { item ->
+                                val isActionable = item.action == "create" || item.action == "update"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgElevated,
+                                    border = BorderStroke(1.dp, MovizColors.Border.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = isActionable) { onToggleSelection(item.user.uid) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (isActionable) {
+                                            Checkbox(
+                                                checked = item.selected,
+                                                onCheckedChange = { onToggleSelection(item.user.uid) },
+                                                modifier = Modifier.size(22.dp).padding(top = 2.dp),
+                                                colors = CheckboxDefaults.colors(checkedColor = MovizColors.Emerald)
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                StatusBadge(
+                                                    text = if (item.action == "skip_unlabeled") "SKIPPED" else item.action.uppercase(),
+                                                    color = when (item.action) {
+                                                        "create" -> MovizColors.Sky
+                                                        "update" -> MovizColors.Amber
+                                                        "skip_unlabeled" -> MovizColors.TextSecondary
+                                                        else -> MovizColors.Emerald
+                                                    }
+                                                )
+                                                Text(
+                                                    item.user.phone.orEmpty(),
+                                                    color = MovizColors.TextMuted,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text(
+                                                if (item.currentContactName.isNotBlank() && item.currentContactName != item.expectedContactName) {
+                                                    "${item.currentContactName} → ${item.expectedContactName}"
+                                                } else {
+                                                    item.expectedContactName
+                                                },
+                                                color = MovizColors.TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                            Text(
+                                                item.diffReason,
+                                                color = MovizColors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pinned bottom action bar
+                if (state.googleContactComparisons.isNotEmpty()) {
+                    HorizontalDivider(color = MovizColors.Border)
                     Button(
                         onClick = onSyncSelected,
                         enabled = !state.isSyncingContacts && selectedToSync > 0,
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) {
-                        if (state.isSyncingContacts) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
-                        Text(if (state.isSyncingContacts) " Syncing..." else "Sync Selected ($selectedToSync)", fontWeight = FontWeight.Bold)
+                        if (state.isSyncingContacts) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            if (state.isSyncingContacts) "Syncing..." else "Sync Selected ($selectedToSync)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
