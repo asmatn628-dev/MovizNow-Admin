@@ -2899,6 +2899,38 @@ object ApiClient {
         return getJson("/api/contacts/deltas$qs", headers)
     }
 
+    suspend fun pushContactsSnapshot(
+        idToken: String,
+        compactSnapshotJson: String,
+        force: Boolean = false
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("snapshot", JSONObject(compactSnapshotJson))
+            put("force", force)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/contacts/push", payload, headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Contacts R2 push failed" })
+            }
+            json
+        }
+    }
+
+    suspend fun fetchContactsSnapshot(
+        idToken: String,
+        fresh: Boolean = true
+    ): Result<JSONObject> {
+        val qs = if (fresh) "?fresh=1" else ""
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJson("/api/contacts/snapshot$qs", headers).mapCatching { json ->
+            if (!json.optBoolean("success", true)) {
+                throw Exception(json.optString("error").ifBlank { "Contacts R2 fetch failed" })
+            }
+            json
+        }
+    }
+
     private fun cleanLabelOrDefault(value: String?, fallback: String): String {
         val trimmed = value?.trim().orEmpty()
         return if (trimmed.isNotBlank()) trimmed else fallback

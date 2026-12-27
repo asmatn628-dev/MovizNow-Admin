@@ -43,13 +43,17 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MergeType
@@ -57,6 +61,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Star
@@ -93,6 +98,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,6 +134,7 @@ import com.moviznow.admin.ui.theme.roleLabel
 import com.moviznow.admin.ui.theme.statusColor
 import com.moviznow.admin.ui.viewmodel.AdminUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -2931,11 +2938,19 @@ fun GoogleContactsCompareModal(
     onCompare: () -> Unit,
     onToggleSelection: (String) -> Unit,
     onSyncSelected: () -> Unit,
-    onToggleContactsBridge: (Boolean) -> Unit = {}
+    onToggleContactsBridge: (Boolean) -> Unit = {},
+    onSaveAllFromJson: () -> Unit = {},
+    onPushContactsJson: () -> Unit = {},
+    onPullContactsJson: () -> Unit = {},
+    onImportContactsJson: (String) -> Unit = {},
+    onBuildExportJson: () -> Pair<String, String> = { "waflow_contacts.json" to "{}" },
+    onSyncBridgeNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var filterAction by remember { mutableStateOf("needs_action") }
     var customEmailInput by remember { mutableStateOf("") }
+    var pendingExportJson by remember { mutableStateOf<String?>(null) }
     var hasLivePerm by remember(state.hasContactsPermission) {
         mutableStateOf(state.hasContactsPermission || LocalContactsManager.hasContactsPermission(context))
     }
@@ -2960,6 +2975,40 @@ fun GoogleContactsCompareModal(
             val picked = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
             if (picked.isNotBlank()) {
                 onSelectAccount(picked)
+            }
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val payload = pendingExportJson
+        pendingExportJson = null
+        if (uri != null && !payload.isNullOrBlank()) {
+            coroutineScope.launch(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            coroutineScope.launch(Dispatchers.IO) {
+                val raw = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onImportContactsJson(raw)
+                    }
+                }
             }
         }
     }
@@ -3017,6 +3066,7 @@ fun GoogleContactsCompareModal(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val targetLabel = LocalContactsManager.formatTargetAccountLabel(state.selectedContactsAccount)
                 // Pinned header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -3039,7 +3089,7 @@ fun GoogleContactsCompareModal(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            if (hasLivePerm) "Target Account: ${state.selectedContactsAccount}" else "Contacts Permission Needed",
+                            if (hasLivePerm) "Target: $targetLabel" else "Contacts Permission Needed",
                             color = if (hasLivePerm) MovizColors.Emerald else MovizColors.Amber,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -3073,7 +3123,7 @@ fun GoogleContactsCompareModal(
                             ) {
                                 if (!hasLivePerm) {
                                     Text(
-                                        "Reads & saves customer contacts directly in your phone's signed-in Google account via Android Contacts (no OAuth token needed). Google's built-in Contacts app syncs them to your cloud automatically.",
+                                        "Reads & saves customer contacts directly in your selected Google account (or Phone local contacts) via Android Contacts—no OAuth needed.",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp,
                                         lineHeight = 16.sp
@@ -3095,7 +3145,7 @@ fun GoogleContactsCompareModal(
                                     }
                                 } else {
                                     Text(
-                                        "Saved locally to Google account (auto-syncs to Google cloud):",
+                                        "Save target (selected Google account auto-syncs to cloud, or Phone Only):",
                                         color = MovizColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
@@ -3106,12 +3156,13 @@ fun GoogleContactsCompareModal(
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             state.availableContactsAccounts.forEach { acc ->
+                                                val chipLabel = LocalContactsManager.formatTargetAccountLabel(acc)
                                                 FilterChip(
                                                     selected = state.selectedContactsAccount.equals(acc, ignoreCase = true),
                                                     onClick = { onSelectAccount(acc) },
                                                     label = {
                                                         Text(
-                                                            acc,
+                                                            chipLabel,
                                                             fontSize = 11.sp,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
@@ -3168,6 +3219,165 @@ fun GoogleContactsCompareModal(
 
                                 HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.6f))
 
+                                // Versioned All-Contacts JSON Snapshot card
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MovizColors.BgSurface,
+                                    border = BorderStroke(1.dp, MovizColors.Border.copy(alpha = 0.7f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Storage,
+                                                    contentDescription = null,
+                                                    tint = MovizColors.Sky,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    "All-Contacts JSON & Version",
+                                                    color = MovizColors.TextPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            StatusBadge(
+                                                text = if (state.isContactsJsonSavedToCurrentAccount) "Saved ✓" else "Pending Save",
+                                                color = if (state.isContactsJsonSavedToCurrentAccount) MovizColors.Emerald else MovizColors.Amber
+                                            )
+                                        }
+
+                                        val kbSize = if (state.contactsJsonBytes > 0) {
+                                            String.format(java.util.Locale.US, "%.1f KB", state.contactsJsonBytes / 1024.0)
+                                        } else {
+                                            "0 KB"
+                                        }
+                                        Text(
+                                            "Version: ${state.contactsJsonVersionHash.ifBlank { "Not built" }} · ${state.contactsJsonCount} contacts ($kbSize)",
+                                            color = MovizColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                        val r2StatusText = if (state.contactsR2VersionHash.isNotBlank()) {
+                                            val matchTag = if (state.contactsR2VersionHash == state.contactsJsonVersionHash) "Synced ✓" else "Differs"
+                                            "R2: ${state.contactsR2VersionHash} ($matchTag)"
+                                        } else {
+                                            "R2: Not pushed yet"
+                                        }
+                                        Text(
+                                            r2StatusText,
+                                            color = if (state.contactsR2VersionHash.isNotBlank() && state.contactsR2VersionHash == state.contactsJsonVersionHash) {
+                                                MovizColors.Emerald
+                                            } else {
+                                                MovizColors.TextMuted
+                                            },
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+
+                                        Button(
+                                            onClick = onSaveAllFromJson,
+                                            enabled = hasLivePerm && !state.isSavingAllContactsFromJson && !state.isSyncingContacts,
+                                            colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22)),
+                                            modifier = Modifier.fillMaxWidth().height(38.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                        ) {
+                                            if (state.isSavingAllContactsFromJson) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFF022C22))
+                                            } else {
+                                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (state.isSavingAllContactsFromJson) {
+                                                    "Saving All Contacts..."
+                                                } else {
+                                                    "Save All Contacts → $targetLabel"
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onPushContactsJson,
+                                                enabled = !state.isPushingContactsJson && !state.isPullingContactsJson,
+                                                modifier = Modifier.weight(1f).height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                if (state.isPushingContactsJson) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                }
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Push R2", fontSize = 10.sp, maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onPullContactsJson,
+                                                enabled = !state.isPullingContactsJson && !state.isPushingContactsJson,
+                                                modifier = Modifier.weight(1f).height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                if (state.isPullingContactsJson) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                }
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Pull R2", fontSize = 10.sp, maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val (fileName, jsonText) = onBuildExportJson()
+                                                    pendingExportJson = jsonText
+                                                    exportJsonLauncher.launch(fileName)
+                                                },
+                                                modifier = Modifier.weight(1f).height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Export", fontSize = 10.sp, maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    importJsonLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+                                                },
+                                                enabled = hasLivePerm && !state.isSavingAllContactsFromJson,
+                                                modifier = Modifier.weight(1f).height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Import", fontSize = 10.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MovizColors.Border.copy(alpha = 0.6f))
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3175,7 +3385,7 @@ fun GoogleContactsCompareModal(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            "Live Contacts Bridge (This Phone Only)",
+                                            "Live WaFlow Contacts Bridge",
                                             color = MovizColors.TextPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -3183,12 +3393,12 @@ fun GoogleContactsCompareModal(
                                         )
                                         val bridgeSub = if (state.isContactsBridgeEnabled) {
                                             if (state.lastContactsBridgeSyncAt.isNotBlank()) {
-                                                "Active · Last live update: ${state.lastContactsBridgeSyncAt.substringBefore("T")}"
+                                                "Active → $targetLabel · Last: ${state.lastContactsBridgeSyncAt.substringBefore("T")}"
                                             } else {
-                                                "Active · Listening for WaFlow edits"
+                                                "Active → $targetLabel · Instant FCM push"
                                             }
                                         } else {
-                                            "Turn ON only on your WA Business phone"
+                                            "Turn ON on this phone to auto-save WaFlow edits"
                                         }
                                         Text(
                                             bridgeSub,
@@ -3206,12 +3416,29 @@ fun GoogleContactsCompareModal(
                                         )
                                     )
                                 }
-                                Text(
-                                    "Clean names only · Details saved in native fields · Unlabeled personal contacts are always skipped.",
-                                    color = MovizColors.TextMuted,
-                                    fontSize = 10.sp,
-                                    lineHeight = 14.sp
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "WaFlow edits push instantly via FCM · Unlabeled personal contacts are always skipped.",
+                                        color = MovizColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = onSyncBridgeNow,
+                                        enabled = hasLivePerm && !state.isSyncingContacts,
+                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Sync WaFlow Now", fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

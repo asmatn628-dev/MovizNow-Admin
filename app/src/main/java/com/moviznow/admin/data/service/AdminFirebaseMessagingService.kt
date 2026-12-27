@@ -501,7 +501,9 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                     expiryEventDate = expiryEventDate
                 )
                 if (res.isSuccess) {
-                    advanceBridgeDeltaTimestamp(updatedAtRaw)
+                    val effectiveUpdatedAt = updatedAtRaw ?: ChunkCodec.getNowUtcIso()
+                    advanceBridgeDeltaTimestamp(effectiveUpdatedAt)
+                    LocalAdminCache.notifyContactsBridgeUpdated(effectiveUpdatedAt)
                 } else {
                     Log.w(TAG, "Silent contact upsert failed for $stdPhone: ${res.exceptionOrNull()?.message}")
                 }

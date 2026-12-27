@@ -15,22 +15,45 @@ import kotlinx.coroutines.withContext
 
 /**
  * Reads, writes, and groups contacts directly via Android's ContactsContract provider
- * targeting a signed-in Google account on the device (ACCOUNT_TYPE = "com.google").
- * Android's built-in Google Contacts sync adapter handles cloud backup automatically.
+ * targeting either a signed-in Google account on the device (ACCOUNT_TYPE = "com.google")
+ * or the local Phone address book (ACCOUNT_TYPE = null / "", key = "__phone__").
+ * Android's built-in Google Contacts sync adapter handles cloud backup for Google targets.
  */
 object LocalContactsManager {
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    const val PHONE_LOCAL_ACCOUNT_KEY = "__phone__"
+    const val PHONE_LOCAL_ACCOUNT_LABEL = "Phone (This Device)"
     const val GROUP_CREATED_BY_MOVIZNOW = "Created by MovizNow"
     const val GROUP_MODIFIED_BY_MOVIZNOW = "Modified by MovizNow"
     const val EVENT_LABEL_EXPIRY = "Expiry"
 
+    fun isPhoneLocalTarget(account: String?): Boolean {
+        val clean = account?.trim().orEmpty()
+        return clean.equals(PHONE_LOCAL_ACCOUNT_KEY, ignoreCase = true) ||
+            clean.equals("phone", ignoreCase = true)
+    }
+
+    fun formatTargetAccountLabel(account: String?): String {
+        val clean = account?.trim().orEmpty()
+        return when {
+            clean.isBlank() -> PHONE_LOCAL_ACCOUNT_LABEL
+            isPhoneLocalTarget(clean) -> PHONE_LOCAL_ACCOUNT_LABEL
+            else -> clean
+        }
+    }
+
     fun isMovizNowManagedContact(person: GoogleContactPerson?): Boolean {
         if (person == null) return false
-        return person.groupTitles.any { title ->
+        val hasGroupLabel = person.groupTitles.any { title ->
             val clean = title.trim()
             clean.equals(GROUP_CREATED_BY_MOVIZNOW, ignoreCase = true) ||
                 clean.equals(GROUP_MODIFIED_BY_MOVIZNOW, ignoreCase = true)
         }
+        if (hasGroupLabel) return true
+        // Fallback for local Phone (OEM) contacts that may strip GroupMembership rows
+        val hasOrgPrefix = person.organizationCompany?.trim()?.startsWith("MovizNow", ignoreCase = true) == true
+        val hasSourceMarker = person.biography?.contains("Source:", ignoreCase = true) == true
+        return hasOrgPrefix && hasSourceMarker
     }
 
     /**
@@ -55,7 +78,7 @@ object LocalContactsManager {
             context.contentResolver.query(
                 ContactsContract.Groups.CONTENT_URI,
                 arrayOf(ContactsContract.Groups._ID, ContactsContract.Groups.TITLE),
-                "${ContactsContract.Groups.DELETED}=0 AND ${ContactsContract.Groups.ACCOUNT_TYPE}=?",
+                "${ContactsContract.Groups.DELETED}=0 AND (${ContactsContract.Groups.ACCOUNT_TYPE}=? OR ${ContactsContract.Groups.ACCOUNT_TYPE} IS NULL OR ${ContactsContract.Groups.ACCOUNT_TYPE}='')",
                 arrayOf(GOOGLE_ACCOUNT_TYPE),
                 null
             )?.use { cursor ->
@@ -125,8 +148,10 @@ object LocalContactsManager {
             val deviceAccounts = querySignedInDeviceGoogleAccounts(context)
             val discovered = linkedSetOf<String>()
             deviceAccounts.forEach { discovered.add(it) }
+            discovered.add(PHONE_LOCAL_ACCOUNT_KEY)
             if (!savedAccount.isNullOrBlank()) {
-                discovered.add(savedAccount.trim())
+                val cleanSaved = if (isPhoneLocalTarget(savedAccount)) PHONE_LOCAL_ACCOUNT_KEY else savedAccount.trim()
+                discovered.add(cleanSaved)
             }
             KNOWN_ADMIN_ACCOUNTS.forEach { discovered.add(it) }
             discovered.toList()
@@ -135,6 +160,9 @@ object LocalContactsManager {
     suspend fun resolveEffectiveGoogleAccount(context: Context, preferredAccount: String?): String =
         withContext(Dispatchers.IO) {
             val preferred = preferredAccount?.trim()?.takeIf { it.isNotBlank() }
+            if (isPhoneLocalTarget(preferred)) {
+                return@withContext PHONE_LOCAL_ACCOUNT_KEY
+            }
             val deviceAccounts = querySignedInDeviceGoogleAccounts(context)
             if (deviceAccounts.isNotEmpty()) {
                 if (preferred != null) {
@@ -146,7 +174,7 @@ object LocalContactsManager {
                 }
                 return@withContext knownSignedIn ?: deviceAccounts.first()
             }
-            preferred ?: KNOWN_ADMIN_ACCOUNTS.first()
+            preferred ?: PHONE_LOCAL_ACCOUNT_KEY
         }
 
     suspend fun fetchLocalGoogleContacts(
@@ -158,14 +186,20 @@ object LocalContactsManager {
                 return@withContext Result.failure(SecurityException("Contacts permission is required."))
             }
 
-            val cleanEmail = targetAccountEmail?.trim()?.takeIf { it.isNotBlank() }
-            val selectionBuilder = StringBuilder(
-                "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?"
-            )
-            val args = mutableListOf(GOOGLE_ACCOUNT_TYPE)
-            if (cleanEmail != null) {
-                selectionBuilder.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
-                args.add(cleanEmail)
+            val selectionBuilder = StringBuilder("${ContactsContract.RawContacts.DELETED}=0")
+            val args = mutableListOf<String>()
+            if (isPhoneLocalTarget(targetAccountEmail)) {
+                selectionBuilder.append(
+                    " AND (${ContactsContract.RawContacts.ACCOUNT_TYPE} IS NULL OR ${ContactsContract.RawContacts.ACCOUNT_TYPE}='')"
+                )
+            } else {
+                val cleanEmail = targetAccountEmail?.trim()?.takeIf { it.isNotBlank() }
+                selectionBuilder.append(" AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?")
+                args.add(GOOGLE_ACCOUNT_TYPE)
+                if (cleanEmail != null) {
+                    selectionBuilder.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                    args.add(cleanEmail)
+                }
             }
 
             data class RawHeader(val rawId: Long, val displayNameFallback: String)
@@ -362,19 +396,24 @@ object LocalContactsManager {
                 }
             }
 
+            val isPhoneTarget = isPhoneLocalTarget(cleanEmail)
+
             if (contactIds.isNotEmpty()) {
                 contactIds.chunked(200).forEach { chunk ->
                     val inClause = chunk.joinToString(",") { "?" }
                     val sel = StringBuilder(
-                        "${ContactsContract.RawContacts.CONTACT_ID} IN ($inClause) AND " +
-                            "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?"
+                        "${ContactsContract.RawContacts.CONTACT_ID} IN ($inClause) AND ${ContactsContract.RawContacts.DELETED}=0"
                     )
-                    val args = chunk.map { it.toString() }.toMutableList().apply {
-                        add(GOOGLE_ACCOUNT_TYPE)
-                    }
-                    if (cleanEmail != null) {
-                        sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
-                        args.add(cleanEmail)
+                    val args = chunk.map { it.toString() }.toMutableList()
+                    if (isPhoneTarget) {
+                        sel.append(" AND (${ContactsContract.RawContacts.ACCOUNT_TYPE} IS NULL OR ${ContactsContract.RawContacts.ACCOUNT_TYPE}='')")
+                    } else {
+                        sel.append(" AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?")
+                        args.add(GOOGLE_ACCOUNT_TYPE)
+                        if (cleanEmail != null) {
+                            sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                            args.add(cleanEmail)
+                        }
                     }
                     context.contentResolver.query(
                         ContactsContract.RawContacts.CONTENT_URI,
@@ -427,15 +466,18 @@ object LocalContactsManager {
                     candidateRawIds.chunked(200).forEach { chunk ->
                         val inClause = chunk.joinToString(",") { "?" }
                         val sel = StringBuilder(
-                            "${ContactsContract.RawContacts._ID} IN ($inClause) AND " +
-                                "${ContactsContract.RawContacts.DELETED}=0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?"
+                            "${ContactsContract.RawContacts._ID} IN ($inClause) AND ${ContactsContract.RawContacts.DELETED}=0"
                         )
-                        val args = chunk.map { it.toString() }.toMutableList().apply {
-                            add(GOOGLE_ACCOUNT_TYPE)
-                        }
-                        if (cleanEmail != null) {
-                            sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
-                            args.add(cleanEmail)
+                        val args = chunk.map { it.toString() }.toMutableList()
+                        if (isPhoneTarget) {
+                            sel.append(" AND (${ContactsContract.RawContacts.ACCOUNT_TYPE} IS NULL OR ${ContactsContract.RawContacts.ACCOUNT_TYPE}='')")
+                        } else {
+                            sel.append(" AND ${ContactsContract.RawContacts.ACCOUNT_TYPE}=?")
+                            args.add(GOOGLE_ACCOUNT_TYPE)
+                            if (cleanEmail != null) {
+                                sel.append(" AND LOWER(${ContactsContract.RawContacts.ACCOUNT_NAME})=LOWER(?)")
+                                args.add(cleanEmail)
+                            }
                         }
                         context.contentResolver.query(
                             ContactsContract.RawContacts.CONTENT_URI,
@@ -600,6 +642,26 @@ object LocalContactsManager {
     ): Long? = withContext(Dispatchers.IO) {
         if (!hasContactsPermission(context) || accountEmail.isBlank()) return@withContext null
         try {
+            if (isPhoneLocalTarget(accountEmail)) {
+                context.contentResolver.query(
+                    ContactsContract.Groups.CONTENT_URI,
+                    arrayOf(ContactsContract.Groups._ID),
+                    "${ContactsContract.Groups.DELETED}=0 AND (${ContactsContract.Groups.ACCOUNT_TYPE} IS NULL OR ${ContactsContract.Groups.ACCOUNT_TYPE}='') AND ${ContactsContract.Groups.TITLE}=?",
+                    arrayOf(groupTitle),
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        return@withContext cursor.getLong(cursor.getColumnIndexOrThrow(ContactsContract.Groups._ID))
+                    }
+                }
+                val cv = ContentValues().apply {
+                    put(ContactsContract.Groups.TITLE, groupTitle)
+                    put(ContactsContract.Groups.GROUP_VISIBLE, 1)
+                }
+                val insertedUri = context.contentResolver.insert(ContactsContract.Groups.CONTENT_URI, cv)
+                return@withContext insertedUri?.let { ContentUris.parseId(it) }
+            }
+
             context.contentResolver.query(
                 ContactsContract.Groups.CONTENT_URI,
                 arrayOf(ContactsContract.Groups._ID),
@@ -645,6 +707,7 @@ object LocalContactsManager {
                 return@withContext Result.failure(SecurityException("Contacts permission is required."))
             }
 
+            val isPhoneTarget = isPhoneLocalTarget(accountEmail)
             val cleanAccount = accountEmail.trim()
             val cleanEmail = com.moviznow.admin.data.firebase.ChunkCodec.cleanContactEmail(email)
             val cleanCity = com.moviznow.admin.data.firebase.ChunkCodec.cleanContactCity(city)
@@ -656,12 +719,12 @@ object LocalContactsManager {
             val rawId = existing?.resourceName?.removePrefix("raw:")?.toLongOrNull()
 
             if (rawId == null || rawId <= 0L) {
-                // Insert new RawContact bound directly to the target Google Account (com.google)
+                // Insert new RawContact bound either to Phone (null/null) or selected Google Account (com.google)
                 val ops = arrayListOf<ContentProviderOperation>()
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, GOOGLE_ACCOUNT_TYPE)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, cleanAccount)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, if (isPhoneTarget) null else GOOGLE_ACCOUNT_TYPE)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, if (isPhoneTarget) null else cleanAccount)
                         .build()
                 )
                 ops.add(
