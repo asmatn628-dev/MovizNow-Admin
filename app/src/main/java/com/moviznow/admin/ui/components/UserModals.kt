@@ -3023,37 +3023,33 @@ fun GoogleContactsCompareModal(
                 "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" }
                 "create" -> state.googleContactComparisons.filter { it.action == "create" }
                 "update" -> state.googleContactComparisons.filter { it.action == "update" }
-                "skip_unlabeled" -> state.googleContactComparisons.filter { it.action == "skip_unlabeled" }
                 "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
                 else -> state.googleContactComparisons
             }
         }
     }
 
-    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
+    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0), state.googleContactComparisons) {
         value = withContext(Dispatchers.Default) {
             var createCnt = 0
             var updateCnt = 0
             var syncedCnt = 0
-            var skippedCnt = 0
             var selectedCnt = 0
             state.googleContactComparisons.forEach { c ->
                 when (c.action) {
                     "create" -> createCnt++
                     "update" -> updateCnt++
-                    "skip_unlabeled" -> skippedCnt++
                     "synced" -> syncedCnt++
                 }
                 if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
             }
-            listOf(createCnt, updateCnt, syncedCnt, skippedCnt, selectedCnt)
+            listOf(createCnt, updateCnt, syncedCnt, selectedCnt)
         }
     }
     val createCnt = contactCounts[0]
     val updateCnt = contactCounts[1]
     val syncedCnt = contactCounts[2]
-    val skippedCnt = contactCounts[3]
-    val selectedToSync = contactCounts[4]
+    val selectedToSync = contactCounts[3]
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -3426,7 +3422,7 @@ fun GoogleContactsCompareModal(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "WaFlow edits push instantly via FCM · Unlabeled personal contacts are always skipped.",
+                                        "WaFlow edits push instantly via FCM · Syncs all contacts in the selected account.",
                                         color = MovizColors.TextMuted,
                                         fontSize = 10.sp,
                                         lineHeight = 14.sp,
@@ -3548,7 +3544,6 @@ fun GoogleContactsCompareModal(
                                 listOf(
                                     Triple("Update", updateCnt, MovizColors.Amber),
                                     Triple("Missing", createCnt, MovizColors.Sky),
-                                    Triple("Skipped", skippedCnt, MovizColors.TextSecondary),
                                     Triple("Synced", syncedCnt, MovizColors.Emerald)
                                 ).forEach { (lbl, cnt, clr) ->
                                     Surface(
@@ -3578,7 +3573,6 @@ fun GoogleContactsCompareModal(
                                     "needs_action" to "Pending (${createCnt + updateCnt})",
                                     "create" to "Create ($createCnt)",
                                     "update" to "Update ($updateCnt)",
-                                    "skip_unlabeled" to "Skipped ($skippedCnt)",
                                     "synced" to "Synced ($syncedCnt)",
                                     "all" to "All (${state.googleContactComparisons.size})"
                                 ).forEach { (k, lbl) ->
@@ -3640,11 +3634,10 @@ fun GoogleContactsCompareModal(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 StatusBadge(
-                                                    text = if (item.action == "skip_unlabeled") "SKIPPED" else item.action.uppercase(),
+                                                    text = item.action.uppercase(),
                                                     color = when (item.action) {
                                                         "create" -> MovizColors.Sky
                                                         "update" -> MovizColors.Amber
-                                                        "skip_unlabeled" -> MovizColors.TextSecondary
                                                         else -> MovizColors.Emerald
                                                     }
                                                 )

@@ -821,7 +821,7 @@ data class GoogleContactComparisonItem(
     val matchedContact: GoogleContactPerson? = null,
     val expectedContactName: String = "",
     val currentContactName: String = "",
-    val action: String = "create", // create | update | synced | skip_unlabeled
+    val action: String = "create", // create | update | synced
     val diffReason: String = "",
     val selected: Boolean = true,
     val isManagedByMovizNow: Boolean = false

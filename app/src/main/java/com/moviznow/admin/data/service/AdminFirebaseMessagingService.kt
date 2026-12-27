@@ -159,8 +159,13 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                 var failedCount = 0
 
                 if (toApply.isNotEmpty()) {
-                    val existingContacts = LocalContactsManager.fetchLocalGoogleContacts(appContext, accountEmail)
-                        .getOrElse { emptyList() }
+                    val useBatchScan = toApply.size > 15
+                    val existingContacts = if (useBatchScan) {
+                        LocalContactsManager.fetchLocalGoogleContacts(appContext, accountEmail)
+                            .getOrElse { emptyList() }
+                    } else {
+                        emptyList()
+                    }
                     for (rec in toApply) {
                         val stdPhone = ChunkCodec.standardizePhone(rec.phone)
                         if (stdPhone.isBlank()) continue
@@ -168,12 +173,14 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                         val recMs = ChunkCodec.parseIsoTimestampMillis(recUa)
                         val digits = stdPhone.filter { it.isDigit() }
 
-                        val matched = LocalContactsManager.pickBestMatchingContact(existingContacts, stdPhone)
-                        if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                            if (rec.uid.isNotBlank()) { localUaMap[rec.uid] = recUa; mapChanged = true }
-                            if (digits.length >= 7) { localUaMap["p:$digits"] = recUa; mapChanged = true }
-                            if (recMs > newestMs) { newestMs = recMs; newestIso = recUa }
-                            continue
+                        val matched = if (useBatchScan) {
+                            LocalContactsManager.pickBestMatchingContact(existingContacts, stdPhone)
+                        } else {
+                            LocalContactsManager.findLocalGoogleContactByPhone(
+                                context = appContext,
+                                targetAccountEmail = accountEmail,
+                                rawPhone = stdPhone
+                            ).getOrNull()
                         }
 
                         val cleanedName = ChunkCodec.stripOldContactPrefixesAndCity(rec.name)
@@ -658,127 +665,112 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                             return@withTimeoutOrNull
                         }
 
-                        // Primary path (bounded to 10s so fallback always has wake budget):
-                        // pull the single main contacts JSON if R2 version is newer, diff per-contact
-                        // `ua` (updatedAt) against local map, and update phone contacts instantly.
-                        val syncedFromMain = withTimeoutOrNull(10_000L) {
+                        // Step 1 (instant, zero network/auth): apply the exact updated contact from
+                        // the FCM payload immediately using indexed O(1) phone lookup inside this wake
+                        // window so updates save even on cold start, Doze mode, or slow networks.
+                        val rawPhone = dataMap["phone"].orEmpty().trim()
+                        val stdPhone = ChunkCodec.standardizePhone(rawPhone)
+                        if (stdPhone.isNotBlank()) {
+                            val uidRaw = dataMap["uid"].orEmpty().trim().ifBlank { null }
+                            val updatedAtRaw = dataMap["updatedAt"].orEmpty().trim().ifBlank { null }
+                            val incomingMs = ChunkCodec.parseIsoTimestampMillis(updatedAtRaw)
+                            val digits = stdPhone.filter { it.isDigit() }
+                            val localMs = maxOf(
+                                if (uidRaw != null) ChunkCodec.parseIsoTimestampMillis(existingAccountUaMap[uidRaw]) else 0L,
+                                if (digits.length >= 7) ChunkCodec.parseIsoTimestampMillis(existingAccountUaMap["p:$digits"]) else 0L
+                            )
+                            val isFresh = !(localMs > 0L && incomingMs > 0L && incomingMs <= localMs)
+                            if (isFresh) {
+                                val matched = LocalContactsManager.findLocalGoogleContactByPhone(
+                                    context = applicationContext,
+                                    targetAccountEmail = accountEmail,
+                                    rawPhone = stdPhone
+                                ).getOrNull()
+
+                                val rawName = dataMap["name"].orEmpty().trim()
+                                val rawDigitsOnly = rawName.filter { it.isDigit() }
+                                val incomingIsRealName = rawName.isNotBlank() &&
+                                    !(rawDigitsOnly.length >= 7 && rawName.all { it.isDigit() || it == '+' || it == '-' || it == ' ' })
+                                val cleanedExisting = ChunkCodec.stripOldContactPrefixesAndCity(matched?.displayName)
+                                val cleanedName = if (incomingIsRealName) {
+                                    ChunkCodec.stripOldContactPrefixesAndCity(rawName).ifBlank { cleanedExisting }
+                                } else {
+                                    cleanedExisting.ifBlank { ChunkCodec.stripOldContactPrefixesAndCity(rawName) }
+                                }.ifBlank {
+                                    stdPhone
+                                }
+                                val cleanEmail = ChunkCodec.cleanContactEmail(dataMap["email"])
+                                val cleanCity = ChunkCodec.cleanContactCity(dataMap["city"])
+                                val roleRaw = dataMap["role"].orEmpty().trim().ifBlank { null }
+                                val statusRaw = dataMap["status"].orEmpty().trim().ifBlank { null }
+                                val expiryRaw = dataMap["expiryDate"].orEmpty().trim().ifBlank { null }
+                                val sourceRaw = dataMap["source"].orEmpty().trim().ifBlank { "WaFlow" }
+
+                                val roleTitle = ChunkCodec.formatContactRoleTitle(roleRaw)
+                                val companyStatus = if (statusRaw != null || expiryRaw != null) {
+                                    ChunkCodec.formatContactCompanyStatus(statusRaw, expiryRaw)
+                                } else {
+                                    matched?.organizationCompany
+                                }
+                                val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(expiryRaw)
+                                val note = ChunkCodec.buildStructuredContactNote(
+                                    uid = uidRaw,
+                                    role = roleRaw,
+                                    status = statusRaw,
+                                    expiryDate = expiryRaw,
+                                    city = cleanCity,
+                                    source = sourceRaw,
+                                    updatedAt = updatedAtRaw
+                                )
+
+                                val groupTitle = if (matched == null) {
+                                    LocalContactsManager.GROUP_CREATED_BY_MOVIZNOW
+                                } else {
+                                    LocalContactsManager.GROUP_MODIFIED_BY_MOVIZNOW
+                                }
+                                val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
+                                    context = applicationContext,
+                                    groupTitle = groupTitle,
+                                    accountEmail = accountEmail
+                                )
+
+                                val res = LocalContactsManager.upsertLocalGoogleContact(
+                                    context = applicationContext,
+                                    accountEmail = accountEmail,
+                                    existing = matched,
+                                    formattedName = cleanedName,
+                                    phone = stdPhone,
+                                    email = cleanEmail,
+                                    note = note,
+                                    groupId = groupId,
+                                    city = cleanCity,
+                                    roleTitle = roleTitle,
+                                    companyStatus = companyStatus,
+                                    expiryEventDate = expiryEventDate
+                                )
+                                if (res.isSuccess) {
+                                    val effectiveUpdatedAt = updatedAtRaw ?: ChunkCodec.getNowUtcIso()
+                                    LocalAdminCache.upsertContactUpdatedAt(accountEmail, uidRaw, stdPhone, effectiveUpdatedAt)
+                                    advanceBridgeDeltaTimestamp(effectiveUpdatedAt)
+                                    LocalAdminCache.notifyContactsBridgeUpdated(effectiveUpdatedAt)
+                                    Log.d(TAG, "Saved contact instantly from FCM payload: $stdPhone")
+                                } else {
+                                    Log.w(TAG, "Instant FCM contact upsert failed for $stdPhone: ${res.exceptionOrNull()?.message}")
+                                }
+                            } else {
+                                Log.d(TAG, "Skipping stale FCM contact_upsert payload for $stdPhone")
+                            }
+                        }
+
+                        // Step 2 (best-effort catch-up, bounded to 10s): pull the main contacts JSON
+                        // so any other collapsed/missed updates are also saved and savedAccountVersions advances.
+                        withTimeoutOrNull(10_000L) {
                             syncUpdatedContactsFromMainR2(
                                 appContext = applicationContext,
                                 accountEmail = accountEmail,
                                 remoteHashHint = remoteHashHint,
                                 remoteFileHint = remoteFileHint
                             )
-                        } == true
-                        if (syncedFromMain) {
-                            return@withTimeoutOrNull
-                        }
-
-                        // Instant fallback if cold-start auth/network prevented pulling the main JSON:
-                        // apply the exact updated contact from the FCM payload immediately inside this wake window.
-                        val rawPhone = dataMap["phone"].orEmpty().trim()
-                        val stdPhone = ChunkCodec.standardizePhone(rawPhone)
-                        if (stdPhone.isBlank()) return@withTimeoutOrNull
-
-                        val uidRaw = dataMap["uid"].orEmpty().trim().ifBlank { null }
-                        val updatedAtRaw = dataMap["updatedAt"].orEmpty().trim().ifBlank { null }
-                        val incomingMs = ChunkCodec.parseIsoTimestampMillis(updatedAtRaw)
-                        val digits = stdPhone.filter { it.isDigit() }
-                        val localMs = maxOf(
-                            if (uidRaw != null) ChunkCodec.parseIsoTimestampMillis(existingAccountUaMap[uidRaw]) else 0L,
-                            if (digits.length >= 7) ChunkCodec.parseIsoTimestampMillis(existingAccountUaMap["p:$digits"]) else 0L
-                        )
-                        if (localMs > 0L && incomingMs > 0L && incomingMs <= localMs) {
-                            Log.d(TAG, "Skipping stale fallback contact_upsert for $stdPhone")
-                            return@withTimeoutOrNull
-                        }
-
-                        val matched = LocalContactsManager.findLocalGoogleContactByPhone(
-                            context = applicationContext,
-                            targetAccountEmail = accountEmail,
-                            rawPhone = stdPhone
-                        ).getOrNull()
-
-                        // Safety rule: never overwrite or rename personal contacts not labeled by MovizNow.
-                        if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                            Log.d(TAG, "Skipping unlabeled personal contact for phone $stdPhone")
-                            LocalAdminCache.upsertContactUpdatedAt(
-                                accountEmail,
-                                uidRaw,
-                                stdPhone,
-                                updatedAtRaw ?: ChunkCodec.getNowUtcIso()
-                            )
-                            advanceBridgeDeltaTimestamp(updatedAtRaw)
-                            return@withTimeoutOrNull
-                        }
-
-                        val rawName = dataMap["name"].orEmpty().trim()
-                        val rawDigitsOnly = rawName.filter { it.isDigit() }
-                        val incomingIsRealName = rawName.isNotBlank() &&
-                            !(rawDigitsOnly.length >= 7 && rawName.all { it.isDigit() || it == '+' || it == '-' || it == ' ' })
-                        val cleanedExisting = ChunkCodec.stripOldContactPrefixesAndCity(matched?.displayName)
-                        val cleanedName = if (incomingIsRealName) {
-                            ChunkCodec.stripOldContactPrefixesAndCity(rawName).ifBlank { cleanedExisting }
-                        } else {
-                            cleanedExisting.ifBlank { ChunkCodec.stripOldContactPrefixesAndCity(rawName) }
-                        }.ifBlank {
-                            stdPhone
-                        }
-                        val cleanEmail = ChunkCodec.cleanContactEmail(dataMap["email"])
-                        val cleanCity = ChunkCodec.cleanContactCity(dataMap["city"])
-                        val roleRaw = dataMap["role"].orEmpty().trim().ifBlank { null }
-                        val statusRaw = dataMap["status"].orEmpty().trim().ifBlank { null }
-                        val expiryRaw = dataMap["expiryDate"].orEmpty().trim().ifBlank { null }
-                        val sourceRaw = dataMap["source"].orEmpty().trim().ifBlank { "WaFlow" }
-
-                        val roleTitle = ChunkCodec.formatContactRoleTitle(roleRaw)
-                        val companyStatus = if (statusRaw != null || expiryRaw != null) {
-                            ChunkCodec.formatContactCompanyStatus(statusRaw, expiryRaw)
-                        } else {
-                            matched?.organizationCompany
-                        }
-                        val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(expiryRaw)
-                        val note = ChunkCodec.buildStructuredContactNote(
-                            uid = uidRaw,
-                            role = roleRaw,
-                            status = statusRaw,
-                            expiryDate = expiryRaw,
-                            city = cleanCity,
-                            source = sourceRaw,
-                            updatedAt = updatedAtRaw
-                        )
-
-                        val groupTitle = if (matched == null) {
-                            LocalContactsManager.GROUP_CREATED_BY_MOVIZNOW
-                        } else {
-                            LocalContactsManager.GROUP_MODIFIED_BY_MOVIZNOW
-                        }
-                        val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
-                            context = applicationContext,
-                            groupTitle = groupTitle,
-                            accountEmail = accountEmail
-                        )
-
-                        val res = LocalContactsManager.upsertLocalGoogleContact(
-                            context = applicationContext,
-                            accountEmail = accountEmail,
-                            existing = matched,
-                            formattedName = cleanedName,
-                            phone = stdPhone,
-                            email = cleanEmail,
-                            note = note,
-                            groupId = groupId,
-                            city = cleanCity,
-                            roleTitle = roleTitle,
-                            companyStatus = companyStatus,
-                            expiryEventDate = expiryEventDate
-                        )
-                        if (res.isSuccess) {
-                            val effectiveUpdatedAt = updatedAtRaw ?: ChunkCodec.getNowUtcIso()
-                            LocalAdminCache.upsertContactUpdatedAt(accountEmail, uidRaw, stdPhone, effectiveUpdatedAt)
-                            advanceBridgeDeltaTimestamp(effectiveUpdatedAt)
-                            LocalAdminCache.notifyContactsBridgeUpdated(effectiveUpdatedAt)
-                        } else {
-                            Log.w(TAG, "Silent contact upsert failed for $stdPhone: ${res.exceptionOrNull()?.message}")
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "handleSilentContactUpsert error: ${e.message}")

@@ -3285,7 +3285,6 @@ class AdminViewModel(
 
                 var created = 0
                 var updated = 0
-                var skippedPersonal = 0
                 var alreadySynced = 0
                 var failed = 0
                 val total = targetUsers.size
@@ -3297,10 +3296,6 @@ class AdminViewModel(
                         val stdPhone = ChunkCodec.standardizePhone(u.phone)
                         if (stdPhone.isBlank()) return@forEachIndexed
                         val matched = LocalContactsManager.pickBestMatchingContact(existingContacts, stdPhone)
-                        if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                            skippedPersonal++
-                            return@forEachIndexed
-                        }
                         val fields = buildUserContactFields(u, matched)
                         if (matched != null && computeContactDiffs(matched, fields).isEmpty()) {
                             alreadySynced++
@@ -3354,7 +3349,6 @@ class AdminViewModel(
 
                 showToast(
                     "Saved to $targetLabel: $created new, $updated updated, $alreadySynced unchanged" +
-                        (if (skippedPersonal > 0) ", $skippedPersonal personal skipped" else "") +
                         (if (failed > 0) ", $failed failed" else "")
                 )
                 compareGoogleContacts()
@@ -3609,12 +3603,6 @@ class AdminViewModel(
                         val digits = stdPhone.filter { it.isDigit() }
 
                         val matched = LocalContactsManager.pickBestMatchingContact(existingContacts, stdPhone)
-                        if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                            if (rec.uid.isNotBlank()) { localUaMap[rec.uid] = recUa; mapChanged = true }
-                            if (digits.length >= 7) { localUaMap["p:$digits"] = recUa; mapChanged = true }
-                            if (recMs > newestMs) { newestMs = recMs; newestIso = recUa }
-                            continue
-                        }
 
                         val userProfile = UserProfile(
                             uid = rec.uid,
@@ -3824,16 +3812,14 @@ class AdminViewModel(
                     val isManaged = LocalContactsManager.isMovizNowManagedContact(matched)
                     val fields = buildUserContactFields(u, matched)
                     val currentName = matched?.displayName.orEmpty()
-                    val diffs = if (matched != null && isManaged) computeContactDiffs(matched, fields) else emptyList()
+                    val diffs = if (matched != null) computeContactDiffs(matched, fields) else emptyList()
                     val action = when {
                         matched == null -> "create"
-                        !isManaged -> "skip_unlabeled"
                         diffs.isNotEmpty() -> "update"
                         else -> "synced"
                     }
                     val reason = when (action) {
                         "create" -> "Missing in $targetLabel (will create with clean name + details)"
-                        "skip_unlabeled" -> "Skipped: personal contact not labeled by MovizNow"
                         "update" -> diffs.joinToString(" · ")
                         else -> "Up to date"
                     }
@@ -3851,8 +3837,7 @@ class AdminViewModel(
                     when (it.action) {
                         "create" -> 0
                         "update" -> 1
-                        "skip_unlabeled" -> 2
-                        else -> 3
+                        else -> 2
                     }
                 }
                 _uiState.update {
@@ -3915,10 +3900,6 @@ class AdminViewModel(
             )
             selected.forEachIndexed { idx, item ->
                 _uiState.update { it.copy(contactsSyncProgress = (idx + 1) to selected.size) }
-                // Double-check safety rule: never touch existing unlabeled personal contacts.
-                if (item.matchedContact != null && !LocalContactsManager.isMovizNowManagedContact(item.matchedContact)) {
-                    return@forEachIndexed
-                }
                 val stdPhone = ChunkCodec.standardizePhone(item.user.phone)
                 if (stdPhone.isBlank()) return@forEachIndexed
                 val fields = buildUserContactFields(item.user, item.matchedContact)
@@ -3974,10 +3955,6 @@ class AdminViewModel(
                 }
                 val lookupRes = LocalContactsManager.findLocalGoogleContactByPhone(ctx, accountEmail, user.phone)
                 lookupRes.onSuccess { matched ->
-                    if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                        showToast("Skipped: existing contact is not labeled by MovizNow")
-                        return@onSuccess
-                    }
                     val fields = buildUserContactFields(user, matched)
                     val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
                         context = ctx,
@@ -4015,8 +3992,8 @@ class AdminViewModel(
     }
 
     /**
-     * Immediately updates/creates Google or Phone contacts on device whenever user data changes,
-     * skipping unlabeled personal contacts and writing clean names + native detail fields.
+     * Immediately updates/creates all matching Google or Phone contacts in the selected account
+     * whenever user data changes, writing clean names + native detail fields.
      * Also rebuilds versioned contacts JSON and auto-pushes updates to R2.
      */
     private fun autoSyncUserContactsSilently(usersToSync: List<UserProfile>) {
@@ -4043,9 +4020,6 @@ class AdminViewModel(
                         targetAccountEmail = accountEmail,
                         rawPhone = u.phone
                     ).getOrNull()
-                    if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                        return@runCatching
-                    }
                     val fields = buildUserContactFields(u, matched)
                     if (matched != null && computeContactDiffs(matched, fields).isEmpty()) {
                         return@runCatching
@@ -4083,8 +4057,8 @@ class AdminViewModel(
     }
 
     /**
-     * Batch-compares device Google / Phone Contacts and syncs only missing or changed MovizNow-labeled
-     * contacts silently when catalog content updates during refresh.
+     * Batch-compares device Google / Phone Contacts and syncs all missing or changed contacts
+     * in the selected account silently when catalog content updates during refresh.
      */
     private fun autoSyncContactsDiffSilently(users: List<UserProfile>) {
         if (users.isEmpty()) return
@@ -4107,9 +4081,6 @@ class AdminViewModel(
                     val stdPhone = ChunkCodec.standardizePhone(u.phone)
                     if (stdPhone.isBlank()) continue
                     val matched = LocalContactsManager.pickBestMatchingContact(people, u.phone)
-                    if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
-                        continue
-                    }
                     val fields = buildUserContactFields(u, matched)
                     if (matched != null && computeContactDiffs(matched, fields).isEmpty()) {
                         continue
