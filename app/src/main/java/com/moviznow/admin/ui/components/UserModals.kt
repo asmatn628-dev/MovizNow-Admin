@@ -2929,7 +2929,8 @@ fun GoogleContactsCompareModal(
     onRefreshPermissionAndAccounts: () -> Unit,
     onCompare: () -> Unit,
     onToggleSelection: (String) -> Unit,
-    onSyncSelected: () -> Unit
+    onSyncSelected: () -> Unit,
+    onToggleContactsBridge: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var filterAction by remember { mutableStateOf("needs_action") }
@@ -2965,9 +2966,10 @@ fun GoogleContactsCompareModal(
     val list by produceState(initialValue = emptyList<GoogleContactComparisonItem>(), state.googleContactComparisons, filterAction) {
         value = withContext(Dispatchers.Default) {
             when (filterAction) {
-                "needs_action" -> state.googleContactComparisons.filter { it.action != "synced" }
+                "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" }
                 "create" -> state.googleContactComparisons.filter { it.action == "create" }
                 "update" -> state.googleContactComparisons.filter { it.action == "update" }
+                "skip_unlabeled" -> state.googleContactComparisons.filter { it.action == "skip_unlabeled" }
                 "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
                 else -> state.googleContactComparisons
             }
@@ -3071,6 +3073,49 @@ fun GoogleContactsCompareModal(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Live Contacts Bridge (This Phone Only)",
+                                    color = MovizColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val bridgeSub = if (state.isContactsBridgeEnabled) {
+                                    if (state.lastContactsBridgeSyncAt.isNotBlank()) {
+                                        "Active · Last live update: ${state.lastContactsBridgeSyncAt.substringBefore("T")}"
+                                    } else {
+                                        "Active · Listening for WaFlow edits"
+                                    }
+                                } else {
+                                    "Turn ON only on your WA Business phone"
+                                }
+                                Text(
+                                    bridgeSub,
+                                    color = if (state.isContactsBridgeEnabled) MovizColors.Emerald else MovizColors.TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.isContactsBridgeEnabled,
+                                onCheckedChange = onToggleContactsBridge,
+                                enabled = hasLivePerm,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF022C22),
+                                    checkedTrackColor = MovizColors.Emerald
+                                )
+                            )
+                        }
+                        Text(
+                            "Clean names only · Details saved in native fields · Existing personal contacts (not labeled by MovizNow) are always skipped.",
+                            color = MovizColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Button(
                                 onClick = onCompare,
@@ -3106,34 +3151,37 @@ fun GoogleContactsCompareModal(
                 }
 
                 if (state.googleContactComparisons.isNotEmpty()) {
-                    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0), state.googleContactComparisons) {
+                    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
                         value = withContext(Dispatchers.Default) {
                             var createCnt = 0
                             var updateCnt = 0
                             var syncedCnt = 0
+                            var skippedCnt = 0
                             var selectedCnt = 0
                             state.googleContactComparisons.forEach { c ->
                                 when (c.action) {
                                     "create" -> createCnt++
                                     "update" -> updateCnt++
+                                    "skip_unlabeled" -> skippedCnt++
                                     "synced" -> syncedCnt++
                                 }
-                                if (c.selected && c.action != "synced") selectedCnt++
+                                if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
                             }
-                            listOf(createCnt, updateCnt, syncedCnt, selectedCnt)
+                            listOf(createCnt, updateCnt, syncedCnt, skippedCnt, selectedCnt)
                         }
                     }
                     val createCnt = contactCounts[0]
                     val updateCnt = contactCounts[1]
                     val syncedCnt = contactCounts[2]
-                    val selectedToSync = contactCounts[3]
+                    val skippedCnt = contactCounts[3]
+                    val selectedToSync = contactCounts[4]
 
                     // KPI Summary Strip
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            Triple("Checked", state.googleContactComparisons.size, MovizColors.TextPrimary),
-                            Triple("Mismatch", updateCnt, MovizColors.Amber),
+                            Triple("Update", updateCnt, MovizColors.Amber),
                             Triple("Missing", createCnt, MovizColors.Sky),
+                            Triple("Skipped", skippedCnt, MovizColors.TextSecondary),
                             Triple("Synced", syncedCnt, MovizColors.Emerald)
                         ).forEach { (lbl, cnt, clr) ->
                             Surface(shape = RoundedCornerShape(8.dp), color = MovizColors.BgElevated, modifier = Modifier.weight(1f)) {
@@ -3150,6 +3198,7 @@ fun GoogleContactsCompareModal(
                             "needs_action" to "Pending (${createCnt + updateCnt})",
                             "create" to "Create ($createCnt)",
                             "update" to "Update ($updateCnt)",
+                            "skip_unlabeled" to "Skipped ($skippedCnt)",
                             "synced" to "Synced ($syncedCnt)",
                             "all" to "All (${state.googleContactComparisons.size})"
                         ).forEach { (k, lbl) ->
@@ -3162,13 +3211,14 @@ fun GoogleContactsCompareModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(list, key = { it.user.uid }) { item ->
+                            val isActionable = item.action == "create" || item.action == "update"
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MovizColors.BgElevated,
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = item.action != "synced") { onToggleSelection(item.user.uid) }
+                                modifier = Modifier.fillMaxWidth().clickable(enabled = isActionable) { onToggleSelection(item.user.uid) }
                             ) {
                                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (item.action != "synced") {
+                                    if (isActionable) {
                                         Checkbox(
                                             checked = item.selected,
                                             onCheckedChange = { onToggleSelection(item.user.uid) },
@@ -3178,10 +3228,11 @@ fun GoogleContactsCompareModal(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             StatusBadge(
-                                                text = item.action.uppercase(),
+                                                text = if (item.action == "skip_unlabeled") "SKIPPED" else item.action.uppercase(),
                                                 color = when (item.action) {
                                                     "create" -> MovizColors.Sky
                                                     "update" -> MovizColors.Amber
+                                                    "skip_unlabeled" -> MovizColors.TextSecondary
                                                     else -> MovizColors.Emerald
                                                 }
                                             )

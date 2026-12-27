@@ -923,6 +923,7 @@ fun MovizNowAdminRoot(
                             onToggleContactSelection = vm::toggleContactComparisonSelection,
                             onSyncSelectedContacts = vm::syncSelectedGoogleContacts,
                             onSyncSingleUserContact = vm::syncSingleUserToGoogleContacts,
+                            onToggleContactsBridge = vm::toggleContactsBridge,
                             onUpdateMovieRequestStatus = { req, newStatus -> vm.updateMovieRequestStatus(req, newStatus) },
                             onDeleteMovieRequest = vm::deleteMovieRequest,
                             onRunExpiryCheck = { vm.runExpiryCheck(true) },

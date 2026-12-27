@@ -2595,11 +2595,13 @@ class AdminRepository {
         val ok = json.optBoolean("success", true)
         val fcmErr = json.optString("fcmError").takeIf { it.isNotBlank() && it != "null" }
         val emailErr = json.optString("emailError").takeIf { it.isNotBlank() && it != "null" }
+        val whatsappErr = json.optString("whatsappError").takeIf { it.isNotBlank() && it != "null" }
         val topErr = json.optString("error").takeIf { it.isNotBlank() && it != "null" }
         if (!ok && topErr != null) return topErr
         val parts = mutableListOf<String>()
         if (fcmErr != null) parts.add("FCM: $fcmErr")
         if (emailErr != null) parts.add("Email: $emailErr")
+        if (whatsappErr != null) parts.add("WhatsApp: $whatsappErr")
         if (parts.isNotEmpty()) return parts.joinToString(" | ")
         if (!ok) return "Notification delivery failed"
         return null

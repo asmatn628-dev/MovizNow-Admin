@@ -20,6 +20,56 @@ import kotlinx.coroutines.withContext
  */
 object LocalContactsManager {
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    const val GROUP_CREATED_BY_MOVIZNOW = "Created by MovizNow"
+    const val GROUP_MODIFIED_BY_MOVIZNOW = "Modified by MovizNow"
+    const val EVENT_LABEL_EXPIRY = "Expiry"
+
+    fun isMovizNowManagedContact(person: GoogleContactPerson?): Boolean {
+        if (person == null) return false
+        return person.groupTitles.any { title ->
+            val clean = title.trim()
+            clean.equals(GROUP_CREATED_BY_MOVIZNOW, ignoreCase = true) ||
+                clean.equals(GROUP_MODIFIED_BY_MOVIZNOW, ignoreCase = true)
+        }
+    }
+
+    /**
+     * When duplicate raw contacts share a phone number, always prefer the contact
+     * already labeled "Created by MovizNow" or "Modified by MovizNow" over an unlabeled
+     * personal contact so MovizNow updates target the right record.
+     */
+    fun pickBestMatchingContact(
+        candidates: List<GoogleContactPerson>,
+        rawPhone: String?
+    ): GoogleContactPerson? {
+        val matches = candidates.filter {
+            com.moviznow.admin.data.firebase.ChunkCodec.isPhoneMatchInContact(rawPhone, it)
+        }
+        if (matches.isEmpty()) return null
+        return matches.firstOrNull { isMovizNowManagedContact(it) } ?: matches.first()
+    }
+
+    private fun loadGroupTitleMap(context: Context): Map<Long, String> {
+        val map = hashMapOf<Long, String>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Groups.CONTENT_URI,
+                arrayOf(ContactsContract.Groups._ID, ContactsContract.Groups.TITLE),
+                "${ContactsContract.Groups.DELETED}=0 AND ${ContactsContract.Groups.ACCOUNT_TYPE}=?",
+                arrayOf(GOOGLE_ACCOUNT_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Groups._ID)
+                val titleIdx = cursor.getColumnIndexOrThrow(ContactsContract.Groups.TITLE)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val title = cursor.getString(titleIdx)?.trim().orEmpty()
+                    if (title.isNotBlank()) map[id] = title
+                }
+            }
+        }
+        return map
+    }
 
     val KNOWN_ADMIN_ACCOUNTS = listOf(
         "wmoviznow@gmail.com",
@@ -150,19 +200,30 @@ object LocalContactsManager {
             val emailsMap = hashMapOf<Long, MutableList<String>>()
             val notesMap = hashMapOf<Long, String>()
             val structuredNamesMap = hashMapOf<Long, String>()
+            val citiesMap = hashMapOf<Long, String>()
+            val orgCompanyMap = hashMapOf<Long, String>()
+            val orgTitleMap = hashMapOf<Long, String>()
+            val expiryEventMap = hashMapOf<Long, String>()
+            val groupsMap = hashMapOf<Long, MutableList<String>>()
+            val groupTitleById = loadGroupTitleMap(context)
 
             val mimeTypes = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
                 ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
                 ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
-                ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE
+                ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
             )
 
             // Batch fetch Data rows in chunks of 400 rawIds to keep SQLite bind vars safe
             rawOrder.chunked(400).forEach { chunk ->
                 val inClause = chunk.joinToString(",") { "?" }
+                val mimePlaceholders = mimeTypes.joinToString(",") { "?" }
                 val dataSel = "${ContactsContract.Data.RAW_CONTACT_ID} IN ($inClause) AND " +
-                    "${ContactsContract.Data.MIMETYPE} IN (?,?,?,?)"
+                    "${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)"
                 val dataArgs = chunk.map { it.toString() } + mimeTypes
 
                 context.contentResolver.query(
@@ -170,7 +231,10 @@ object LocalContactsManager {
                     arrayOf(
                         ContactsContract.Data.RAW_CONTACT_ID,
                         ContactsContract.Data.MIMETYPE,
-                        ContactsContract.Data.DATA1
+                        ContactsContract.Data.DATA1,
+                        ContactsContract.Data.DATA3,
+                        ContactsContract.Data.DATA4,
+                        ContactsContract.Data.DATA7
                     ),
                     dataSel,
                     dataArgs.toTypedArray(),
@@ -179,24 +243,48 @@ object LocalContactsManager {
                     val rawIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.RAW_CONTACT_ID)
                     val mimeIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.MIMETYPE)
                     val data1Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA1)
+                    val data3Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA3)
+                    val data4Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA4)
+                    val data7Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA7)
                     while (cursor.moveToNext()) {
                         val rawId = cursor.getLong(rawIdx)
                         val mime = cursor.getString(mimeIdx) ?: continue
                         val val1 = cursor.getString(data1Idx)?.trim().orEmpty()
-                        if (val1.isBlank()) continue
+                        val val3 = cursor.getString(data3Idx)?.trim().orEmpty()
+                        val val4 = cursor.getString(data4Idx)?.trim().orEmpty()
+                        val val7 = cursor.getString(data7Idx)?.trim().orEmpty()
 
                         when (mime) {
                             ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
-                                phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                                if (val1.isNotBlank()) phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                             }
                             ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
-                                structuredNamesMap.putIfAbsent(rawId, val1)
+                                if (val1.isNotBlank()) structuredNamesMap.putIfAbsent(rawId, val1)
                             }
                             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
-                                emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                                if (val1.isNotBlank()) emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                             }
                             ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                                notesMap.putIfAbsent(rawId, val1)
+                                if (val1.isNotBlank()) notesMap.putIfAbsent(rawId, val1)
+                            }
+                            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
+                                if (val7.isNotBlank()) citiesMap.putIfAbsent(rawId, val7)
+                            }
+                            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                                if (val1.isNotBlank()) orgCompanyMap.putIfAbsent(rawId, val1)
+                                if (val4.isNotBlank()) orgTitleMap.putIfAbsent(rawId, val4)
+                            }
+                            ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE -> {
+                                if (val1.isNotBlank() && (val3.equals(EVENT_LABEL_EXPIRY, ignoreCase = true) || expiryEventMap[rawId] == null)) {
+                                    expiryEventMap[rawId] = val1
+                                }
+                            }
+                            ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE -> {
+                                val gId = val1.toLongOrNull()
+                                val title = gId?.let { groupTitleById[it] }
+                                if (!title.isNullOrBlank()) {
+                                    groupsMap.getOrPut(rawId) { mutableListOf() }.add(title)
+                                }
                             }
                         }
                     }
@@ -213,7 +301,12 @@ object LocalContactsManager {
                     emailAddresses = emailsMap[rawId].orEmpty().distinct(),
                     biography = notesMap[rawId],
                     birthday = null,
-                    photoUrl = null
+                    photoUrl = null,
+                    city = citiesMap[rawId],
+                    organizationCompany = orgCompanyMap[rawId],
+                    organizationTitle = orgTitleMap[rawId],
+                    expiryEventDate = expiryEventMap[rawId],
+                    groupTitles = groupsMap[rawId].orEmpty().distinct()
                 )
             }
             Result.success(result)
@@ -373,9 +466,7 @@ object LocalContactsManager {
             }
 
             val candidates = loadGoogleContactsByRawIds(context, matchedRawIds.toList(), rawNames)
-            val matched = candidates.firstOrNull {
-                com.moviznow.admin.data.firebase.ChunkCodec.isPhoneMatchInContact(cleanPhone, it)
-            }
+            val matched = pickBestMatchingContact(candidates, cleanPhone)
             Result.success(matched)
         } catch (e: Exception) {
             Result.failure(e)
@@ -392,18 +483,29 @@ object LocalContactsManager {
         val emailsMap = hashMapOf<Long, MutableList<String>>()
         val notesMap = hashMapOf<Long, String>()
         val structuredNamesMap = hashMapOf<Long, String>()
+        val citiesMap = hashMapOf<Long, String>()
+        val orgCompanyMap = hashMapOf<Long, String>()
+        val orgTitleMap = hashMapOf<Long, String>()
+        val expiryEventMap = hashMapOf<Long, String>()
+        val groupsMap = hashMapOf<Long, MutableList<String>>()
+        val groupTitleById = loadGroupTitleMap(context)
 
         val mimeTypes = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
             ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE
+            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
         )
 
         rawIds.chunked(400).forEach { chunk ->
             val inClause = chunk.joinToString(",") { "?" }
+            val mimePlaceholders = mimeTypes.joinToString(",") { "?" }
             val dataSel = "${ContactsContract.Data.RAW_CONTACT_ID} IN ($inClause) AND " +
-                "${ContactsContract.Data.MIMETYPE} IN (?,?,?,?)"
+                "${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)"
             val dataArgs = chunk.map { it.toString() } + mimeTypes
 
             context.contentResolver.query(
@@ -411,7 +513,10 @@ object LocalContactsManager {
                 arrayOf(
                     ContactsContract.Data.RAW_CONTACT_ID,
                     ContactsContract.Data.MIMETYPE,
-                    ContactsContract.Data.DATA1
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA3,
+                    ContactsContract.Data.DATA4,
+                    ContactsContract.Data.DATA7
                 ),
                 dataSel,
                 dataArgs.toTypedArray(),
@@ -420,24 +525,48 @@ object LocalContactsManager {
                 val rawIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.RAW_CONTACT_ID)
                 val mimeIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data.MIMETYPE)
                 val data1Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA1)
+                val data3Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA3)
+                val data4Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA4)
+                val data7Idx = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA7)
                 while (cursor.moveToNext()) {
                     val rawId = cursor.getLong(rawIdx)
                     val mime = cursor.getString(mimeIdx) ?: continue
                     val val1 = cursor.getString(data1Idx)?.trim().orEmpty()
-                    if (val1.isBlank()) continue
+                    val val3 = cursor.getString(data3Idx)?.trim().orEmpty()
+                    val val4 = cursor.getString(data4Idx)?.trim().orEmpty()
+                    val val7 = cursor.getString(data7Idx)?.trim().orEmpty()
 
                     when (mime) {
                         ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
-                            phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                            if (val1.isNotBlank()) phonesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                         }
                         ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
-                            structuredNamesMap.putIfAbsent(rawId, val1)
+                            if (val1.isNotBlank()) structuredNamesMap.putIfAbsent(rawId, val1)
                         }
                         ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
-                            emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
+                            if (val1.isNotBlank()) emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                         }
                         ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                            notesMap.putIfAbsent(rawId, val1)
+                            if (val1.isNotBlank()) notesMap.putIfAbsent(rawId, val1)
+                        }
+                        ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
+                            if (val7.isNotBlank()) citiesMap.putIfAbsent(rawId, val7)
+                        }
+                        ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                            if (val1.isNotBlank()) orgCompanyMap.putIfAbsent(rawId, val1)
+                            if (val4.isNotBlank()) orgTitleMap.putIfAbsent(rawId, val4)
+                        }
+                        ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE -> {
+                            if (val1.isNotBlank() && (val3.equals(EVENT_LABEL_EXPIRY, ignoreCase = true) || expiryEventMap[rawId] == null)) {
+                                expiryEventMap[rawId] = val1
+                            }
+                        }
+                        ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE -> {
+                            val gId = val1.toLongOrNull()
+                            val title = gId?.let { groupTitleById[it] }
+                            if (!title.isNullOrBlank()) {
+                                groupsMap.getOrPut(rawId) { mutableListOf() }.add(title)
+                            }
                         }
                     }
                 }
@@ -454,7 +583,12 @@ object LocalContactsManager {
                 emailAddresses = emailsMap[rawId].orEmpty().distinct(),
                 biography = notesMap[rawId],
                 birthday = null,
-                photoUrl = null
+                photoUrl = null,
+                city = citiesMap[rawId],
+                organizationCompany = orgCompanyMap[rawId],
+                organizationTitle = orgTitleMap[rawId],
+                expiryEventDate = expiryEventMap[rawId],
+                groupTitles = groupsMap[rawId].orEmpty().distinct()
             )
         }
     }
@@ -500,7 +634,11 @@ object LocalContactsManager {
         phone: String,
         email: String?,
         note: String,
-        groupId: Long?
+        groupId: Long?,
+        city: String? = null,
+        roleTitle: String? = null,
+        companyStatus: String? = null,
+        expiryEventDate: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (!hasContactsPermission(context)) {
@@ -508,7 +646,13 @@ object LocalContactsManager {
             }
 
             val cleanAccount = accountEmail.trim()
-            val cleanEmail = email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@moviznow.com", ignoreCase = true) }
+            val cleanEmail = com.moviznow.admin.data.firebase.ChunkCodec.cleanContactEmail(email)
+            val cleanCity = com.moviznow.admin.data.firebase.ChunkCodec.cleanContactCity(city)
+            val cleanRoleTitle = roleTitle?.trim()?.takeIf { it.isNotBlank() }
+            val cleanCompany = companyStatus?.trim()?.takeIf { it.isNotBlank() }
+            val cleanExpiryEvent = expiryEventDate?.trim()?.takeIf {
+                Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it)
+            }
             val rawId = existing?.resourceName?.removePrefix("raw:")?.toLongOrNull()
 
             if (rawId == null || rawId <= 0L) {
@@ -543,6 +687,36 @@ object LocalContactsManager {
                             .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
                             .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, cleanEmail)
                             .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
+                            .build()
+                    )
+                }
+                if (cleanCity != null) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredPostal.CITY, cleanCity)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME)
+                            .build()
+                    )
+                }
+                if (cleanCompany != null || cleanRoleTitle != null) {
+                    val orgOp = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.Organization.TYPE, ContactsContract.CommonDataKinds.Organization.TYPE_WORK)
+                    if (cleanCompany != null) orgOp.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, cleanCompany)
+                    if (cleanRoleTitle != null) orgOp.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
+                    ops.add(orgOp.build())
+                }
+                if (cleanExpiryEvent != null) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
+                            .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
+                            .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
                             .build()
                     )
                 }
@@ -612,6 +786,88 @@ object LocalContactsManager {
                     )
                 }
 
+                if (cleanCity != null) {
+                    val existingPostalId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE)
+                    if (existingPostalId != null) {
+                        ops.add(
+                            ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingPostalId.toString()))
+                                .withValue(ContactsContract.CommonDataKinds.StructuredPostal.CITY, cleanCity)
+                                .build()
+                        )
+                    } else {
+                        ops.add(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredPostal.CITY, cleanCity)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME)
+                                .build()
+                        )
+                    }
+                } else {
+                    // Clean up only literal placeholder "(city)" / "city" rows; leave real addresses intact.
+                    findPlaceholderCityRowIds(context, rawId).forEach { rowId ->
+                        ops.add(
+                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
+                                .build()
+                        )
+                    }
+                }
+
+                if (cleanCompany != null || cleanRoleTitle != null) {
+                    val existingOrgId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE)
+                    if (existingOrgId != null) {
+                        val upd = ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingOrgId.toString()))
+                        if (cleanCompany != null) upd.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, cleanCompany)
+                        if (cleanRoleTitle != null) upd.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
+                        ops.add(upd.build())
+                    } else {
+                        val ins = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.Organization.TYPE, ContactsContract.CommonDataKinds.Organization.TYPE_WORK)
+                        if (cleanCompany != null) ins.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, cleanCompany)
+                        if (cleanRoleTitle != null) ins.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
+                        ops.add(ins.build())
+                    }
+                }
+
+                if (cleanExpiryEvent != null) {
+                    val existingExpiryEventId = findExpiryEventRowId(context, rawId)
+                    if (existingExpiryEventId != null) {
+                        ops.add(
+                            ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingExpiryEventId.toString()))
+                                .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
+                                .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
+                                .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
+                                .build()
+                        )
+                    } else {
+                        ops.add(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE)
+                                .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
+                                .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
+                                .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
+                                .build()
+                        )
+                    }
+                } else {
+                    // Remove only our custom "Expiry" event when user becomes Lifetime / has no expiry.
+                    findExpiryEventRowId(context, rawId)?.let { rowId ->
+                        ops.add(
+                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
+                                .build()
+                        )
+                    }
+                }
+
                 val existingNoteId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
                 if (note.isNotBlank()) {
                     if (existingNoteId != null) {
@@ -651,8 +907,18 @@ object LocalContactsManager {
                                 .build()
                         )
                     }
+                } else {
+                    // Clean up only synthetic @moviznow.com placeholder emails; leave real emails intact.
+                    findPlaceholderEmailRowIds(context, rawId).forEach { rowId ->
+                        ops.add(
+                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
+                                .build()
+                        )
+                    }
                 }
 
+                // Always preserve existing labels (e.g. "Created by MovizNow") and add the requested label if missing.
                 if (groupId != null && !isInGroup(context, rawId, groupId)) {
                     ops.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
@@ -705,5 +971,80 @@ object LocalContactsManager {
             return cursor.moveToFirst()
         }
         return false
+    }
+
+    private fun findExpiryEventRowId(context: Context, rawContactId: Long): Long? {
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data._ID, ContactsContract.Data.DATA3),
+                "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+                arrayOf(rawContactId.toString(), ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val labelIdx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+                while (cursor.moveToNext()) {
+                    val label = if (labelIdx >= 0) cursor.getString(labelIdx)?.trim().orEmpty() else ""
+                    if (label.equals(EVENT_LABEL_EXPIRY, ignoreCase = true)) {
+                        return cursor.getLong(idIdx)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findPlaceholderCityRowIds(context: Context, rawContactId: Long): List<Long> {
+        val ids = mutableListOf<Long>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data._ID,
+                    ContactsContract.Data.DATA4,
+                    ContactsContract.Data.DATA7
+                ),
+                "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+                arrayOf(rawContactId.toString(), ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val streetIdx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+                val cityIdx = cursor.getColumnIndex(ContactsContract.Data.DATA7)
+                while (cursor.moveToNext()) {
+                    val street = if (streetIdx >= 0) cursor.getString(streetIdx)?.trim().orEmpty() else ""
+                    val city = if (cityIdx >= 0) cursor.getString(cityIdx)?.trim().orEmpty() else ""
+                    val unwrapped = city.removePrefix("(").removeSuffix(")").trim()
+                    if (street.isBlank() && unwrapped.equals("city", ignoreCase = true)) {
+                        ids.add(cursor.getLong(idIdx))
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
+    private fun findPlaceholderEmailRowIds(context: Context, rawContactId: Long): List<Long> {
+        val ids = mutableListOf<Long>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data._ID, ContactsContract.Data.DATA1),
+                "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+                arrayOf(rawContactId.toString(), ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val addrIdx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                while (cursor.moveToNext()) {
+                    val addr = if (addrIdx >= 0) cursor.getString(addrIdx)?.trim()?.lowercase().orEmpty() else ""
+                    if (addr.endsWith("@moviznow.com")) {
+                        ids.add(cursor.getLong(idIdx))
+                    }
+                }
+            }
+        }
+        return ids
     }
 }

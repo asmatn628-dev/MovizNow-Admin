@@ -808,7 +808,12 @@ data class GoogleContactPerson(
     val emailAddresses: List<String> = emptyList(),
     val biography: String? = null,
     val birthday: String? = null,
-    val photoUrl: String? = null
+    val photoUrl: String? = null,
+    val city: String? = null,
+    val organizationCompany: String? = null,
+    val organizationTitle: String? = null,
+    val expiryEventDate: String? = null,
+    val groupTitles: List<String> = emptyList()
 )
 
 data class GoogleContactComparisonItem(
@@ -816,9 +821,10 @@ data class GoogleContactComparisonItem(
     val matchedContact: GoogleContactPerson? = null,
     val expectedContactName: String = "",
     val currentContactName: String = "",
-    val action: String = "create", // create | update | synced
+    val action: String = "create", // create | update | synced | skip_unlabeled
     val diffReason: String = "",
-    val selected: Boolean = true
+    val selected: Boolean = true,
+    val isManagedByMovizNow: Boolean = false
 )
 
 data class ChunkMetaEntry(

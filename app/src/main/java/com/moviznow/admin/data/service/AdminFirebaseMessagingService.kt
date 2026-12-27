@@ -16,10 +16,13 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.moviznow.admin.MainActivity
 import com.moviznow.admin.R
+import com.google.android.gms.tasks.Tasks
 import com.moviznow.admin.data.firebase.ChunkCodec
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
+import com.moviznow.admin.data.local.LocalContactsManager
 import com.moviznow.admin.data.model.AppNotification
+import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +91,19 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                     token = token,
                     deviceLabel = "Android Admin"
                 )
+                LocalAdminCache.init(applicationContext)
+                if (LocalAdminCache.isContactsBridgeEnabled()) {
+                    val idToken = runCatching { Tasks.await(currentUser.getIdToken(false)).token }.getOrNull().orEmpty()
+                    if (idToken.isNotBlank()) {
+                        ApiClient.registerContactsBridge(
+                            idToken = idToken,
+                            fcmToken = token,
+                            enabled = true,
+                            accountEmail = LocalAdminCache.loadSelectedContactsAccount(),
+                            deviceId = LocalAdminCache.getOrCreateContactsBridgeDeviceId()
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to sync refreshed admin FCM token: ${e.message}")
             }
@@ -96,9 +112,15 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
-        ensureNotificationChannel(this)
-
         val dataMap = remoteMessage.data
+
+        // Silent data-only push for the live WaFlow -> MovizNow -> Phone contacts bridge
+        if (dataMap["type"].orEmpty().trim() == "contact_upsert") {
+            handleSilentContactUpsert(dataMap)
+            return
+        }
+
+        ensureNotificationChannel(this)
         val title = dataMap["title"]?.takeIf { it.isNotBlank() }
             ?: remoteMessage.notification?.title?.takeIf { it.isNotBlank() }
             ?: "MovizNow Admin Alert"
@@ -379,4 +401,125 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
             null
         }
     }
+
+    private fun handleSilentContactUpsert(dataMap: Map<String, String>) {
+        serviceScope.launch {
+            try {
+                LocalAdminCache.init(applicationContext)
+                if (!LocalAdminCache.isContactsBridgeEnabled()) {
+                    Log.d(TAG, "Ignoring contact_upsert FCM: bridge disabled on this device")
+                    return@launch
+                }
+                if (!LocalContactsManager.hasContactsPermission(applicationContext)) {
+                    Log.w(TAG, "Ignoring contact_upsert FCM: contacts permission missing")
+                    return@launch
+                }
+                val rawPhone = dataMap["phone"].orEmpty().trim()
+                val stdPhone = ChunkCodec.standardizePhone(rawPhone)
+                if (stdPhone.isBlank()) return@launch
+
+                val preferredAccount = LocalAdminCache.loadSelectedContactsAccount()
+                val accountEmail = LocalContactsManager.resolveEffectiveGoogleAccount(
+                    context = applicationContext,
+                    preferredAccount = preferredAccount
+                )
+
+                val matched = LocalContactsManager.findLocalGoogleContactByPhone(
+                    context = applicationContext,
+                    targetAccountEmail = accountEmail,
+                    rawPhone = stdPhone
+                ).getOrNull()
+
+                // Safety rule: never overwrite or rename personal contacts not labeled by MovizNow.
+                val updatedAtRaw = dataMap["updatedAt"].orEmpty().trim().ifBlank { null }
+                if (matched != null && !LocalContactsManager.isMovizNowManagedContact(matched)) {
+                    Log.d(TAG, "Skipping unlabeled personal contact for phone $stdPhone")
+                    advanceBridgeDeltaTimestamp(updatedAtRaw)
+                    return@launch
+                }
+
+                val rawName = dataMap["name"].orEmpty().trim()
+                val rawDigitsOnly = rawName.filter { it.isDigit() }
+                val incomingIsRealName = rawName.isNotBlank() &&
+                    !(rawDigitsOnly.length >= 7 && rawName.all { it.isDigit() || it == '+' || it == '-' || it == ' ' })
+                val cleanedExisting = ChunkCodec.stripOldContactPrefixesAndCity(matched?.displayName)
+                val cleanedName = if (incomingIsRealName) {
+                    ChunkCodec.stripOldContactPrefixesAndCity(rawName).ifBlank { cleanedExisting }
+                } else {
+                    cleanedExisting.ifBlank { ChunkCodec.stripOldContactPrefixesAndCity(rawName) }
+                }.ifBlank {
+                    stdPhone
+                }
+                val cleanEmail = ChunkCodec.cleanContactEmail(dataMap["email"])
+                val cleanCity = ChunkCodec.cleanContactCity(dataMap["city"])
+                val roleRaw = dataMap["role"].orEmpty().trim().ifBlank { null }
+                val statusRaw = dataMap["status"].orEmpty().trim().ifBlank { null }
+                val expiryRaw = dataMap["expiryDate"].orEmpty().trim().ifBlank { null }
+                val uidRaw = dataMap["uid"].orEmpty().trim().ifBlank { null }
+                val sourceRaw = dataMap["source"].orEmpty().trim().ifBlank { "WaFlow" }
+
+                val roleTitle = ChunkCodec.formatContactRoleTitle(roleRaw)
+                val companyStatus = if (statusRaw != null || expiryRaw != null) {
+                    ChunkCodec.formatContactCompanyStatus(statusRaw, expiryRaw)
+                } else {
+                    matched?.organizationCompany
+                }
+                val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(expiryRaw)
+                val note = ChunkCodec.buildStructuredContactNote(
+                    uid = uidRaw,
+                    role = roleRaw,
+                    status = statusRaw,
+                    expiryDate = expiryRaw,
+                    city = cleanCity,
+                    source = sourceRaw,
+                    updatedAt = updatedAtRaw
+                )
+
+                val groupTitle = if (matched == null) {
+                    LocalContactsManager.GROUP_CREATED_BY_MOVIZNOW
+                } else {
+                    LocalContactsManager.GROUP_MODIFIED_BY_MOVIZNOW
+                }
+                val groupId = LocalContactsManager.getOrCreateLocalContactGroup(
+                    context = applicationContext,
+                    groupTitle = groupTitle,
+                    accountEmail = accountEmail
+                )
+
+                val res = LocalContactsManager.upsertLocalGoogleContact(
+                    context = applicationContext,
+                    accountEmail = accountEmail,
+                    existing = matched,
+                    formattedName = cleanedName,
+                    phone = stdPhone,
+                    email = cleanEmail,
+                    note = note,
+                    groupId = groupId,
+                    city = cleanCity,
+                    roleTitle = roleTitle,
+                    companyStatus = companyStatus,
+                    expiryEventDate = expiryEventDate
+                )
+                if (res.isSuccess) {
+                    advanceBridgeDeltaTimestamp(updatedAtRaw)
+                } else {
+                    Log.w(TAG, "Silent contact upsert failed for $stdPhone: ${res.exceptionOrNull()?.message}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "handleSilentContactUpsert error: ${e.message}")
+            }
+        }
+    }
+
+    private fun advanceBridgeDeltaTimestamp(candidateIso: String?) {
+        val candidate = candidateIso?.trim().orEmpty()
+        if (candidate.isBlank()) return
+        val current = LocalAdminCache.loadLastContactsBridgeDeltaAt()
+        val candidateMs = ChunkCodec.parseIsoTimestampMillis(candidate)
+        val currentMs = ChunkCodec.parseIsoTimestampMillis(current)
+        if (candidateMs > currentMs) {
+            LocalAdminCache.saveLastContactsBridgeDeltaAt(candidate)
+        }
+    }
 }
+

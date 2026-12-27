@@ -99,6 +99,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 MovizNowFirebase.ensureInitialized(appCtx)
+                com.moviznow.admin.data.local.LocalAdminCache.init(appCtx)
                 val idToken = runCatching {
                     MovizNowFirebase.auth.currentUser?.getIdToken(false)?.await()?.token
                 }.getOrNull()
@@ -110,7 +111,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
                 // 1. Primary path: Signed quick-action endpoint (works with HMAC token or Admin Bearer ID token)
                 if (actionToken.isNotBlank() || !idToken.isNullOrBlank()) {
                     try {
-                        val endpoint = "${BuildConfig.API_BASE_URL.trimEnd('/')}/api/orders/quick-action"
+                        val endpoint = "${com.moviznow.admin.data.remote.ApiClient.getBaseUrl()}/api/orders/quick-action"
                         val payloadJson = JSONObject().apply {
                             put("orderId", orderId)
                             put("action", action)

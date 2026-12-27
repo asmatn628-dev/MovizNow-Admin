@@ -633,7 +633,9 @@ object ApiClient {
         previousExpiryDate: String?,
         role: String,
         status: String,
-        adminName: String
+        adminName: String,
+        previousRole: String? = null,
+        previousStatus: String? = null
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("userId", userId)
@@ -642,7 +644,9 @@ object ApiClient {
             put("newExpiryDate", newExpiryDate?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty())
             if (!previousExpiryDate.isNullOrBlank()) put("previousExpiryDate", previousExpiryDate)
             put("role", role)
+            if (!previousRole.isNullOrBlank()) put("previousRole", previousRole)
             put("status", status)
+            if (!previousStatus.isNullOrBlank()) put("previousStatus", previousStatus)
             put("adminName", adminName)
         }
         return postJson("/api/notifications/notify-membership-update", payload)
@@ -2864,6 +2868,35 @@ object ApiClient {
             }
             json
         }
+    }
+
+    suspend fun registerContactsBridge(
+        idToken: String,
+        fcmToken: String,
+        enabled: Boolean,
+        accountEmail: String,
+        deviceId: String,
+        deviceLabel: String = "Android Admin Bridge"
+    ): Result<JSONObject> {
+        val payload = JSONObject().apply {
+            put("enabled", enabled)
+            put("token", fcmToken.trim())
+            put("accountEmail", accountEmail.trim())
+            put("deviceId", deviceId.trim())
+            put("deviceLabel", deviceLabel.trim())
+            put("replaceOthers", true)
+        }
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return postJson("/api/contacts/bridge-register", payload, headers)
+    }
+
+    suspend fun fetchContactsBridgeDeltas(
+        idToken: String,
+        sinceIso: String
+    ): Result<JSONObject> {
+        val qs = if (sinceIso.isNotBlank()) "?since=${java.net.URLEncoder.encode(sinceIso, "UTF-8")}" else ""
+        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
+        return getJson("/api/contacts/deltas$qs", headers)
     }
 
     private fun cleanLabelOrDefault(value: String?, fallback: String): String {

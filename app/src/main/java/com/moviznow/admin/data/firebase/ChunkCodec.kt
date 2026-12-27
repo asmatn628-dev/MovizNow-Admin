@@ -689,67 +689,114 @@ object ChunkCodec {
         return "$trimmed ($targetCity)"
     }
 
-    fun formatGoogleContactName(user: UserProfile, existingContactName: String? = null): String {
-        val roleLower = user.role.lowercase(Locale.US).replace(Regex("[-\\s]"), "_")
-        val prefixCode = when (roleLower) {
-            "vip" -> "AV"
-            "basic" -> "AB"
-            "trial" -> "AT"
-            "selected_content" -> "ASC"
-            "content_manager" -> "ACM"
-            "user_manager" -> "AUM"
-            "manager" -> "AM"
-            "admin", "owner" -> "AA"
-            else -> "AU"
-        }
-        val isPending = user.status == "pending" || (prefixCode == "AU" && user.status.isBlank())
-        val newPrefix = if (isPending) {
-            "${prefixCode}Pending"
-        } else {
-            val expired = user.status == "expired" || (!user.expiryDate.isNullOrBlank() && user.expiryDate != "Lifetime" && isUserExpired(user.expiryDate))
-            val statusPrefix = if (expired) "Exd " else ""
-            val datePart = when {
-                user.expiryDate == "Lifetime" -> "99/12/31"
-                !user.expiryDate.isNullOrBlank() -> {
-                    val parts = user.expiryDate.substringBefore("T").trim().split("-")
-                    if (parts.size == 3) {
-                        "${parts[0].takeLast(2)}/${parts[1].padStart(2, '0')}/${parts[2].padStart(2, '0')}"
-                    } else "26/12/31"
-                }
-                else -> {
-                    val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, 30) }
-                    String.format(
-                        Locale.US, "%02d/%02d/%02d",
-                        cal.get(Calendar.YEAR) % 100,
-                        cal.get(Calendar.MONTH) + 1,
-                        cal.get(Calendar.DAY_OF_MONTH)
-                    )
-                }
-            }
-            "$statusPrefix$prefixCode$datePart"
-        }
+    fun cleanContactCity(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val unwrapped = trimmed.removePrefix("(").removeSuffix(")").trim()
+        if (unwrapped.isBlank() || unwrapped.equals("city", ignoreCase = true)) return null
+        return unwrapped
+    }
 
-        val validCity = user.city?.trim()?.takeIf { it.isNotBlank() && !it.equals("city", ignoreCase = true) }
-            ?: extractCityFromContactName(existingContactName)?.takeIf { !it.equals("city", ignoreCase = true) }
-            ?: extractCityFromContactName(user.displayName)?.takeIf { !it.equals("city", ignoreCase = true) }
-            ?: "City"
+    fun cleanContactEmail(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase(Locale.US).orEmpty()
+        if (trimmed.isBlank() || !trimmed.contains("@") || trimmed.endsWith("@moviznow.com")) return null
+        return trimmed
+    }
 
+    fun stripOldContactPrefixesAndCity(rawName: String?): String {
+        if (rawName.isNullOrBlank()) return ""
         val prefixRegex = Regex(
             """^(?:(?:Exd|EXD|exd)\s+)?(?:AUPending|ABPending|AVPending|ATPending|ASCPending|ACMPending|AUMPending|AMPending|AAPending|(?:[A-Za-z]{2,4})?\s*(?:\d{2,4}[/.-]\d{2}[/.-]\d{2,4}|Pending))\s*""",
             RegexOption.IGNORE_CASE
         )
-
-        var baseName = if (!existingContactName.isNullOrBlank()) {
-            existingContactName.trim().replace(prefixRegex, "").trim()
-        } else ""
-        if (baseName.isBlank()) {
-            val fallback = user.displayName.takeIf { it.isNotBlank() }
-                ?: user.email.takeIf { it.contains("@") }?.substringBefore("@")
-                ?: user.phone?.let { "User ($it)" }
-                ?: "User"
-            baseName = fallback.replace(prefixRegex, "").trim()
+        var cleaned = rawName.trim()
+        // Strip repeated prefixes if a contact was formatted more than once
+        repeat(2) {
+            cleaned = cleaned.replace(prefixRegex, "").trim()
         }
-        return "$newPrefix ${formatNameWithCity(baseName, validCity)}"
+        // Strip trailing parenthetical city tags like "(Lahore)" or "(City)" while leaving phone numbers
+        cleaned = cleaned.replace(Regex("""\s*\([^)]*[A-Za-z][^)]*\)\s*"""), " ")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        return cleaned
+    }
+
+    fun formatCleanGoogleContactName(user: UserProfile, existingContactName: String? = null): String {
+        val fromProfile = stripOldContactPrefixesAndCity(user.displayName)
+        if (fromProfile.isNotBlank()) return fromProfile
+        val fromExisting = stripOldContactPrefixesAndCity(existingContactName)
+        if (fromExisting.isNotBlank()) return fromExisting
+        val fromEmail = cleanContactEmail(user.email)?.substringBefore("@")?.trim()
+        if (!fromEmail.isNullOrBlank()) return fromEmail
+        return standardizePhone(user.phone).ifBlank { "Member" }
+    }
+
+    fun formatGoogleContactName(user: UserProfile, existingContactName: String? = null): String {
+        return formatCleanGoogleContactName(user, existingContactName)
+    }
+
+    fun formatContactRoleTitle(role: String?): String? {
+        val clean = role?.trim()?.lowercase(Locale.US)?.replace(Regex("[-\\s]+"), "_").orEmpty()
+        if (clean.isBlank()) return null
+        return when (clean) {
+            "vip" -> "VIP"
+            "basic" -> "Basic"
+            "trial" -> "Trial"
+            "selected_content" -> "Selected Content"
+            "content_manager" -> "Content Manager"
+            "user_manager" -> "User Manager"
+            "manager" -> "Manager"
+            "admin" -> "Admin"
+            "owner" -> "Owner"
+            else -> clean.replace("_", " ").split(" ").filter { it.isNotBlank() }
+                .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase(Locale.US) } }
+        }
+    }
+
+    fun formatContactCompanyStatus(status: String?, expiryDate: String?): String {
+        val s = status?.trim()?.lowercase(Locale.US).orEmpty()
+        val effective = when {
+            s == "deleted" -> "Deleted"
+            s == "banned" || s == "suspended" || s == "blocked" -> "Banned"
+            s == "pending" -> "Pending"
+            s == "expired" -> "Expired"
+            !expiryDate.isNullOrBlank() && !expiryDate.equals("Lifetime", ignoreCase = true) && isUserExpired(expiryDate) -> "Expired"
+            s == "active" || s == "approved" -> "Active"
+            else -> "Member"
+        }
+        return "MovizNow · $effective"
+    }
+
+    fun formatContactExpiryEventDate(expiryDate: String?): String? {
+        val raw = expiryDate?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("Lifetime", ignoreCase = true) || raw.equals("None", ignoreCase = true)) {
+            return null
+        }
+        val datePart = raw.substringBefore("T").trim()
+        return if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(datePart)) datePart else null
+    }
+
+    fun buildStructuredContactNote(
+        uid: String?,
+        role: String?,
+        status: String?,
+        expiryDate: String?,
+        city: String?,
+        source: String = "MovizNow",
+        updatedAt: String? = null
+    ): String {
+        val parts = mutableListOf<String>()
+        uid?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("UID: $it") }
+        role?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("Role: $it") }
+        status?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("Status: $it") }
+        val expiryLabel = expiryDate?.trim()?.takeIf { it.isNotBlank() }?.let {
+            if (it.equals("Lifetime", ignoreCase = true)) "Lifetime" else it.substringBefore("T")
+        } ?: "None"
+        parts.add("Expiry: $expiryLabel")
+        cleanContactCity(city)?.let { parts.add("City: $it") }
+        if (source.isNotBlank()) parts.add("Source: $source")
+        updatedAt?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("Updated: ${it.substringBefore("T")}") }
+        return parts.joinToString(" | ")
     }
 
     fun isPhoneMatchInContact(userPhone: String?, person: GoogleContactPerson): Boolean {
@@ -759,6 +806,35 @@ object ChunkCodec {
             val key = phoneMatchKey(p)
             key.isNotBlank() && (key == targetKey || (key.length >= 9 && targetKey.length >= 9 && key.takeLast(9) == targetKey.takeLast(9)))
         }
+    }
+
+    /**
+     * API-24-safe ISO-8601 timestamp parser (avoids java.time.Instant without desugaring).
+     * Returns epoch milliseconds, or 0L if blank or unparseable.
+     */
+    fun parseIsoTimestampMillis(raw: String?): Long {
+        val input = raw?.trim().orEmpty()
+        if (input.isBlank()) return 0L
+        val normalized = input
+            .replace(Regex("(\\.\\d{3})\\d+"), "$1")
+            .replace(Regex("Z$", RegexOption.IGNORE_CASE), "+0000")
+            .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                fmt.parse(normalized)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return 0L
     }
 
     // ==================== LINK & DOMAIN UTILITIES ====================

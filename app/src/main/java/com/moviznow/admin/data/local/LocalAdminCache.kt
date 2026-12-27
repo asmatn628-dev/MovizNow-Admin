@@ -57,6 +57,10 @@ object LocalAdminCache {
     private const val FILE_NOTIF_TEMPLATES = "notif_templates_cache.json"
     private const val FILE_WHITELIST = "whitelist_cache.json"
     private const val KEY_CONTACTS_ACCOUNT = "selected_contacts_google_account"
+    private const val KEY_CONTACTS_BRIDGE_ENABLED = "contacts_bridge_enabled"
+    private const val KEY_CONTACTS_BRIDGE_LAST_DELTA_AT = "contacts_bridge_last_delta_at"
+    private const val KEY_CONTACTS_BRIDGE_DEVICE_ID = "contacts_bridge_device_id"
+    private const val KEY_BACKEND_SERVER_URL = "custom_backend_server_url"
     private const val FILE_BATCH_PREFS = "batch_media_prefs.json"
     private const val FILE_MEDIA_MODAL_PREFS = "media_modal_prefs.json"
     private const val FILE_ADMIN_PROFILE = "admin_profile_cache.json"
@@ -945,6 +949,42 @@ object LocalAdminCache {
 
     fun saveSelectedContactsAccount(email: String) {
         prefs?.edit()?.putString(KEY_CONTACTS_ACCOUNT, email.trim().ifBlank { "wmoviznow@gmail.com" })?.apply()
+    }
+
+    fun isContactsBridgeEnabled(): Boolean {
+        return prefs?.getBoolean(KEY_CONTACTS_BRIDGE_ENABLED, false) == true
+    }
+
+    fun saveContactsBridgeEnabled(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_CONTACTS_BRIDGE_ENABLED, enabled)?.apply()
+    }
+
+    fun loadLastContactsBridgeDeltaAt(): String {
+        return prefs?.getString(KEY_CONTACTS_BRIDGE_LAST_DELTA_AT, "").orEmpty().trim()
+    }
+
+    fun saveLastContactsBridgeDeltaAt(iso: String) {
+        prefs?.edit()?.putString(KEY_CONTACTS_BRIDGE_LAST_DELTA_AT, iso.trim())?.apply()
+    }
+
+    fun getOrCreateContactsBridgeDeviceId(): String {
+        val existing = prefs?.getString(KEY_CONTACTS_BRIDGE_DEVICE_ID, null)?.trim()
+        if (!existing.isNullOrBlank()) return existing
+        val generated = "bridge_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+        prefs?.edit()?.putString(KEY_CONTACTS_BRIDGE_DEVICE_ID, generated)?.apply()
+        return generated
+    }
+
+    fun loadBackendServerUrl(): String? {
+        return prefs?.getString(KEY_BACKEND_SERVER_URL, null)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveBackendServerUrl(url: String) {
+        prefs?.edit()?.putString(KEY_BACKEND_SERVER_URL, url.trim().trimEnd('/'))?.apply()
+    }
+
+    fun clearBackendServerUrl() {
+        prefs?.edit()?.remove(KEY_BACKEND_SERVER_URL)?.apply()
     }
 
     // ==================== PERSISTENT PENDING QUEUES ====================

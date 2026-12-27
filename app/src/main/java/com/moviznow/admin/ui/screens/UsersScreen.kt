@@ -184,6 +184,7 @@ fun UsersScreen(
     onToggleContactSelection: (String) -> Unit,
     onSyncSelectedContacts: () -> Unit,
     onSyncSingleUserContact: (UserProfile) -> Unit,
+    onToggleContactsBridge: (Boolean) -> Unit = {},
     onUpdateMovieRequestStatus: (MovieRequestRecord, String) -> Unit,
     onDeleteMovieRequest: (MovieRequestRecord) -> Unit,
     onRunExpiryCheck: () -> Unit,
@@ -867,6 +868,7 @@ fun UsersScreen(
         onToggleContactSelection = onToggleContactSelection,
         onSyncSelectedContacts = onSyncSelectedContacts,
         onSyncSingleUserContact = handleSyncSingleUserContact,
+        onToggleContactsBridge = onToggleContactsBridge,
         onUpdateMovieRequestStatus = onUpdateMovieRequestStatus,
         onDeleteMovieRequest = onDeleteMovieRequest,
         onRunExpiryCheck = onRunExpiryCheck,
@@ -933,6 +935,7 @@ private fun UsersScreenModals(
     onToggleContactSelection: (String) -> Unit,
     onSyncSelectedContacts: () -> Unit,
     onSyncSingleUserContact: (UserProfile) -> Unit,
+    onToggleContactsBridge: (Boolean) -> Unit,
     onUpdateMovieRequestStatus: (MovieRequestRecord, String) -> Unit,
     onDeleteMovieRequest: (MovieRequestRecord) -> Unit,
     onRunExpiryCheck: () -> Unit,
@@ -1138,7 +1141,8 @@ private fun UsersScreenModals(
             onRefreshPermissionAndAccounts = onRefreshContactsPermission,
             onCompare = onCompareContacts,
             onToggleSelection = onToggleContactSelection,
-            onSyncSelected = onSyncSelectedContacts
+            onSyncSelected = onSyncSelectedContacts,
+            onToggleContactsBridge = onToggleContactsBridge
         )
     }
 
