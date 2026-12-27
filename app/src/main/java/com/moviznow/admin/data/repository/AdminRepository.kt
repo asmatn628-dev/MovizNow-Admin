@@ -887,6 +887,8 @@ class AdminRepository {
         return deltaRefreshUsers(manual = true, forceFull = true).users
     }
 
+    fun loadCachedUserProfiles(): List<UserProfile> = loadCachedUsers()
+
     private fun loadCachedUsers(): List<UserProfile> {
         val fcmUids = LocalAdminCache.loadFcmRegisteredUids()
         val fcmWebUids = LocalAdminCache.loadFcmWebRegisteredUids()

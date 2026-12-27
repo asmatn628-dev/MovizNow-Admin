@@ -3422,7 +3422,7 @@ fun GoogleContactsCompareModal(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "WaFlow edits push instantly via FCM · Syncs all contacts in the selected account.",
+                                        "WaFlow edits push instantly via FCM + auto background sync · Syncs all 800+ contacts in the selected account.",
                                         color = MovizColors.TextMuted,
                                         fontSize = 10.sp,
                                         lineHeight = 14.sp,

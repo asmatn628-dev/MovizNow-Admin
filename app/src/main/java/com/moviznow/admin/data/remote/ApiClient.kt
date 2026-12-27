@@ -2876,7 +2876,8 @@ object ApiClient {
         enabled: Boolean,
         accountEmail: String,
         deviceId: String,
-        deviceLabel: String = "Android Admin Bridge"
+        deviceLabel: String = "Android Admin Bridge",
+        replaceOthers: Boolean = false
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("enabled", enabled)
@@ -2884,7 +2885,7 @@ object ApiClient {
             put("accountEmail", accountEmail.trim())
             put("deviceId", deviceId.trim())
             put("deviceLabel", deviceLabel.trim())
-            put("replaceOthers", true)
+            put("replaceOthers", replaceOthers)
         }
         val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
         return postJson("/api/contacts/bridge-register", payload, headers)

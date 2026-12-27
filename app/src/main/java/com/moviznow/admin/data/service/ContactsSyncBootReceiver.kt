@@ -66,6 +66,8 @@ class ContactsSyncBootReceiver : BroadcastReceiver() {
                         preferredAccount = preferredAccount
                     )
 
+                    ContactsSyncWorker.syncPeriodicSchedule(appCtx, true)
+
                     if (idToken.isNotBlank()) {
                         val fcmToken = runCatching {
                             Tasks.await(FirebaseMessaging.getInstance().token, 5, TimeUnit.SECONDS)
@@ -76,20 +78,25 @@ class ContactsSyncBootReceiver : BroadcastReceiver() {
                                 fcmToken = fcmToken,
                                 enabled = true,
                                 accountEmail = accountEmail,
-                                deviceId = LocalAdminCache.getOrCreateContactsBridgeDeviceId()
+                                deviceId = LocalAdminCache.getOrCreateContactsBridgeDeviceId(),
+                                replaceOthers = false
                             )
                         }
                     }
 
-                    AdminFirebaseMessagingService.syncUpdatedContactsFromMainR2(
+                    val pullOk = AdminFirebaseMessagingService.syncUpdatedContactsFromMainR2(
                         appContext = appCtx,
                         accountEmail = accountEmail,
                         remoteHashHint = "",
                         remoteFileHint = ""
                     )
+                    if (!pullOk) {
+                        ContactsSyncWorker.enqueueImmediateCatchUp(appCtx)
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Boot/update contacts sync failed: ${e.message}")
+                ContactsSyncWorker.enqueueImmediateCatchUp(appCtx)
             } finally {
                 runCatching {
                     if (wakeLock?.isHeld == true) wakeLock.release()

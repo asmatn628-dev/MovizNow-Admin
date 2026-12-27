@@ -1,6 +1,7 @@
 package com.moviznow.admin.data.local
 
 import com.moviznow.admin.data.firebase.ChunkCodec
+import com.moviznow.admin.data.model.GoogleContactPerson
 import com.moviznow.admin.data.model.UserProfile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -125,12 +126,32 @@ object ContactsSnapshotManager {
         return "orders/${buildSuggestedFileName(generatedAtIso, versionHash)}"
     }
 
-    private fun normalizePhoneForSnapshot(raw: String?): String? {
+    fun normalizePhoneForSnapshot(raw: String?): String? {
         val std = ChunkCodec.standardizePhone(raw)
         if (std.isBlank()) return null
         val digits = std.filter { it.isDigit() }
         if (digits.length < 7 || digits.length > 16) return null
         return if (std.startsWith("+")) std else "+$digits"
+    }
+
+    fun snapshotPhoneKey(rawPhone: String?): String {
+        val key = ChunkCodec.phoneMatchKey(rawPhone)
+        if (key.isNotBlank()) return key
+        return rawPhone.orEmpty().filter { it.isDigit() }
+    }
+
+    fun isMovizNowAppOrWaFlowRecord(
+        uid: String,
+        role: String?,
+        status: String?,
+        expiryDate: String?
+    ): Boolean {
+        if (!uid.startsWith("gcontact_")) return true
+        val cleanStatus = status?.trim()?.lowercase(Locale.US).orEmpty()
+        val cleanRole = role?.trim()?.lowercase(Locale.US).orEmpty()
+        return (cleanStatus.isNotBlank() && cleanStatus != "unknown") ||
+            (cleanRole.isNotBlank() && cleanRole != "user") ||
+            !expiryDate.isNullOrBlank()
     }
 
     private fun appendJsonEscapedString(sb: StringBuilder, value: String) {
@@ -240,10 +261,35 @@ object ContactsSnapshotManager {
     fun buildFromUsers(
         users: List<UserProfile>,
         generatedAtIso: String = ChunkCodec.getNowUtcIso()
+    ): BuiltContactsSnapshot = buildMergedSnapshot(
+        users = users,
+        deviceContacts = null,
+        existingSnapshot = null,
+        phoneAccountSavedUaMap = emptyMap(),
+        generatedAtIso = generatedAtIso
+    )
+
+    fun buildMergedSnapshot(
+        users: List<UserProfile>,
+        deviceContacts: List<GoogleContactPerson>? = null,
+        existingSnapshot: BuiltContactsSnapshot? = null,
+        phoneAccountSavedUaMap: Map<String, String> = emptyMap(),
+        generatedAtIso: String = ChunkCodec.getNowUtcIso()
     ): BuiltContactsSnapshot {
         val nowMs = ChunkCodec.parseIsoTimestampMillis(generatedAtIso).takeIf { it > 0L }
             ?: System.currentTimeMillis()
+        val existingByUid = HashMap<String, CompactContactRecord>()
+        val existingByPhoneKey = HashMap<String, CompactContactRecord>()
+        existingSnapshot?.records?.forEach { rec ->
+            existingByUid[rec.uid] = rec
+            val pk = snapshotPhoneKey(rec.phone)
+            if (pk.isNotBlank() && !existingByPhoneKey.containsKey(pk)) {
+                existingByPhoneKey[pk] = rec
+            }
+        }
+
         val seenUids = hashSetOf<String>()
+        val seenPhoneKeys = hashSetOf<String>()
         val records = mutableListOf<CompactContactRecord>()
         var skippedNoPhone = 0
         var skippedInvalidPhone = 0
@@ -272,6 +318,8 @@ object ContactsSnapshotManager {
                 skippedInvalidPhone++
                 continue
             }
+            val phoneKey = snapshotPhoneKey(stdPhone)
+            if (phoneKey.isNotBlank()) seenPhoneKeys.add(phoneKey)
 
             val expiryDate = normalizeExpiryDate(u.expiryDate)
             val effStatus = computeEffectiveStatus(rawStatus, expiryDate, nowMs)
@@ -281,16 +329,39 @@ object ContactsSnapshotManager {
                 "pending" -> pending++
             }
 
-            val cleanName = ChunkCodec.stripOldContactPrefixesAndCity(u.displayName)
-                .ifBlank { stdPhone }
-            val cleanEmail = ChunkCodec.cleanContactEmail(u.email)
-            val cleanCity = ChunkCodec.cleanContactCity(u.city)
+            val existing = existingByUid[uid] ?: phoneKey.takeIf { it.isNotBlank() }?.let { existingByPhoneKey[it] }
+            val userUpdatedMs = (u.updatedAt?.trim()?.takeIf { it.isNotBlank() }
+                ?: u.createdAt.trim().takeIf { it.isNotBlank() })?.let {
+                ChunkCodec.parseIsoTimestampMillis(it)
+            } ?: 0L
+            val existingUpdatedMs = existing?.updatedAt?.let { ChunkCodec.parseIsoTimestampMillis(it) } ?: 0L
+            val keepExistingContactMeta = existing != null && existingUpdatedMs > userUpdatedMs
+
+            val cleanName = if (keepExistingContactMeta && !existing!!.name.isNullOrBlank()) {
+                ChunkCodec.stripOldContactPrefixesAndCity(existing.name).ifBlank {
+                    ChunkCodec.stripOldContactPrefixesAndCity(u.displayName).ifBlank { stdPhone }
+                }
+            } else {
+                ChunkCodec.stripOldContactPrefixesAndCity(u.displayName).ifBlank { stdPhone }
+            }
+            val cleanEmail = if (keepExistingContactMeta && !existing?.email.isNullOrBlank()) {
+                ChunkCodec.cleanContactEmail(existing?.email) ?: ChunkCodec.cleanContactEmail(u.email)
+            } else {
+                ChunkCodec.cleanContactEmail(u.email)
+            }
+            val cleanCity = if (keepExistingContactMeta && !existing?.city.isNullOrBlank()) {
+                ChunkCodec.cleanContactCity(existing?.city) ?: ChunkCodec.cleanContactCity(u.city)
+            } else {
+                ChunkCodec.cleanContactCity(u.city)
+            }
             val cleanRole = cleanText(u.role, 40).lowercase(Locale.US).ifBlank { "user" }
-            val cleanUpdatedAt = (u.updatedAt?.trim()?.takeIf { it.isNotBlank() }
-                ?: u.createdAt.trim().takeIf { it.isNotBlank() })?.let { rawTs ->
-                val ms = ChunkCodec.parseIsoTimestampMillis(rawTs)
-                if (ms > 0L) formatIsoUtc(ms) else rawTs.take(60)
-            } ?: DEFAULT_UPDATED_AT
+            val cleanUpdatedAt = when {
+                keepExistingContactMeta -> existing?.updatedAt ?: DEFAULT_UPDATED_AT
+                userUpdatedMs > 0L -> formatIsoUtc(userUpdatedMs)
+                else -> (u.updatedAt?.trim()?.takeIf { it.isNotBlank() }
+                    ?: u.createdAt.trim().takeIf { it.isNotBlank() })?.take(60)
+                    ?: DEFAULT_UPDATED_AT
+            }
 
             records.add(
                 CompactContactRecord(
@@ -309,9 +380,134 @@ object ContactsSnapshotManager {
             )
         }
 
+        // Step B: Merge ALL contacts from the selected Google Account (not just MovizNow-labeled users)
+        if (deviceContacts != null) {
+            for (person in deviceContacts) {
+                val cleanPersonName = ChunkCodec.stripOldContactPrefixesAndCity(person.displayName)
+                val cleanPersonEmail = person.emailAddresses.firstNotNullOfOrNull { ChunkCodec.cleanContactEmail(it) }
+                val cleanPersonCity = ChunkCodec.cleanContactCity(person.city)
+
+                for (rawPhone in person.phoneNumbers) {
+                    val stdPhone = normalizePhoneForSnapshot(rawPhone) ?: continue
+                    val phoneKey = snapshotPhoneKey(stdPhone)
+                    if (phoneKey.isBlank() || !seenPhoneKeys.add(phoneKey)) continue
+
+                    val digits = stdPhone.filter { it.isDigit() }
+                    val existing = existingByPhoneKey[phoneKey]
+                    val candidateUid = when {
+                        existing != null && (existing.uid.startsWith("waflow_") || existing.uid.startsWith("gcontact_")) -> existing.uid
+                        else -> "gcontact_$digits"
+                    }
+                    if (!seenUids.add(candidateUid)) continue
+
+                    val existingMs = existing?.updatedAt?.let { ChunkCodec.parseIsoTimestampMillis(it) } ?: 0L
+                    val savedPhoneMs = maxOf(
+                        existing?.uid?.let { ChunkCodec.parseIsoTimestampMillis(phoneAccountSavedUaMap[it]) } ?: 0L,
+                        ChunkCodec.parseIsoTimestampMillis(phoneAccountSavedUaMap[candidateUid]),
+                        if (digits.length >= 7) ChunkCodec.parseIsoTimestampMillis(phoneAccountSavedUaMap["p:$digits"]) else 0L
+                    )
+                    // If existing R2 record has an unapplied remote update newer than what this phone last saved,
+                    // preserve R2's values so local scan never clobbers a pending WaFlow edit.
+                    val hasUnappliedRemoteEdit = existing != null && existingMs > 0L && (savedPhoneMs <= 0L || existingMs > savedPhoneMs)
+
+                    val resolvedName = if (hasUnappliedRemoteEdit && existing != null) {
+                        existing.name.ifBlank { cleanPersonName }.ifBlank { stdPhone }
+                    } else {
+                        cleanPersonName.ifBlank {
+                            existing?.name.orEmpty().ifBlank {
+                                cleanPersonEmail?.substringBefore("@")?.trim().orEmpty()
+                            }
+                        }.ifBlank { stdPhone }
+                    }
+                    val resolvedEmail = if (hasUnappliedRemoteEdit && existing != null) {
+                        existing.email ?: cleanPersonEmail
+                    } else {
+                        cleanPersonEmail ?: existing?.email
+                    }
+                    val resolvedCity = if (hasUnappliedRemoteEdit && existing != null) {
+                        existing.city ?: cleanPersonCity
+                    } else {
+                        cleanPersonCity ?: existing?.city
+                    }
+                    val resolvedRole = existing?.role?.ifBlank { "user" } ?: "user"
+                    val resolvedStatus = existing?.status?.ifBlank { "unknown" } ?: "unknown"
+                    val resolvedExpiry = existing?.expiryDate
+                    val resolvedEffStatus = existing?.effectiveStatus?.ifBlank {
+                        computeEffectiveStatus(resolvedStatus, resolvedExpiry, nowMs)
+                    } ?: computeEffectiveStatus(resolvedStatus, resolvedExpiry, nowMs)
+                    val resolvedIsUm = existing?.isUserManager == true
+
+                    when (resolvedEffStatus) {
+                        "active" -> active++
+                        "expired" -> expired++
+                        "pending" -> pending++
+                    }
+
+                    val changedVsExisting = existing == null ||
+                        existing.name != resolvedName ||
+                        existing.phone != stdPhone ||
+                        existing.email.orEmpty() != resolvedEmail.orEmpty() ||
+                        existing.city.orEmpty() != resolvedCity.orEmpty()
+                    val resolvedUpdatedAt = when {
+                        hasUnappliedRemoteEdit && existing != null -> existing.updatedAt ?: DEFAULT_UPDATED_AT
+                        existing != null && !changedVsExisting -> existing.updatedAt ?: DEFAULT_UPDATED_AT
+                        else -> generatedAtIso
+                    }
+
+                    records.add(
+                        CompactContactRecord(
+                            uid = candidateUid,
+                            name = resolvedName,
+                            phone = stdPhone,
+                            email = resolvedEmail,
+                            city = resolvedCity,
+                            role = resolvedRole,
+                            status = resolvedStatus,
+                            effectiveStatus = resolvedEffStatus,
+                            expiryDate = resolvedExpiry,
+                            isUserManager = resolvedIsUm,
+                            updatedAt = resolvedUpdatedAt
+                        )
+                    )
+                }
+            }
+        }
+
+        // Step C: Retain existing WaFlow contacts always, and retain existing Google-account contacts
+        // when deviceContacts wasn't scanned (e.g. missing permission) or wasn't yet saved on this phone.
+        if (existingSnapshot != null) {
+            for (existing in existingSnapshot.records) {
+                val phoneKey = snapshotPhoneKey(existing.phone)
+                if (existing.uid in seenUids || (phoneKey.isNotBlank() && phoneKey in seenPhoneKeys)) {
+                    continue
+                }
+                val isWaflow = existing.uid.startsWith("waflow_")
+                val isGcontact = existing.uid.startsWith("gcontact_")
+                val digits = existing.phone.filter { it.isDigit() }
+                val existingMs = ChunkCodec.parseIsoTimestampMillis(existing.updatedAt)
+                val savedPhoneMs = maxOf(
+                    ChunkCodec.parseIsoTimestampMillis(phoneAccountSavedUaMap[existing.uid]),
+                    if (digits.length >= 7) ChunkCodec.parseIsoTimestampMillis(phoneAccountSavedUaMap["p:$digits"]) else 0L
+                )
+                val unappliedRemote = existingMs > 0L && (savedPhoneMs <= 0L || existingMs > savedPhoneMs)
+                val keepRecord = isWaflow ||
+                    (isGcontact && (deviceContacts.isNullOrEmpty() || unappliedRemote))
+                if (!keepRecord) continue
+
+                seenUids.add(existing.uid)
+                if (phoneKey.isNotBlank()) seenPhoneKeys.add(phoneKey)
+                when (existing.effectiveStatus) {
+                    "active" -> active++
+                    "expired" -> expired++
+                    "pending" -> pending++
+                }
+                records.add(existing)
+            }
+        }
+
         records.sortBy { it.uid }
         val stats = SnapshotStats(
-            totalUsers = users.size,
+            totalUsers = maxOf(users.size, records.size),
             totalWithPhone = records.size,
             skippedNoPhone = skippedNoPhone,
             skippedInvalidPhone = skippedInvalidPhone,

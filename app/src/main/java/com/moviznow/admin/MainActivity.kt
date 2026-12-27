@@ -319,6 +319,9 @@ fun MovizNowAdminRoot(
                         lastBackgroundedAtMs = 0L
                     }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    vm.onAppForegrounded()
+                }
                 else -> Unit
             }
         }
