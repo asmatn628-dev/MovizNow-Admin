@@ -3,8 +3,12 @@ package com.moviznow.admin.ui.components
 import android.Manifest
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -3437,6 +3441,49 @@ fun GoogleContactsCompareModal(
                                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Sync WaFlow Now", fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
+
+                                if (state.isContactsBridgeEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    val pm = remember(context) {
+                                        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                    }
+                                    val isIgnoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                    if (!isIgnoringBattery) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Allow unrestricted battery so WaFlow updates save instantly even when the app is closed.",
+                                                color = MovizColors.Amber,
+                                                fontSize = 10.sp,
+                                                lineHeight = 14.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                                data = Uri.parse("package:${context.packageName}")
+                                                            }
+                                                        )
+                                                    }.onFailure {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.height(32.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Allow", fontSize = 10.sp, maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
 
