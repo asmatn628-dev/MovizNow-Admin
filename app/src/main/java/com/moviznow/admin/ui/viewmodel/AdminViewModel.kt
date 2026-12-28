@@ -70,8 +70,6 @@ import com.moviznow.admin.data.model.WhatsAppLookupResult
 import com.moviznow.admin.data.model.YoutubeTrailerOption
 import com.moviznow.admin.data.remote.ApiClient
 import com.moviznow.admin.data.repository.AdminRepository
-import com.moviznow.admin.data.service.AdminFirebaseMessagingService
-import com.moviznow.admin.data.service.ContactsSyncWorker
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +84,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -172,12 +169,7 @@ data class AdminUiState(
     val contactsJsonCount: Int = 0,
     val contactsJsonBytes: Int = 0,
     val contactsJsonUpdatedAt: String = "",
-    val contactsR2VersionHash: String = "",
-    val contactsR2FileKey: String = "",
-    val contactsR2UpdatedAt: String = "",
     val contactsSavedAccountVersions: Map<String, String> = emptyMap(),
-    val isPushingContactsJson: Boolean = false,
-    val isPullingContactsJson: Boolean = false,
     val isSavingAllContactsFromJson: Boolean = false,
 
     val contentList: List<ContentItem> = emptyList(),
@@ -545,8 +537,6 @@ class AdminViewModel(
 
     private var pendingOrderDeepLink: OrderDeepLinkRequest? = null
     private var lastProcessedDeepLinkKey: String? = null
-    @Volatile
-    private var lastForegroundContactsSyncMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -1196,16 +1186,7 @@ class AdminViewModel(
                         hasContactsPermission = hasContactsPerm
                     )
                 }
-                if (LocalAdminCache.isContactsBridgeEnabled()) {
-                    LocalAdminCache.appContextOrNull()?.let { ContactsSyncWorker.syncPeriodicSchedule(it, true) }
-                    viewModelScope.launch(Dispatchers.IO) {
-                        syncBridgeRegistrationSilently(savedAcc)
-                        catchUpContactsBridgeDeltasInternal(manual = false)
-                        rebuildContactsJsonFromUsersInternal(users, autoPushR2 = true)
-                    }
-                } else {
-                    rebuildContactsJsonFromUsers(users, autoPushR2 = !cacheOnly)
-                }
+                rebuildContactsJsonFromUsers(users)
                 if (isManualRefresh) {
                     val cChunks = catalogDelta?.fetchedChunks ?: 0
                     val uUpd = usersDelta?.updatedCount ?: 0
@@ -1215,6 +1196,9 @@ class AdminViewModel(
                     autoSyncUserContactsSilently(usersDelta.updatedUsers)
                 } else if (catalogDelta != null && !catalogDelta.fromCache && catalogDelta.fetchedChunks > 0) {
                     autoSyncContactsDiffSilently(users)
+                }
+                if (!cacheOnly && LocalAdminCache.isContactsBridgeEnabled()) {
+                    syncBridgeRegistrationSilently(savedAcc)
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isCheckingAuth = false, isLoading = false, isRefreshing = false) }
@@ -1501,7 +1485,7 @@ class AdminViewModel(
                         showToast(if (forceFull) "All ${mergedUsers.size} users reloaded" else "Users synced (${delta.updatedCount} updated, ${delta.deletedCount} removed)")
                     }
                     if (!delta.fromCache) {
-                        rebuildContactsJsonFromUsers(mergedUsers, autoPushR2 = true)
+                        rebuildContactsJsonFromUsers(mergedUsers)
                     }
                     if (!delta.fromCache && delta.updatedUsers.isNotEmpty()) {
                         autoSyncUserContactsSilently(delta.updatedUsers)
@@ -3015,98 +2999,25 @@ class AdminViewModel(
                 contactsJsonCount = vState.count,
                 contactsJsonBytes = vState.bytes,
                 contactsJsonUpdatedAt = vState.generatedAt,
-                contactsR2VersionHash = vState.r2VersionHash,
-                contactsR2FileKey = vState.r2FileKey,
-                contactsR2UpdatedAt = vState.r2UpdatedAt,
                 contactsSavedAccountVersions = vState.savedAccountVersions
             )
         }
     }
 
-    fun onAppForegrounded(force: Boolean = false) {
-        if (_uiState.value.currentAdmin == null) return
-        val ctx = LocalAdminCache.appContextOrNull() ?: return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastForegroundContactsSyncMs < 20_000L) return
-        lastForegroundContactsSyncMs = now
-
+    private fun rebuildContactsJsonFromUsers(
+        targetUsers: List<UserProfile> = _uiState.value.users
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val hasPerm = LocalContactsManager.hasContactsPermission(ctx)
-                val savedAcc = LocalAdminCache.loadSelectedContactsAccount()
-                val discovered = LocalContactsManager.discoverGoogleAccounts(ctx, savedAcc)
-                val effectiveAcc = LocalContactsManager.resolveEffectiveGoogleAccount(ctx, savedAcc)
-                if (effectiveAcc != savedAcc) {
-                    LocalAdminCache.saveSelectedContactsAccount(effectiveAcc)
-                }
-                _uiState.update {
-                    it.copy(
-                        selectedContactsAccount = effectiveAcc,
-                        availableContactsAccounts = discovered,
-                        hasContactsPermission = hasPerm,
-                        isContactsBridgeEnabled = LocalAdminCache.isContactsBridgeEnabled(),
-                        lastContactsBridgeSyncAt = LocalAdminCache.loadLastContactsBridgeDeltaAt()
-                    )
-                }
-                if (LocalAdminCache.isContactsBridgeEnabled() && hasPerm) {
-                    ContactsSyncWorker.syncPeriodicSchedule(ctx, true)
-                    syncBridgeRegistrationSilently(effectiveAcc)
-                    catchUpContactsBridgeDeltasInternal(manual = false)
-                    val currUsers = _uiState.value.users
-                    if (currUsers.isNotEmpty() || !LocalAdminCache.loadContactsSnapshotJson().isNullOrBlank()) {
-                        rebuildContactsJsonFromUsersInternal(currUsers, autoPushR2 = true)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun rebuildContactsJsonFromUsers(
-        targetUsers: List<UserProfile> = _uiState.value.users,
-        autoPushR2: Boolean = false
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            rebuildContactsJsonFromUsersInternal(targetUsers = targetUsers, autoPushR2 = autoPushR2)
-        }
-    }
-
-    private suspend fun rebuildContactsJsonFromUsersInternal(
-        targetUsers: List<UserProfile> = _uiState.value.users,
-        autoPushR2: Boolean = false
-    ) {
-        runCatching {
-            val ctx = LocalAdminCache.appContextOrNull()
-            val hasPerm = ctx != null && LocalContactsManager.hasContactsPermission(ctx)
-            val accountEmail = if (ctx != null) {
-                LocalContactsManager.resolveEffectiveGoogleAccount(ctx, _uiState.value.selectedContactsAccount)
-            } else {
-                _uiState.value.selectedContactsAccount
-            }
-            val deviceContacts = if (hasPerm && ctx != null) {
-                LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).getOrNull()
-            } else {
-                null
-            }
-
-            var shouldPushR2 = false
-            AdminFirebaseMessagingService.contactsSyncMutex.withLock {
                 val prevState = LocalAdminCache.loadContactsVersionState()
-                val existingSnapshot = LocalAdminCache.loadContactsSnapshotJson()?.let {
-                    ContactsSnapshotManager.parseAnyContactsJson(it)
-                }
-                if (targetUsers.isEmpty() && existingSnapshot != null && deviceContacts.isNullOrEmpty()) {
+                val hasSnapshotFile = !LocalAdminCache.loadContactsSnapshotJson().isNullOrBlank()
+                if (targetUsers.isEmpty() && hasSnapshotFile) {
                     applyContactsVersionStateToUi(prevState)
-                    return@withLock
+                    return@runCatching
                 }
-                val savedUaMap = LocalAdminCache.loadContactsUpdatedAtMap(accountEmail)
-                val built = ContactsSnapshotManager.buildMergedSnapshot(
-                    users = targetUsers,
-                    deviceContacts = deviceContacts,
-                    existingSnapshot = existingSnapshot,
-                    phoneAccountSavedUaMap = savedUaMap
-                )
+                val built = ContactsSnapshotManager.buildFromUsers(targetUsers)
                 val hashChanged = built.versionHash != prevState.versionHash
-                if (hashChanged || existingSnapshot == null) {
+                if (hashChanged || !hasSnapshotFile) {
                     LocalAdminCache.saveContactsSnapshotJson(built.compactJson)
                     val nextState = prevState.copy(
                         versionHash = built.versionHash,
@@ -3119,170 +3030,6 @@ class AdminViewModel(
                 } else {
                     applyContactsVersionStateToUi(prevState)
                 }
-                shouldPushR2 = autoPushR2 && built.records.isNotEmpty() && built.versionHash != prevState.r2VersionHash
-            }
-            if (shouldPushR2) {
-                pushContactsJsonInternal(force = false, silent = true)
-            }
-        }
-    }
-
-    private suspend fun pushContactsJsonInternal(force: Boolean, silent: Boolean) {
-        if (!silent) {
-            _uiState.update { it.copy(isPushingContactsJson = true) }
-        }
-        try {
-            val usersSnapshot = _uiState.value.users
-            var rawJson = LocalAdminCache.loadContactsSnapshotJson()
-            var built = rawJson?.let { ContactsSnapshotManager.parseAnyContactsJson(it) }
-            val ctx = LocalAdminCache.appContextOrNull()
-            val accountEmail = if (ctx != null) {
-                LocalContactsManager.resolveEffectiveGoogleAccount(ctx, _uiState.value.selectedContactsAccount)
-            } else {
-                _uiState.value.selectedContactsAccount
-            }
-            val deviceContacts = if (ctx != null && LocalContactsManager.hasContactsPermission(ctx)) {
-                LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).getOrNull()
-            } else {
-                null
-            }
-            if (usersSnapshot.isNotEmpty() || !deviceContacts.isNullOrEmpty()) {
-                val merged = ContactsSnapshotManager.buildMergedSnapshot(
-                    users = usersSnapshot,
-                    deviceContacts = deviceContacts,
-                    existingSnapshot = built,
-                    phoneAccountSavedUaMap = LocalAdminCache.loadContactsUpdatedAtMap(accountEmail)
-                )
-                if (built == null || merged.versionHash != built.versionHash) {
-                    built = merged
-                    LocalAdminCache.saveContactsSnapshotJson(merged.compactJson)
-                    val prev = LocalAdminCache.loadContactsVersionState()
-                    val updated = prev.copy(
-                        versionHash = merged.versionHash,
-                        count = merged.records.size,
-                        bytes = merged.byteSize,
-                        generatedAt = merged.generatedAt
-                    )
-                    LocalAdminCache.saveContactsVersionState(updated)
-                    applyContactsVersionStateToUi(updated)
-                    rawJson = merged.compactJson
-                }
-            }
-            if (rawJson.isNullOrBlank() || built == null) {
-                if (!silent) showToast("No contacts snapshot ready to push")
-                return
-            }
-
-            val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank { getFirebaseIdToken(forceRefresh = true) }
-            if (idToken.isBlank()) {
-                if (!silent) showToast("Sign in as admin to push contacts JSON to R2")
-                return
-            }
-
-            val (pushJson, _) = executeWithTokenRefresh(idToken) { tok ->
-                ApiClient.pushContactsSnapshot(tok, rawJson, force).getOrThrow()
-            }
-            val fileKey = pushJson.optString("fileKey").trim()
-            val versionHash = pushJson.optString("versionHash").trim().ifBlank { built.versionHash }
-            val generatedAt = pushJson.optString("generatedAt").trim().ifBlank { built.generatedAt }
-            val serverMergedCompact = pushJson.optJSONObject("compact")
-                ?.let { ContactsSnapshotManager.parseAnyContactsJson(it.toString()) }
-            val serverMergedNewer = serverMergedCompact != null && versionHash != built.versionHash
-            val effectiveLocal = if (serverMergedNewer) (serverMergedCompact ?: built) else built
-            if (serverMergedNewer) {
-                LocalAdminCache.saveContactsSnapshotJson(effectiveLocal.compactJson)
-            }
-            val prev = LocalAdminCache.loadContactsVersionState()
-            val nextState = prev.copy(
-                versionHash = effectiveLocal.versionHash,
-                count = effectiveLocal.records.size,
-                bytes = effectiveLocal.byteSize,
-                generatedAt = effectiveLocal.generatedAt,
-                r2FileKey = fileKey.ifBlank { prev.r2FileKey },
-                r2VersionHash = versionHash,
-                r2UpdatedAt = generatedAt
-            )
-            LocalAdminCache.saveContactsVersionState(nextState)
-            applyContactsVersionStateToUi(nextState)
-            if (serverMergedNewer && LocalAdminCache.isContactsBridgeEnabled()) {
-                catchUpContactsBridgeDeltas(manual = false)
-            }
-            if (!silent) {
-                val unchanged = pushJson.optBoolean("unchanged", false)
-                showToast(
-                    if (unchanged) "Contacts JSON already up to date in R2 ($versionHash)"
-                    else if (serverMergedNewer) "Synced & merged ${effectiveLocal.records.size} contacts ($versionHash) with R2"
-                    else "Pushed ${effectiveLocal.records.size} contacts ($versionHash) to R2"
-                )
-            }
-        } catch (e: Exception) {
-            if (!silent) showToast("R2 Contacts push failed: ${e.message}")
-        } finally {
-            if (!silent) {
-                _uiState.update { it.copy(isPushingContactsJson = false) }
-            }
-        }
-    }
-
-    fun pushContactsJsonToR2(force: Boolean = false) {
-        if (_uiState.value.isPushingContactsJson) return
-        viewModelScope.launch(Dispatchers.IO) {
-            pushContactsJsonInternal(force = force, silent = false)
-        }
-    }
-
-    fun pullContactsJsonFromR2() {
-        if (_uiState.value.isPullingContactsJson) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isPullingContactsJson = true) }
-            try {
-                val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank { getFirebaseIdToken(forceRefresh = true) }
-                if (idToken.isBlank()) {
-                    showToast("Sign in as admin to pull contacts JSON from R2")
-                    return@launch
-                }
-                val (resJson, _) = executeWithTokenRefresh(idToken) { tok ->
-                    ApiClient.fetchContactsSnapshot(tok, fresh = true).getOrThrow()
-                }
-                if (!resJson.optBoolean("exists", false)) {
-                    showToast("No saved contacts JSON found in R2 yet")
-                    return@launch
-                }
-                val compactObj = resJson.optJSONObject("compact")
-                if (compactObj == null) {
-                    showToast("R2 contacts payload was empty")
-                    return@launch
-                }
-                val parsed = ContactsSnapshotManager.parseAnyContactsJson(compactObj.toString())
-                if (parsed == null) {
-                    showToast("Invalid contacts JSON received from R2")
-                    return@launch
-                }
-                LocalAdminCache.saveContactsSnapshotJson(parsed.compactJson)
-                val manifest = resJson.optJSONObject("manifest")
-                val fileKey = resJson.optString("fileKey").ifBlank { manifest?.optString("f").orEmpty() }
-                val r2Hash = manifest?.optString("h").orEmpty().ifBlank { parsed.versionHash }
-                val r2Updated = manifest?.optString("t").orEmpty().ifBlank { parsed.generatedAt }
-                val prev = LocalAdminCache.loadContactsVersionState()
-                val nextState = prev.copy(
-                    versionHash = parsed.versionHash,
-                    count = parsed.records.size,
-                    bytes = parsed.byteSize,
-                    generatedAt = parsed.generatedAt,
-                    r2FileKey = fileKey.ifBlank { prev.r2FileKey },
-                    r2VersionHash = r2Hash,
-                    r2UpdatedAt = r2Updated
-                )
-                LocalAdminCache.saveContactsVersionState(nextState)
-                applyContactsVersionStateToUi(nextState)
-                if (LocalAdminCache.isContactsBridgeEnabled()) {
-                    catchUpContactsBridgeDeltas(manual = false)
-                }
-                showToast("Pulled ${parsed.records.size} contacts (${parsed.versionHash}) from R2")
-            } catch (e: Exception) {
-                showToast("Pull R2 contacts failed: ${e.message}")
-            } finally {
-                _uiState.update { it.copy(isPullingContactsJson = false) }
             }
         }
     }
@@ -3385,6 +3132,7 @@ class AdminViewModel(
                 var created = 0
                 var updated = 0
                 var alreadySynced = 0
+                var cleaned = 0
                 var failed = 0
                 val total = targetUsers.size
                 _uiState.update { it.copy(contactsSyncProgress = 0 to total) }
@@ -3400,19 +3148,7 @@ class AdminViewModel(
                             alreadySynced++
                             return@forEachIndexed
                         }
-                        val isManagedRecord = ContactsSnapshotManager.isMovizNowAppOrWaFlowRecord(
-                            uid = u.uid,
-                            role = u.role,
-                            status = u.status,
-                            expiryDate = u.expiryDate
-                        ) || LocalContactsManager.isMovizNowManagedContact(matched)
-                        val groupId = if (!isManagedRecord) {
-                            null
-                        } else if (matched == null) {
-                            createdGroupId
-                        } else {
-                            modifiedGroupId
-                        }
+                        val groupId = if (matched == null) createdGroupId else modifiedGroupId
                         val res = LocalContactsManager.upsertLocalGoogleContact(
                             context = ctx,
                             accountEmail = targetAccount,
@@ -3431,6 +3167,29 @@ class AdminViewModel(
                             if (matched == null) created++ else updated++
                         } else {
                             failed++
+                        }
+                    }
+
+                    // Clean MovizNow metadata (keeping Name & City) from contacts not linked to any profile
+                    val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(targetUsers.map { it.phone })
+                    if (linkedPhoneKeys.isNotEmpty() && existingContacts.isNotEmpty()) {
+                        for (person in existingContacts) {
+                            if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) continue
+                            if (!LocalContactsManager.hasMovizNowMetadata(person) &&
+                                !LocalContactsManager.hasMovizNowGroupLabel(person)
+                            ) {
+                                continue
+                            }
+                            val clearRes = LocalContactsManager.clearMovizNowMetadataFromContact(
+                                context = ctx,
+                                accountEmail = targetAccount,
+                                existing = person
+                            )
+                            if (clearRes.isSuccess) {
+                                if (clearRes.getOrNull() == true) cleaned++
+                            } else {
+                                failed++
+                            }
                         }
                     }
                 }
@@ -3460,6 +3219,7 @@ class AdminViewModel(
 
                 showToast(
                     "Saved to $targetLabel: $created new, $updated updated, $alreadySynced unchanged" +
+                        (if (cleaned > 0) ", $cleaned cleaned" else "") +
                         (if (failed > 0) ", $failed failed" else "")
                 )
                 compareGoogleContacts()
@@ -3516,14 +3276,11 @@ class AdminViewModel(
                     contactsJsonCount = versionState.count,
                     contactsJsonBytes = versionState.bytes,
                     contactsJsonUpdatedAt = versionState.generatedAt,
-                    contactsR2VersionHash = versionState.r2VersionHash,
-                    contactsR2FileKey = versionState.r2FileKey,
-                    contactsR2UpdatedAt = versionState.r2UpdatedAt,
                     contactsSavedAccountVersions = versionState.savedAccountVersions
                 )
             }
             if (_uiState.value.users.isNotEmpty() && versionState.versionHash.isBlank()) {
-                rebuildContactsJsonFromUsers(_uiState.value.users, autoPushR2 = false)
+                rebuildContactsJsonFromUsers(_uiState.value.users)
             }
         }
     }
@@ -3549,7 +3306,6 @@ class AdminViewModel(
             viewModelScope.launch(Dispatchers.IO) {
                 syncBridgeRegistrationSilently(clean)
             }
-            catchUpContactsBridgeDeltas(manual = false)
         }
         showToast("Contacts target set to ${LocalContactsManager.formatTargetAccountLabel(clean)}")
     }
@@ -3563,7 +3319,6 @@ class AdminViewModel(
         }
         LocalAdminCache.saveContactsBridgeEnabled(enabled)
         _uiState.update { it.copy(isContactsBridgeEnabled = enabled) }
-        ctx?.let { ContactsSyncWorker.syncPeriodicSchedule(it, enabled) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val user = MovizNowFirebase.auth.currentUser
@@ -3592,10 +3347,6 @@ class AdminViewModel(
                         if (enabled) "Live Contacts Bridge enabled for $targetLabel"
                         else "Live Contacts Bridge disabled on this phone"
                     )
-                    if (enabled) {
-                        catchUpContactsBridgeDeltasInternal(manual = false)
-                        rebuildContactsJsonFromUsersInternal(_uiState.value.users, autoPushR2 = true)
-                    }
                 } else {
                     showToast("Bridge registration failed: ${regRes.exceptionOrNull()?.message}")
                 }
@@ -3606,277 +3357,32 @@ class AdminViewModel(
     }
 
     fun syncWaFlowBridgeNow() {
-        val ctx = LocalAdminCache.appContextOrNull() ?: return
-        if (!LocalContactsManager.hasContactsPermission(ctx)) {
-            showToast("Grant Contacts permission first")
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            catchUpContactsBridgeDeltasInternal(manual = true)
-            rebuildContactsJsonFromUsersInternal(_uiState.value.users, autoPushR2 = true)
-            if (_uiState.value.googleContactComparisons.isNotEmpty()) {
-                compareGoogleContacts(_uiState.value.users)
+        val accountEmail = _uiState.value.selectedContactsAccount
+        if (LocalAdminCache.isContactsBridgeEnabled()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                syncBridgeRegistrationSilently(accountEmail)
             }
         }
-    }
-
-    fun catchUpContactsBridgeDeltas(manual: Boolean = false) {
-        val ctx = LocalAdminCache.appContextOrNull() ?: return
-        if (!manual && !LocalAdminCache.isContactsBridgeEnabled()) return
-        if (!LocalContactsManager.hasContactsPermission(ctx)) {
-            if (manual) showToast("Grant Contacts permission first")
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            catchUpContactsBridgeDeltasInternal(manual = manual)
-        }
-    }
-
-    private suspend fun catchUpContactsBridgeDeltasInternal(manual: Boolean = false) {
-        val ctx = LocalAdminCache.appContextOrNull() ?: return
-        if (!manual && !LocalAdminCache.isContactsBridgeEnabled()) return
-        if (!LocalContactsManager.hasContactsPermission(ctx)) {
-            if (manual) showToast("Grant Contacts permission first")
-            return
-        }
-        AdminFirebaseMessagingService.contactsSyncMutex.withLock {
-            runCatching {
-                val user = MovizNowFirebase.auth.currentUser ?: run {
-                    if (manual) showToast("Sign in as admin to sync contacts")
-                    return@runCatching
-                }
-                val idToken = runCatching { Tasks.await(user.getIdToken(false)).token }.getOrNull().orEmpty()
-                if (idToken.isBlank()) return@runCatching
-
-                // 1) Lightweight R2 version check before downloading the full contacts JSON
-                val versionRes = ApiClient.fetchContactsVersion(idToken = idToken, fresh = true).getOrNull()
-                    ?: run {
-                        if (manual) showToast("Could not check R2 contacts version")
-                        return@runCatching
-                    }
-                if (!versionRes.optBoolean("exists", false)) {
-                    if (manual) showToast("No contacts JSON found in R2 yet")
-                    return@runCatching
-                }
-                val remoteManifest = versionRes.optJSONObject("manifest")
-                val remoteFile = remoteManifest?.optString("f").orEmpty().trim()
-                val remoteHash = remoteManifest?.optString("h").orEmpty().trim()
-                val remoteUpdatedAt = remoteManifest?.optString("t").orEmpty().trim()
-
-                val accountEmail = LocalContactsManager.resolveEffectiveGoogleAccount(
-                    context = ctx,
-                    preferredAccount = _uiState.value.selectedContactsAccount
-                )
-                val accountKey = accountEmail.trim().lowercase(Locale.US)
-                val localState = LocalAdminCache.loadContactsVersionState()
-                val localUaMap = LocalAdminCache.loadContactsUpdatedAtMap(accountEmail).toMutableMap()
-                val accountSavedHash = localState.savedAccountVersions[accountKey].orEmpty()
-                val versionMatchesAccount =
-                    remoteHash.isNotBlank() &&
-                        remoteHash == localState.r2VersionHash &&
-                        accountSavedHash == remoteHash
-                if (versionMatchesAccount && localUaMap.isNotEmpty() && !manual) {
-                    return@runCatching
-                }
-
-                // 2) R2 version is newer for this phone account (or first sync / manual check): pull the main contacts JSON
-                val snapshotRes = ApiClient.fetchContactsSnapshot(idToken = idToken, fresh = true).getOrNull()
-                    ?: run {
-                        if (manual) showToast("Could not fetch main contacts JSON from R2")
-                        return@runCatching
-                    }
-                if (!snapshotRes.optBoolean("exists", false)) {
-                    if (manual) showToast("No contacts JSON found in R2 yet")
-                    return@runCatching
-                }
-                val compactObj = snapshotRes.optJSONObject("compact") ?: return@runCatching
-                val parsed = ContactsSnapshotManager.parseAnyContactsJson(compactObj.toString()) ?: return@runCatching
-                val finalManifest = snapshotRes.optJSONObject("manifest")
-                val finalFileKey = snapshotRes.optString("fileKey")
-                    .ifBlank { finalManifest?.optString("f").orEmpty() }
-                    .ifBlank { remoteFile }
-                val finalHash = finalManifest?.optString("h").orEmpty()
-                    .ifBlank { remoteHash }
-                    .ifBlank { parsed.versionHash }
-                val finalUpdatedAt = finalManifest?.optString("t").orEmpty()
-                    .ifBlank { remoteUpdatedAt }
-                    .ifBlank { parsed.generatedAt }
-
-                // 3) Check each contact's `ua` (updatedAt) against this account's local map and update ONLY new/newer contacts
-                val targetLabel = LocalContactsManager.formatTargetAccountLabel(accountEmail)
-                var createdGroupId: Long? = null
-                var modifiedGroupId: Long? = null
-                var newestIso = LocalAdminCache.loadLastContactsBridgeDeltaAt()
-                var newestMs = ChunkCodec.parseIsoTimestampMillis(newestIso)
-                var appliedCount = 0
-                var failedCount = 0
-                var skippedUnchanged = 0
-                var mapChanged = false
-
-                // Lazily load existing phone contacts only if we actually have updated records
-                val toApply = parsed.records.filter { rec ->
-                    val recUa = rec.updatedAt?.takeIf { it.isNotBlank() } ?: ContactsSnapshotManager.DEFAULT_UPDATED_AT
-                    val remoteMs = ChunkCodec.parseIsoTimestampMillis(recUa)
-                    val digits = rec.phone.filter { it.isDigit() }
-                    val localMs = maxOf(
-                        ChunkCodec.parseIsoTimestampMillis(localUaMap[rec.uid]),
-                        if (digits.length >= 7) ChunkCodec.parseIsoTimestampMillis(localUaMap["p:$digits"]) else 0L
-                    )
-                    if (localMs > 0L && remoteMs > 0L && remoteMs <= localMs) {
-                        skippedUnchanged++
-                        false
-                    } else {
-                        true
-                    }
-                }
-
-                if (toApply.isNotEmpty()) {
-                    val existingContacts = LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail)
-                        .getOrElse { emptyList() }
-                    for (rec in toApply) {
-                        val stdPhone = ChunkCodec.standardizePhone(rec.phone)
-                        if (stdPhone.isBlank()) continue
-                        val recUa = rec.updatedAt?.takeIf { it.isNotBlank() } ?: ContactsSnapshotManager.DEFAULT_UPDATED_AT
-                        val recMs = ChunkCodec.parseIsoTimestampMillis(recUa)
-                        val digits = stdPhone.filter { it.isDigit() }
-
-                        val matched = LocalContactsManager.pickBestMatchingContact(existingContacts, stdPhone)
-
-                        val userProfile = UserProfile(
-                            uid = rec.uid,
-                            email = rec.email.orEmpty(),
-                            displayName = rec.name,
-                            role = rec.role,
-                            status = rec.status,
-                            phone = stdPhone,
-                            city = rec.city,
-                            expiryDate = rec.expiryDate,
-                            updatedAt = recUa,
-                            isUserManager = rec.isUserManager
-                        )
-                        val fields = buildUserContactFields(userProfile, matched)
-                        if (matched != null && computeContactDiffs(matched, fields).isEmpty()) {
-                            if (rec.uid.isNotBlank()) { localUaMap[rec.uid] = recUa; mapChanged = true }
-                            if (digits.length >= 7) { localUaMap["p:$digits"] = recUa; mapChanged = true }
-                            if (recMs > newestMs) { newestMs = recMs; newestIso = recUa }
-                            continue
-                        }
-
-                        val isManagedRecord = ContactsSnapshotManager.isMovizNowAppOrWaFlowRecord(
-                            uid = rec.uid,
-                            role = rec.role,
-                            status = rec.status,
-                            expiryDate = rec.expiryDate
-                        ) || LocalContactsManager.isMovizNowManagedContact(matched)
-
-                        val groupId = if (!isManagedRecord) {
-                            null
-                        } else if (matched == null) {
-                            createdGroupId ?: LocalContactsManager.getOrCreateLocalContactGroup(
-                                ctx,
-                                LocalContactsManager.GROUP_CREATED_BY_MOVIZNOW,
-                                accountEmail
-                            ).also { createdGroupId = it }
-                        } else {
-                            modifiedGroupId ?: LocalContactsManager.getOrCreateLocalContactGroup(
-                                ctx,
-                                LocalContactsManager.GROUP_MODIFIED_BY_MOVIZNOW,
-                                accountEmail
-                            ).also { modifiedGroupId = it }
-                        }
-                        val upRes = LocalContactsManager.upsertLocalGoogleContact(
-                            context = ctx,
-                            accountEmail = accountEmail,
-                            existing = matched,
-                            formattedName = fields.name,
-                            phone = stdPhone,
-                            email = fields.email,
-                            note = fields.note,
-                            groupId = groupId,
-                            city = fields.city,
-                            roleTitle = fields.roleTitle,
-                            companyStatus = fields.companyStatus,
-                            expiryEventDate = fields.expiryEventDate
-                        )
-                        if (upRes.isSuccess) {
-                            appliedCount++
-                            if (rec.uid.isNotBlank()) { localUaMap[rec.uid] = recUa; mapChanged = true }
-                            if (digits.length >= 7) { localUaMap["p:$digits"] = recUa; mapChanged = true }
-                            if (recMs > newestMs) { newestMs = recMs; newestIso = recUa }
-                        } else {
-                            failedCount++
-                        }
-                    }
-                }
-
-                // 4) Persist updated main snapshot, version manifest state, and account-scoped updatedAt map
-                if (mapChanged) {
-                    LocalAdminCache.saveContactsUpdatedAtMap(accountEmail, localUaMap)
-                }
-                LocalAdminCache.saveContactsSnapshotJson(parsed.compactJson)
-                val updatedSavedVersions = if (failedCount == 0 && finalHash.isNotBlank()) {
-                    localState.savedAccountVersions + (accountKey to finalHash)
-                } else {
-                    localState.savedAccountVersions
-                }
-                val nextState = localState.copy(
-                    versionHash = parsed.versionHash,
-                    count = parsed.records.size,
-                    bytes = parsed.byteSize,
-                    generatedAt = parsed.generatedAt,
-                    r2FileKey = finalFileKey.ifBlank { localState.r2FileKey },
-                    r2VersionHash = finalHash,
-                    r2UpdatedAt = finalUpdatedAt,
-                    savedAccountVersions = updatedSavedVersions
-                )
-                LocalAdminCache.saveContactsVersionState(nextState)
-                applyContactsVersionStateToUi(nextState)
-
-                val syncStamp = newestIso.ifBlank { finalUpdatedAt }
-                if (syncStamp.isNotBlank()) {
-                    LocalAdminCache.saveLastContactsBridgeDeltaAt(syncStamp)
-                    _uiState.update { it.copy(lastContactsBridgeSyncAt = syncStamp) }
-                }
-                if (manual) {
-                    showToast(
-                        when {
-                            failedCount > 0 -> "Synced $appliedCount contact(s) to $targetLabel ($failedCount failed, will retry)"
-                            appliedCount == 0 -> "Contacts already up to date ($skippedUnchanged checked)"
-                            else -> "Synced $appliedCount updated contact(s) to $targetLabel ($skippedUnchanged unchanged)"
-                        }
-                    )
-                }
-            }.onFailure { err ->
-                if (manual) showToast("Contacts version sync failed: ${err.message}")
-            }
-        }
+        refreshUsersDelta(forceFull = false)
     }
 
     private fun buildUserContactFields(u: UserProfile, matched: GoogleContactPerson? = null): UserContactFields {
-        val expectedName = ChunkCodec.formatCleanGoogleContactName(u, matched?.displayName)
+        val expectedName = matched?.displayName?.takeIf { it.isNotBlank() }
+            ?: ChunkCodec.formatCleanGoogleContactName(u, matched?.displayName)
         val cleanEmail = ChunkCodec.cleanContactEmail(u.email)
         val cleanCity = ChunkCodec.cleanContactCity(u.city)
-        val isManagedRecord = ContactsSnapshotManager.isMovizNowAppOrWaFlowRecord(
+        val roleTitle = ChunkCodec.formatContactRoleTitle(u.role)
+        val companyStatus = ChunkCodec.formatContactCompanyStatus(u.status, u.expiryDate)
+        val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(u.expiryDate)
+        val note = ChunkCodec.buildStructuredContactNote(
             uid = u.uid,
             role = u.role,
             status = u.status,
-            expiryDate = u.expiryDate
-        ) || LocalContactsManager.isMovizNowManagedContact(matched)
-
-        val roleTitle = if (isManagedRecord) ChunkCodec.formatContactRoleTitle(u.role) else null
-        val companyStatus = if (isManagedRecord) ChunkCodec.formatContactCompanyStatus(u.status, u.expiryDate) else null
-        val expiryEventDate = if (isManagedRecord) ChunkCodec.formatContactExpiryEventDate(u.expiryDate) else null
-        val note = if (isManagedRecord) {
-            ChunkCodec.buildStructuredContactNote(
-                uid = u.uid,
-                role = u.role,
-                status = u.status,
-                expiryDate = u.expiryDate,
-                city = cleanCity,
-                source = "MovizNow",
-                updatedAt = u.updatedAt?.takeIf { it.isNotBlank() }
-            )
-        } else ""
+            expiryDate = u.expiryDate,
+            city = cleanCity,
+            source = "MovizNow",
+            updatedAt = u.updatedAt?.takeIf { it.isNotBlank() }
+        )
         return UserContactFields(
             name = expectedName,
             email = cleanEmail,
@@ -3893,7 +3399,7 @@ class AdminViewModel(
         val email: String?,
         val city: String?,
         val roleTitle: String?,
-        val companyStatus: String?,
+        val companyStatus: String,
         val expiryEventDate: String?,
         val note: String
     )
@@ -3912,8 +3418,8 @@ class AdminViewModel(
 
     private fun computeContactDiffs(matched: GoogleContactPerson, f: UserContactFields): List<String> {
         val diffs = mutableListOf<String>()
-        if (matched.displayName != f.name) {
-            diffs.add("Name: \"${matched.displayName}\" -> \"${f.name}\"")
+        if (matched.displayName.isBlank() && f.name.isNotBlank()) {
+            diffs.add("Name: \"${f.name}\"")
         }
         val rawCity = matched.city.orEmpty().trim()
         val existingCity = ChunkCodec.cleanContactCity(rawCity).orEmpty()
@@ -3925,16 +3431,21 @@ class AdminViewModel(
         val hasPlaceholderEmail = matched.emailAddresses.any {
             it.trim().lowercase(Locale.US).endsWith("@moviznow.com")
         }
-        val existingEmail = matched.emailAddresses.firstNotNullOfOrNull { ChunkCodec.cleanContactEmail(it) }.orEmpty()
-        if (f.email != null && !existingEmail.equals(f.email, ignoreCase = true)) {
+        val hasMatchingEmail = f.email != null && matched.emailAddresses.any {
+            ChunkCodec.cleanContactEmail(it).equals(f.email, ignoreCase = true)
+        }
+        if (f.email != null && !hasMatchingEmail) {
             diffs.add("Email: ${f.email}")
         } else if (hasPlaceholderEmail) {
             diffs.add("Remove placeholder email")
         }
-        if (f.roleTitle != null && matched.organizationTitle.orEmpty().trim() != f.roleTitle) {
+        val hasMovizNowOrg = LocalContactsManager.hasMovizNowCompany(matched.organizationCompany)
+        val existingMovizNowTitle = if (hasMovizNowOrg) matched.organizationTitle.orEmpty().trim() else ""
+        val existingMovizNowCompany = if (hasMovizNowOrg) matched.organizationCompany.orEmpty().trim() else ""
+        if (f.roleTitle != null && existingMovizNowTitle != f.roleTitle) {
             diffs.add("Role: ${f.roleTitle}")
         }
-        if (f.companyStatus != null && matched.organizationCompany.orEmpty().trim() != f.companyStatus) {
+        if (existingMovizNowCompany != f.companyStatus) {
             diffs.add("Status: ${f.companyStatus}")
         }
         val existingExpiry = matched.expiryEventDate.orEmpty().trim()
@@ -3943,7 +3454,8 @@ class AdminViewModel(
         } else if (f.expiryEventDate == null && existingExpiry.isNotBlank()) {
             diffs.add("Clear expiry")
         }
-        if (f.note.isNotBlank() && coreNoteKey(matched.biography) != coreNoteKey(f.note)) {
+        val existingMetaNote = LocalContactsManager.extractMovizNowMetadataLine(matched.biography)
+        if (coreNoteKey(existingMetaNote) != coreNoteKey(f.note)) {
             diffs.add("Details note")
         }
         return diffs
@@ -3962,18 +3474,12 @@ class AdminViewModel(
             _uiState.update { it.copy(isComparingContacts = true, hasContactsPermission = true) }
             val discovered = LocalContactsManager.discoverGoogleAccounts(ctx, accountEmail)
             LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).onSuccess { people ->
-                val seenPhoneKeys = hashSetOf<String>()
-                val comparisons = mutableListOf<GoogleContactComparisonItem>()
-
-                // 1) All valid MovizNow app users (Firestore)
                 val usersWithPhone = targetUsers.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
-                for (u in usersWithPhone) {
-                    val pk = ContactsSnapshotManager.snapshotPhoneKey(u.phone)
-                    if (pk.isNotBlank()) seenPhoneKeys.add(pk)
+                val linkedComparisons = usersWithPhone.map { u ->
                     val matched = LocalContactsManager.pickBestMatchingContact(people, u.phone)
                     val isManaged = LocalContactsManager.isMovizNowManagedContact(matched)
-                    val fields = buildUserContactFields(u, matched)
                     val currentName = matched?.displayName.orEmpty()
+                    val fields = buildUserContactFields(u, matched)
                     val diffs = if (matched != null) computeContactDiffs(matched, fields) else emptyList()
                     val action = when {
                         matched == null -> "create"
@@ -3985,110 +3491,66 @@ class AdminViewModel(
                         "update" -> diffs.joinToString(" · ")
                         else -> "Up to date"
                     }
-                    comparisons.add(
-                        GoogleContactComparisonItem(
-                            user = u,
-                            matchedContact = matched,
-                            expectedContactName = fields.name,
-                            currentContactName = currentName,
-                            action = action,
-                            diffReason = reason,
-                            selected = action == "create" || action == "update",
-                            isManagedByMovizNow = isManaged
-                        )
+                    GoogleContactComparisonItem(
+                        user = u,
+                        matchedContact = matched,
+                        expectedContactName = fields.name,
+                        currentContactName = currentName,
+                        action = action,
+                        diffReason = reason,
+                        selected = action == "create" || action == "update",
+                        isManagedByMovizNow = isManaged
                     )
                 }
 
-                // 2) Additional R2 / WaFlow / multi-device contacts present in the local snapshot
-                val snapshot = withContext(Dispatchers.IO) {
-                    LocalAdminCache.loadContactsSnapshotJson()?.let { ContactsSnapshotManager.parseAnyContactsJson(it) }
-                }
-                if (snapshot != null) {
-                    for (recProfile in snapshot.toUserProfiles()) {
-                        val pk = ContactsSnapshotManager.snapshotPhoneKey(recProfile.phone)
-                        if (pk.isBlank() || !seenPhoneKeys.add(pk)) continue
-                        val matched = LocalContactsManager.pickBestMatchingContact(people, recProfile.phone)
-                        val isManaged = LocalContactsManager.isMovizNowManagedContact(matched) ||
-                            ContactsSnapshotManager.isMovizNowAppOrWaFlowRecord(
-                                recProfile.uid, recProfile.role, recProfile.status, recProfile.expiryDate
-                            )
-                        val fields = buildUserContactFields(recProfile, matched)
-                        val currentName = matched?.displayName.orEmpty()
-                        val diffs = if (matched != null) computeContactDiffs(matched, fields) else emptyList()
-                        val action = when {
-                            matched == null -> "create"
-                            diffs.isNotEmpty() -> "update"
-                            else -> "synced"
+                // Always compute linked phone keys from the FULL loaded user list (never a filtered subset)
+                val allLinkedUsers = _uiState.value.users.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+                val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(allLinkedUsers.map { it.phone })
+                val cleanupComparisons = if (linkedPhoneKeys.isNotEmpty()) {
+                    people.mapNotNull { person ->
+                        if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) {
+                            return@mapNotNull null
                         }
-                        val reason = when (action) {
-                            "create" -> "Missing in $targetLabel (from WaFlow / R2)"
-                            "update" -> diffs.joinToString(" · ")
-                            else -> "Synced in $targetLabel (included in R2 & WaFlow)"
+                        if (!LocalContactsManager.hasMovizNowMetadata(person) &&
+                            !LocalContactsManager.hasMovizNowGroupLabel(person)
+                        ) {
+                            return@mapNotNull null
                         }
-                        comparisons.add(
-                            GoogleContactComparisonItem(
-                                user = recProfile,
-                                matchedContact = matched,
-                                expectedContactName = fields.name,
-                                currentContactName = currentName,
-                                action = action,
-                                diffReason = reason,
-                                selected = action == "create" || action == "update",
-                                isManagedByMovizNow = isManaged
-                            )
+                        val reasons = LocalContactsManager.getMovizNowClearReasons(person)
+                        if (reasons.isEmpty()) return@mapNotNull null
+                        val displayPhone = person.phoneNumbers.firstOrNull().orEmpty()
+                        GoogleContactComparisonItem(
+                            user = UserProfile(
+                                uid = "cleanup_${person.resourceName}",
+                                displayName = person.displayName,
+                                phone = displayPhone
+                            ),
+                            matchedContact = person,
+                            expectedContactName = person.displayName,
+                            currentContactName = person.displayName,
+                            action = "cleanup",
+                            diffReason = "Not linked to MovizNow — ${reasons.joinToString(" · ")} (name & city kept)",
+                            selected = true,
+                            isManagedByMovizNow = true
                         )
                     }
+                } else {
+                    emptyList()
                 }
 
-                // 3) Remaining contacts already in this Google Account / device address book
-                for (person in people) {
-                    for (rawPhone in person.phoneNumbers) {
-                        val stdPhone = ContactsSnapshotManager.normalizePhoneForSnapshot(rawPhone) ?: continue
-                        val pk = ContactsSnapshotManager.snapshotPhoneKey(stdPhone)
-                        if (pk.isBlank() || !seenPhoneKeys.add(pk)) continue
-                        val digits = stdPhone.filter { it.isDigit() }
-                        val cleanEmail = person.emailAddresses.firstNotNullOfOrNull { ChunkCodec.cleanContactEmail(it) }.orEmpty()
-                        val cleanCity = ChunkCodec.cleanContactCity(person.city)
-                        val cleanName = ChunkCodec.stripOldContactPrefixesAndCity(person.displayName)
-                            .ifBlank { cleanEmail.substringBefore("@").ifBlank { stdPhone } }
-                        val proxyUser = UserProfile(
-                            uid = "gcontact_$digits",
-                            email = cleanEmail,
-                            displayName = cleanName,
-                            role = "user",
-                            status = "unknown",
-                            phone = stdPhone,
-                            city = cleanCity
-                        )
-                        comparisons.add(
-                            GoogleContactComparisonItem(
-                                user = proxyUser,
-                                matchedContact = person,
-                                expectedContactName = cleanName,
-                                currentContactName = person.displayName,
-                                action = "synced",
-                                diffReason = "Synced in $targetLabel (included in R2 & WaFlow)",
-                                selected = false,
-                                isManagedByMovizNow = LocalContactsManager.isMovizNowManagedContact(person)
-                            )
-                        )
+                val comparisons = (linkedComparisons + cleanupComparisons).sortedBy {
+                    when (it.action) {
+                        "create" -> 0
+                        "update" -> 1
+                        "cleanup" -> 2
+                        else -> 3
                     }
                 }
-
-                val sortedComparisons = comparisons.sortedWith(
-                    compareBy<GoogleContactComparisonItem> {
-                        when (it.action) {
-                            "create" -> 0
-                            "update" -> 1
-                            else -> 2
-                        }
-                    }.thenBy { it.expectedContactName.lowercase(Locale.US) }
-                )
                 _uiState.update {
                     it.copy(
                         isComparingContacts = false,
                         availableContactsAccounts = discovered,
-                        googleContactComparisons = sortedComparisons
+                        googleContactComparisons = comparisons
                     )
                 }
             }.onFailure { err ->
@@ -4102,7 +3564,7 @@ class AdminViewModel(
         _uiState.update { state ->
             state.copy(
                 googleContactComparisons = state.googleContactComparisons.map {
-                    if (it.user.uid == uid && (it.action == "create" || it.action == "update")) {
+                    if (it.user.uid == uid && (it.action == "create" || it.action == "update" || it.action == "cleanup")) {
                         it.copy(selected = !it.selected)
                     } else {
                         it
@@ -4122,7 +3584,7 @@ class AdminViewModel(
         val accountEmail = _uiState.value.selectedContactsAccount
         val targetLabel = LocalContactsManager.formatTargetAccountLabel(accountEmail)
         val selected = _uiState.value.googleContactComparisons.filter {
-            it.selected && (it.action == "create" || it.action == "update")
+            it.selected && (it.action == "create" || it.action == "update" || it.action == "cleanup")
         }
         if (selected.isEmpty()) {
             showToast("No pending contact changes selected")
@@ -4130,7 +3592,8 @@ class AdminViewModel(
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingContacts = true, contactsSyncProgress = 0 to selected.size) }
-            var success = 0
+            var saved = 0
+            var cleaned = 0
             var failed = 0
             val createdGroupId = LocalContactsManager.getOrCreateLocalContactGroup(
                 ctx,
@@ -4144,6 +3607,19 @@ class AdminViewModel(
             )
             selected.forEachIndexed { idx, item ->
                 _uiState.update { it.copy(contactsSyncProgress = (idx + 1) to selected.size) }
+                if (item.action == "cleanup") {
+                    val clearRes = LocalContactsManager.clearMovizNowMetadataFromContact(
+                        context = ctx,
+                        accountEmail = accountEmail,
+                        existing = item.matchedContact
+                    )
+                    if (clearRes.isSuccess) {
+                        if (clearRes.getOrNull() == true) cleaned++
+                    } else {
+                        failed++
+                    }
+                    return@forEachIndexed
+                }
                 val stdPhone = ChunkCodec.standardizePhone(item.user.phone)
                 if (stdPhone.isBlank()) return@forEachIndexed
                 val fields = buildUserContactFields(item.user, item.matchedContact)
@@ -4162,10 +3638,14 @@ class AdminViewModel(
                     companyStatus = fields.companyStatus,
                     expiryEventDate = fields.expiryEventDate
                 )
-                if (res.isSuccess) success++ else failed++
+                if (res.isSuccess) saved++ else failed++
             }
             _uiState.update { it.copy(isSyncingContacts = false, contactsSyncProgress = null) }
-            showToast("Saved $success contact(s) to $targetLabel" + if (failed > 0) ", $failed failed" else "")
+            showToast(
+                "Saved $saved contact(s) to $targetLabel" +
+                    (if (cleaned > 0) ", $cleaned cleaned" else "") +
+                    (if (failed > 0) ", $failed failed" else "")
+            )
             compareGoogleContacts()
         }
     }
@@ -4237,11 +3717,11 @@ class AdminViewModel(
 
     /**
      * Immediately updates/creates all matching Google or Phone contacts in the selected account
-     * whenever user data changes, writing clean names + native detail fields.
-     * Also rebuilds versioned contacts JSON and auto-pushes updates to R2.
+     * whenever user data changes, preserving existing contact names and updating MovizNow details.
+     * Also rebuilds the local versioned contacts JSON snapshot.
      */
     private fun autoSyncUserContactsSilently(usersToSync: List<UserProfile>) {
-        rebuildContactsJsonFromUsers(_uiState.value.users, autoPushR2 = true)
+        rebuildContactsJsonFromUsers(_uiState.value.users)
         if (usersToSync.isEmpty()) return
         val ctx = LocalAdminCache.appContextOrNull() ?: return
         if (!LocalContactsManager.hasContactsPermission(ctx)) return
@@ -4302,7 +3782,8 @@ class AdminViewModel(
 
     /**
      * Batch-compares device Google / Phone Contacts and syncs all missing or changed contacts
-     * in the selected account silently when catalog content updates during refresh.
+     * (and cleans MovizNow metadata from unlinked contacts while preserving name & city)
+     * in the selected account silently when the full user list refreshes.
      */
     private fun autoSyncContactsDiffSilently(users: List<UserProfile>) {
         if (users.isEmpty()) return
@@ -4356,6 +3837,24 @@ class AdminViewModel(
                         companyStatus = fields.companyStatus,
                         expiryEventDate = fields.expiryEventDate
                     )
+                }
+
+                // Clean MovizNow metadata (keeping Name & City) from contacts not linked to any user profile
+                val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(eligible.map { it.phone })
+                if (linkedPhoneKeys.isNotEmpty() && people.isNotEmpty()) {
+                    for (person in people) {
+                        if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) continue
+                        if (!LocalContactsManager.hasMovizNowMetadata(person) &&
+                            !LocalContactsManager.hasMovizNowGroupLabel(person)
+                        ) {
+                            continue
+                        }
+                        LocalContactsManager.clearMovizNowMetadataFromContact(
+                            context = ctx,
+                            accountEmail = accountEmail,
+                            existing = person
+                        )
+                    }
                 }
             }
         }
@@ -4463,7 +3962,7 @@ class AdminViewModel(
                         pendingUserUpdates = nextPending
                     )
                 }
-                rebuildContactsJsonFromUsers(_uiState.value.users, autoPushR2 = true)
+                rebuildContactsJsonFromUsers(_uiState.value.users)
                 showToast("Deleted ${uids.size} user(s)")
                 onComplete?.invoke(true)
             } catch (e: Exception) {
@@ -8170,56 +7669,85 @@ class AdminViewModel(
 
     private val directLinkCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
+    private fun isAllowedConshareCandidate(text: String, href: String): Boolean {
+        val t = text.lowercase(Locale.US)
+        val h = href.lowercase(Locale.US).trim()
+        if (h.isBlank() || !h.startsWith("http") || h.contains("<html")) return false
+        if (ChunkCodec.isExtractableLink(h)) return false
+        val blocked = listOf(
+            "login", "moviesdrive", "mdrive", "telegram", "t.me/", "recover",
+            "gamerxyt", "sportverse", "hubcloudreport", "gadgetscloud",
+            "a-ads.com", "winexch", "bonuscaf", "snvhost", "hbplay.pages.dev"
+        )
+        if (blocked.any { t.contains(it) || h.contains(it) }) return false
+        val isPix = ChunkCodec.isPixeldrainUrl(h) || t.contains("pixeldrain") || t.contains("pixelserver")
+        val isFsl = t.contains("fsl") || t.contains("fastserver") || t.contains("fast server") ||
+            h.contains("fsl") || h.contains("fastserver") ||
+            h.contains("cloudflarestorage") || h.contains(".r2.") || h.contains("r2.dev")
+        return isPix || isFsl
+    }
+
     private suspend fun extractAndProcessShareUrl(rawUrl: String): String {
         if (rawUrl.isBlank() || rawUrl.lowercase(Locale.US).contains("<html")) return ""
         var direct = rawUrl.trim()
+        var candidateLabel = ""
         if (ChunkCodec.isExtractableLink(direct)) {
             val now = System.currentTimeMillis()
             val cached = directLinkCache[direct]
             if (cached != null && (now - cached.second) < 30 * 60 * 1000L && !ChunkCodec.isExtractableLink(cached.first)) {
                 direct = cached.first
+                candidateLabel = if (ChunkCodec.isPixeldrainUrl(direct)) "Pixeldrain" else "FSL"
             } else {
                 val res = ApiClient.extractHubCloudDirectLink(direct).getOrNull()
                 var resolved = res?.optString("url").orEmpty()
-                if (resolved.isBlank() || resolved == direct || ChunkCodec.isExtractableLink(resolved)) {
-                    val candArr = res?.optJSONArray("candidates")
-                    if (candArr != null) {
-                        var pixelHref: String? = null
-                        var nonExtractHref: String? = null
-                        for (i in 0 until candArr.length()) {
-                            val c = candArr.optJSONObject(i) ?: continue
-                            val href = c.optString("href")
-                            val txt = c.optString("text")
-                            if (href.isNotBlank() && (ChunkCodec.isPixeldrainUrl(href) || txt.contains("pixel", true))) {
-                                pixelHref = href
-                                break
-                            }
-                            if (nonExtractHref == null && href.isNotBlank() && !ChunkCodec.isExtractableLink(href) && !href.contains("hubcloud", true)) {
-                                nonExtractHref = href
-                            }
+                val candArr = res?.optJSONArray("candidates")
+                if (candArr != null) {
+                    var pixelPair: Pair<String, String>? = null
+                    var fslV2Pair: Pair<String, String>? = null
+                    var fslPair: Pair<String, String>? = null
+                    for (i in 0 until candArr.length()) {
+                        val c = candArr.optJSONObject(i) ?: continue
+                        val href = c.optString("href")
+                        val txt = c.optString("text")
+                        if (!isAllowedConshareCandidate(txt, href)) continue
+                        if (ChunkCodec.isPixeldrainUrl(href) || txt.contains("pixel", true)) {
+                            pixelPair = txt to href
+                            break
                         }
-                        resolved = pixelHref ?: nonExtractHref ?: resolved
+                        val combined = "$txt $href".lowercase(Locale.US)
+                        if (fslV2Pair == null && (combined.contains("fslv2") || combined.contains("fsl v2") || combined.contains("fsl2"))) {
+                            fslV2Pair = txt to href
+                        } else if (fslPair == null) {
+                            fslPair = txt to href
+                        }
                     }
+                    val chosen = pixelPair ?: fslV2Pair ?: fslPair
+                    candidateLabel = chosen?.first.orEmpty()
+                    resolved = chosen?.second.orEmpty()
+                } else if (!isAllowedConshareCandidate("", resolved)) {
+                    resolved = ""
                 }
-                if (resolved.startsWith("http") && resolved != direct && !ChunkCodec.isExtractableLink(resolved)) {
+                if (resolved.startsWith("http") && resolved != direct && isAllowedConshareCandidate(candidateLabel, resolved)) {
                     directLinkCache[direct] = resolved to now
                     direct = resolved
                 } else {
                     directLinkCache.remove(direct)
+                    return ""
                 }
             }
         }
-        if (ChunkCodec.isExtractableLink(direct)) return direct
-        if (ChunkCodec.isPixeldrainUrl(direct) || direct.contains("t.me", true)) return direct
-        if (direct.length > 100) {
-            val aliasPrefix = ChunkCodec.getTinyUrlAliasPrefix(_uiState.value.appSettings.supportNumber)
-            val short = ApiClient.shortenTinyUrl(direct, "${aliasPrefix}_${(100..999).random()}").getOrNull()
-                ?: ApiClient.shortenTinyUrl(direct).getOrNull()
-            if (!short.isNullOrBlank() && short.startsWith("http") && !short.lowercase(Locale.US).contains("<html")) {
-                return short
-            }
+        if (!isAllowedConshareCandidate(candidateLabel, direct)) return ""
+        if (ChunkCodec.isPixeldrainUrl(direct)) return direct
+        // FSL / FSLv2: always shorten via TinyURL
+        if (direct.contains("tinyurl.com/", true)) return direct
+        val aliasPrefix = ChunkCodec.getTinyUrlAliasPrefix(_uiState.value.appSettings.supportNumber)
+        val short = ApiClient.shortenTinyUrl(direct, "${aliasPrefix}_${(100..999).random()}").getOrNull()
+            ?: ApiClient.shortenTinyUrl(direct).getOrNull()
+        if (!short.isNullOrBlank() && short.startsWith("http") && !short.lowercase(Locale.US).contains("<html")) {
+            return short
         }
-        return direct
+        // Strictly never share raw unshortened FSL/FSLv2 URLs
+        return ""
     }
 
     fun checkShareMissingReason(content: ContentItem, whatsappMode: Boolean): String? {
@@ -8311,27 +7839,6 @@ class AdminViewModel(
             } else null
 
             val urlMap = ConcurrentHashMap<String, String>()
-            coroutineScope {
-                val urlsToResolve = buildList {
-                    if (!content.sampleUrl.isNullOrBlank()) add(content.sampleUrl)
-                    if (content.type == "movie") {
-                        addAll(content.movieLinks.map { it.url })
-                    } else {
-                        val seasons = content.seasons.filter { selectedSeasons.isEmpty() || selectedSeasons.contains(it.seasonNumber) }
-                        seasons.forEach { s ->
-                            addAll(s.zipLinks.map { it.url })
-                            addAll(s.mkvLinks.map { it.url })
-                            s.episodes.forEach { ep -> addAll(ep.links.map { it.url }) }
-                        }
-                    }
-                }.filter { it.isNotBlank() }.distinct()
-
-                urlsToResolve.map { raw ->
-                    async {
-                        urlMap[raw] = extractAndProcessShareUrl(raw)
-                    }
-                }.awaitAll()
-            }
 
             if (tmdbTask != null) {
                 val fetchedPair = tmdbTask.await()
@@ -8405,32 +7912,251 @@ class AdminViewModel(
             val qName = _uiState.value.qualities.find { it.id == workingContent.qualityId }?.name
             val langs = _uiState.value.languages.filter { workingContent.languageIds.contains(it.id) }.map { it.name }
             val genres = _uiState.value.genres.filter { workingContent.genreIds.contains(it.id) }.map { it.name }
-            val pairList = if (workingContent.type == "movie") {
-                workingContent.movieLinks.filter { it.url.isNotBlank() }.map { l ->
-                    val label = listOfNotNull(l.name.ifBlank { null }, if (l.size.isNotBlank()) "${l.size}${l.unit}" else null)
-                        .joinToString(" ").ifBlank { "Download Link" }
-                    label to (urlMap[l.url] ?: l.url)
+
+            val consharePayload = org.json.JSONObject().apply {
+                put("contentId", workingContent.id)
+                put("title", workingContent.title)
+                put("type", workingContent.type)
+                if (workingContent.year > 1900) put("year", workingContent.year)
+                put("whatsappMode", whatsappMode)
+                put("includeAllSeasons", false)
+                if (selectedSeasons.isNotEmpty()) {
+                    put("seasonNumbers", org.json.JSONArray(selectedSeasons.sorted()))
+                }
+                put("genreNames", org.json.JSONArray(genres))
+                put("languageNames", org.json.JSONArray(langs))
+                put("qualityName", qName.orEmpty())
+                val overrideObj = org.json.JSONObject().apply {
+                    put("id", workingContent.id)
+                    put("title", workingContent.title)
+                    put("secondTitle", workingContent.secondTitle.orEmpty())
+                    put("type", workingContent.type)
+                    put("year", workingContent.year)
+                    put("country", workingContent.country.orEmpty())
+                    put("runtime", workingContent.runtime.orEmpty())
+                    put("releaseDate", workingContent.releaseDate.orEmpty())
+                    put("subtitles", workingContent.subtitles)
+                    put("sampleUrl", workingContent.sampleUrl.orEmpty())
+                    put("movieLinks", org.json.JSONArray().apply {
+                        workingContent.movieLinks.forEach { l ->
+                            put(org.json.JSONObject().apply {
+                                put("name", l.name)
+                                put("url", l.url)
+                                put("size", l.size)
+                                put("unit", l.unit)
+                                if (!l.tinyUrl.isNullOrBlank()) put("tinyUrl", l.tinyUrl)
+                            })
+                        }
+                    })
+                    put("seasons", org.json.JSONArray().apply {
+                        workingContent.seasons.forEach { s ->
+                            put(org.json.JSONObject().apply {
+                                put("seasonNumber", s.seasonNumber)
+                                if (s.year != null) put("year", s.year)
+                                put("zipLinks", org.json.JSONArray().apply {
+                                    s.zipLinks.forEach { l ->
+                                        put(org.json.JSONObject().apply {
+                                            put("name", l.name); put("url", l.url); put("size", l.size); put("unit", l.unit)
+                                            if (!l.tinyUrl.isNullOrBlank()) put("tinyUrl", l.tinyUrl)
+                                        })
+                                    }
+                                })
+                                put("mkvLinks", org.json.JSONArray().apply {
+                                    s.mkvLinks.forEach { l ->
+                                        put(org.json.JSONObject().apply {
+                                            put("name", l.name); put("url", l.url); put("size", l.size); put("unit", l.unit)
+                                            if (!l.tinyUrl.isNullOrBlank()) put("tinyUrl", l.tinyUrl)
+                                        })
+                                    }
+                                })
+                                put("episodes", org.json.JSONArray().apply {
+                                    s.episodes.forEach { ep ->
+                                        put(org.json.JSONObject().apply {
+                                            put("episodeNumber", ep.episodeNumber)
+                                            put("title", ep.title)
+                                            put("duration", ep.duration)
+                                            put("airDate", ep.airDate)
+                                            put("isUpcoming", ep.isUpcoming)
+                                            put("links", org.json.JSONArray().apply {
+                                                ep.links.forEach { l ->
+                                                    put(org.json.JSONObject().apply {
+                                                        put("name", l.name); put("url", l.url); put("size", l.size); put("unit", l.unit)
+                                                        if (!l.tinyUrl.isNullOrBlank()) put("tinyUrl", l.tinyUrl)
+                                                    })
+                                                }
+                                            })
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                    })
+                }
+                put("contentOverride", overrideObj)
+            }
+
+            val idToken = getFirebaseIdToken(forceRefresh = false).ifBlank {
+                getFirebaseIdToken(forceRefresh = true)
+            }
+            val backendJson = ApiClient.extractConshare(idToken, consharePayload).getOrNull()
+            if (backendJson != null && backendJson.optBoolean("ok", false)) {
+                val formattedBody = backendJson.optString("formattedMessage").trim()
+                val meetsReqs = backendJson.optBoolean("meetsRequirements", false)
+                val warningsArr = backendJson.optJSONArray("warnings")
+                val warningsList = buildList {
+                    if (warningsArr != null) {
+                        for (i in 0 until warningsArr.length()) {
+                            val w = warningsArr.optString(i).trim()
+                            if (w.isNotBlank()) add(w)
+                        }
+                    }
+                }
+                val backendUrlMap = mutableMapOf<String, String>()
+                val linksArr = backendJson.optJSONArray("links")
+                if (linksArr != null) {
+                    for (i in 0 until linksArr.length()) {
+                        val lnk = linksArr.optJSONObject(i) ?: continue
+                        val rawSrc = lnk.optString("rawSourceUrl")
+                        val fin = lnk.optString("finalUrl")
+                        if (rawSrc.isNotBlank() && fin.isNotBlank()) backendUrlMap[rawSrc] = fin
+                    }
+                }
+                val finalMsg = if (!whatsappMode && formattedBody.isNotBlank()) {
+                    val sn = _uiState.value.appSettings.supportNumber.filter { it.isDigit() || it == '+' }.ifBlank { "3416286423" }
+                    "$formattedBody\n\n🍿 Enjoy watching on ${_uiState.value.appSettings.headerText.ifBlank { "MovizNow" }}!\n🔗 Watch here: MovizNow.com/${workingContent.id}\n📞 WhatsApp: $sn"
+                } else {
+                    formattedBody
+                }
+                val needsSeason = backendJson.optBoolean("needsSeasonSelection", false)
+                if (needsSeason) {
+                    onReady(
+                        SharePrepResult(
+                            formattedText = "",
+                            urlMap = emptyMap(),
+                            updatedContent = workingContent,
+                            missingFieldsPrompt = false,
+                            meetsRequirements = false,
+                            warnings = warningsList.ifEmpty { listOf("Multiple seasons found — select the exact season before sharing.") }
+                        )
+                    )
+                    return@launch
+                }
+                onReady(
+                    SharePrepResult(
+                        formattedText = finalMsg,
+                        urlMap = backendUrlMap,
+                        updatedContent = workingContent,
+                        missingFieldsPrompt = false,
+                        meetsRequirements = meetsReqs,
+                        warnings = warningsList
+                    )
+                )
+                return@launch
+            }
+
+            // Fallback path (only run when backend ConShare API is unavailable)
+            if (workingContent.type == "series" && workingContent.seasons.size > 1 && selectedSeasons.isEmpty()) {
+                onReady(
+                    SharePrepResult(
+                        formattedText = "",
+                        urlMap = emptyMap(),
+                        updatedContent = workingContent,
+                        missingFieldsPrompt = false,
+                        meetsRequirements = false,
+                        warnings = listOf("Multiple seasons found — select the exact season before sharing.")
+                    )
+                )
+                return@launch
+            }
+            coroutineScope {
+                val urlsToResolve = buildList {
+                    if (workingContent.type == "movie") {
+                        addAll(workingContent.movieLinks.map { it.url })
+                    } else {
+                        val seasons = workingContent.seasons.filter { selectedSeasons.isEmpty() || selectedSeasons.contains(it.seasonNumber) }
+                        seasons.forEach { s ->
+                            addAll(s.zipLinks.map { it.url })
+                            addAll(s.mkvLinks.map { it.url })
+                            s.episodes.forEach { ep -> addAll(ep.links.map { it.url }) }
+                        }
+                    }
+                }.filter { it.isNotBlank() }.distinct()
+
+                urlsToResolve.map { raw ->
+                    async {
+                        urlMap[raw] = extractAndProcessShareUrl(raw)
+                    }
+                }.awaitAll()
+            }
+
+            // Fallback path strictly filters to Pixeldrain / TinyURL FSL / FSLv2 only across BOTH movies & series
+            fun isTinyUrlShare(u: String): Boolean {
+                val low = u.lowercase(Locale.US).trim()
+                return Regex("^https?://(?:www\\.)?tinyurl\\.com/[a-z0-9_-]+").containsMatchIn(low)
+            }
+
+            fun isCompliantResolvedUrl(name: String, resolved: String): Boolean {
+                if (resolved.isBlank() || resolved.contains("<html", ignoreCase = true)) return false
+                if (ChunkCodec.isExtractableLink(resolved)) return false
+                if (isTinyUrlShare(resolved)) return true
+                return ChunkCodec.isPixeldrainUrl(resolved) && isAllowedConshareCandidate(name, resolved)
+            }
+
+            val safeUrlMap = urlMap.filterValues { resolved ->
+                isCompliantResolvedUrl("", resolved)
+            }
+
+            val filteredPairs = if (workingContent.type == "movie") {
+                workingContent.movieLinks.mapNotNull { l ->
+                    val resolved = safeUrlMap[l.url].orEmpty()
+                    if (!isCompliantResolvedUrl(l.name, resolved)) null
+                    else {
+                        val label = listOfNotNull(l.name.ifBlank { null }, if (l.size.isNotBlank()) "${l.size}${l.unit}" else null)
+                            .joinToString(" ").ifBlank { "Download Link" }
+                        label to resolved
+                    }
                 }
             } else emptyList()
 
+            val filteredContent = workingContent.copy(
+                movieLinks = workingContent.movieLinks.filter { isCompliantResolvedUrl(it.name, safeUrlMap[it.url].orEmpty()) },
+                seasons = workingContent.seasons.map { s ->
+                    s.copy(
+                        zipLinks = s.zipLinks.filter { isCompliantResolvedUrl(it.name, safeUrlMap[it.url].orEmpty()) },
+                        mkvLinks = s.mkvLinks.filter { isCompliantResolvedUrl(it.name, safeUrlMap[it.url].orEmpty()) },
+                        episodes = s.episodes.map { ep ->
+                            ep.copy(links = ep.links.filter { isCompliantResolvedUrl(it.name, safeUrlMap[it.url].orEmpty()) })
+                        }
+                    )
+                }
+            )
+
+            val fallbackWarnings = mutableListOf("Backend ConShare API was unavailable — used strictly filtered fallback.")
+            val hadExcludedLinks = urlMap.keys.any { k -> !safeUrlMap.containsKey(k) }
+            if (hadExcludedLinks) {
+                fallbackWarnings.add("Some links were excluded (not Pixeldrain or TinyURL-shortened FSL/FSLv2).")
+            }
+
             val msg = ChunkCodec.formatShareMessage(
-                item = workingContent,
-                shortenedLinks = pairList,
+                item = filteredContent,
+                shortenedLinks = filteredPairs,
                 qualityName = qName,
                 languageNames = langs,
                 genreNames = genres,
                 whatsappMode = whatsappMode,
                 selectedSeasonNumbers = selectedSeasons,
-                shortenedUrlMap = urlMap,
+                shortenedUrlMap = safeUrlMap,
                 headerText = _uiState.value.appSettings.headerText,
                 supportNumber = _uiState.value.appSettings.supportNumber
             )
             onReady(
                 SharePrepResult(
                     formattedText = msg,
-                    urlMap = urlMap,
+                    urlMap = safeUrlMap,
                     updatedContent = workingContent,
-                    missingFieldsPrompt = false
+                    missingFieldsPrompt = false,
+                    meetsRequirements = false,
+                    warnings = fallbackWarnings
                 )
             )
         }

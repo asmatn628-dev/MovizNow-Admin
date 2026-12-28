@@ -47,8 +47,6 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -2944,8 +2942,6 @@ fun GoogleContactsCompareModal(
     onSyncSelected: () -> Unit,
     onToggleContactsBridge: (Boolean) -> Unit = {},
     onSaveAllFromJson: () -> Unit = {},
-    onPushContactsJson: () -> Unit = {},
-    onPullContactsJson: () -> Unit = {},
     onImportContactsJson: (String) -> Unit = {},
     onBuildExportJson: () -> Pair<String, String> = { "waflow_contacts.json" to "{}" },
     onSyncBridgeNow: () -> Unit = {}
@@ -3020,36 +3016,40 @@ fun GoogleContactsCompareModal(
     val list by produceState(initialValue = emptyList<GoogleContactComparisonItem>(), state.googleContactComparisons, filterAction) {
         value = withContext(Dispatchers.Default) {
             when (filterAction) {
-                "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" }
+                "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" || it.action == "cleanup" }
                 "create" -> state.googleContactComparisons.filter { it.action == "create" }
                 "update" -> state.googleContactComparisons.filter { it.action == "update" }
+                "cleanup" -> state.googleContactComparisons.filter { it.action == "cleanup" }
                 "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
                 else -> state.googleContactComparisons
             }
         }
     }
 
-    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0), state.googleContactComparisons) {
+    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
         value = withContext(Dispatchers.Default) {
             var createCnt = 0
             var updateCnt = 0
             var syncedCnt = 0
+            var cleanupCnt = 0
             var selectedCnt = 0
             state.googleContactComparisons.forEach { c ->
                 when (c.action) {
                     "create" -> createCnt++
                     "update" -> updateCnt++
                     "synced" -> syncedCnt++
+                    "cleanup" -> cleanupCnt++
                 }
-                if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
+                if (c.selected && (c.action == "create" || c.action == "update" || c.action == "cleanup")) selectedCnt++
             }
-            listOf(createCnt, updateCnt, syncedCnt, selectedCnt)
+            listOf(createCnt, updateCnt, syncedCnt, selectedCnt, cleanupCnt)
         }
     }
     val createCnt = contactCounts[0]
     val updateCnt = contactCounts[1]
     val syncedCnt = contactCounts[2]
     val selectedToSync = contactCounts[3]
+    val cleanupCnt = contactCounts[4]
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -3272,22 +3272,6 @@ fun GoogleContactsCompareModal(
                                             fontSize = 11.sp,
                                             fontFamily = FontFamily.Monospace
                                         )
-                                        val r2StatusText = if (state.contactsR2VersionHash.isNotBlank()) {
-                                            val matchTag = if (state.contactsR2VersionHash == state.contactsJsonVersionHash) "Synced ✓" else "Differs"
-                                            "R2: ${state.contactsR2VersionHash} ($matchTag)"
-                                        } else {
-                                            "R2: Not pushed yet"
-                                        }
-                                        Text(
-                                            r2StatusText,
-                                            color = if (state.contactsR2VersionHash.isNotBlank() && state.contactsR2VersionHash == state.contactsJsonVersionHash) {
-                                                MovizColors.Emerald
-                                            } else {
-                                                MovizColors.TextMuted
-                                            },
-                                            fontSize = 10.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
 
                                         Button(
                                             onClick = onSaveAllFromJson,
@@ -3319,34 +3303,6 @@ fun GoogleContactsCompareModal(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            OutlinedButton(
-                                                onClick = onPushContactsJson,
-                                                enabled = !state.isPushingContactsJson && !state.isPullingContactsJson,
-                                                modifier = Modifier.weight(1f).height(34.dp),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                            ) {
-                                                if (state.isPushingContactsJson) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
-                                                } else {
-                                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(13.dp))
-                                                }
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Push R2", fontSize = 10.sp, maxLines = 1)
-                                            }
-                                            OutlinedButton(
-                                                onClick = onPullContactsJson,
-                                                enabled = !state.isPullingContactsJson && !state.isPushingContactsJson,
-                                                modifier = Modifier.weight(1f).height(34.dp),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                            ) {
-                                                if (state.isPullingContactsJson) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
-                                                } else {
-                                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(13.dp))
-                                                }
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Pull R2", fontSize = 10.sp, maxLines = 1)
-                                            }
                                             OutlinedButton(
                                                 onClick = {
                                                     val (fileName, jsonText) = onBuildExportJson()
@@ -3422,7 +3378,7 @@ fun GoogleContactsCompareModal(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "WaFlow edits push instantly via FCM + auto background sync · Syncs all 800+ contacts in the selected account.",
+                                        "WaFlow edits push instantly via FCM · Syncs all contacts in the selected account.",
                                         color = MovizColors.TextMuted,
                                         fontSize = 10.sp,
                                         lineHeight = 14.sp,
@@ -3544,6 +3500,7 @@ fun GoogleContactsCompareModal(
                                 listOf(
                                     Triple("Update", updateCnt, MovizColors.Amber),
                                     Triple("Missing", createCnt, MovizColors.Sky),
+                                    Triple("Cleanup", cleanupCnt, MovizColors.Red),
                                     Triple("Synced", syncedCnt, MovizColors.Emerald)
                                 ).forEach { (lbl, cnt, clr) ->
                                     Surface(
@@ -3570,9 +3527,10 @@ fun GoogleContactsCompareModal(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 listOf(
-                                    "needs_action" to "Pending (${createCnt + updateCnt})",
+                                    "needs_action" to "Pending (${createCnt + updateCnt + cleanupCnt})",
                                     "create" to "Create ($createCnt)",
                                     "update" to "Update ($updateCnt)",
+                                    "cleanup" to "Cleanup ($cleanupCnt)",
                                     "synced" to "Synced ($syncedCnt)",
                                     "all" to "All (${state.googleContactComparisons.size})"
                                 ).forEach { (k, lbl) ->
@@ -3602,7 +3560,7 @@ fun GoogleContactsCompareModal(
                             }
                         } else {
                             items(list, key = { it.user.uid }) { item ->
-                                val isActionable = item.action == "create" || item.action == "update"
+                                val isActionable = item.action == "create" || item.action == "update" || item.action == "cleanup"
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MovizColors.BgElevated,
@@ -3634,10 +3592,14 @@ fun GoogleContactsCompareModal(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 StatusBadge(
-                                                    text = item.action.uppercase(),
+                                                    text = when (item.action) {
+                                                        "cleanup" -> "CLEANUP"
+                                                        else -> item.action.uppercase()
+                                                    },
                                                     color = when (item.action) {
                                                         "create" -> MovizColors.Sky
                                                         "update" -> MovizColors.Amber
+                                                        "cleanup" -> MovizColors.Red
                                                         else -> MovizColors.Emerald
                                                     }
                                                 )
@@ -3653,7 +3615,7 @@ fun GoogleContactsCompareModal(
                                                 if (item.currentContactName.isNotBlank() && item.currentContactName != item.expectedContactName) {
                                                     "${item.currentContactName} → ${item.expectedContactName}"
                                                 } else {
-                                                    item.expectedContactName
+                                                    item.expectedContactName.ifBlank { item.user.phone.orEmpty() }
                                                 },
                                                 color = MovizColors.TextPrimary,
                                                 fontWeight = FontWeight.Bold,

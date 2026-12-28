@@ -4,7 +4,6 @@ import android.app.Application
 import com.moviznow.admin.data.firebase.MovizNowFirebase
 import com.moviznow.admin.data.local.LocalAdminCache
 import com.moviznow.admin.data.service.AdminFirebaseMessagingService
-import com.moviznow.admin.data.service.ContactsSyncWorker
 
 class MovizNowAdminApp : Application() {
     override fun onCreate() {
@@ -12,6 +11,5 @@ class MovizNowAdminApp : Application() {
         MovizNowFirebase.ensureInitialized(this)
         LocalAdminCache.init(this)
         AdminFirebaseMessagingService.ensureNotificationChannel(this)
-        ContactsSyncWorker.syncPeriodicSchedule(this, LocalAdminCache.isContactsBridgeEnabled())
     }
 }

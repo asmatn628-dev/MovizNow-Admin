@@ -1591,6 +1591,18 @@ object ApiClient {
         }
     }
 
+    suspend fun extractConshare(
+        idToken: String,
+        payload: JSONObject
+    ): Result<JSONObject> {
+        val headers = if (idToken.isNotBlank()) {
+            mapOf("Authorization" to "Bearer $idToken")
+        } else {
+            emptyMap()
+        }
+        return postJson("/api/conshare/extract", payload, headers)
+    }
+
     // ==================== METADATA SEARCH (TMDB / IMDB / KINOCHECK / YOUTUBE) ====================
 
     suspend fun searchTmdb(query: String, type: String = "multi", year: Int? = null): Result<List<TmdbSearchResult>> {
@@ -2876,8 +2888,7 @@ object ApiClient {
         enabled: Boolean,
         accountEmail: String,
         deviceId: String,
-        deviceLabel: String = "Android Admin Bridge",
-        replaceOthers: Boolean = false
+        deviceLabel: String = "Android Admin Bridge"
     ): Result<JSONObject> {
         val payload = JSONObject().apply {
             put("enabled", enabled)
@@ -2885,56 +2896,10 @@ object ApiClient {
             put("accountEmail", accountEmail.trim())
             put("deviceId", deviceId.trim())
             put("deviceLabel", deviceLabel.trim())
-            put("replaceOthers", replaceOthers)
+            put("replaceOthers", true)
         }
         val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
         return postJson("/api/contacts/bridge-register", payload, headers)
-    }
-
-    suspend fun fetchContactsVersion(
-        idToken: String,
-        fresh: Boolean = true
-    ): Result<JSONObject> {
-        val qs = if (fresh) "?fresh=1" else ""
-        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
-        return getJson("/api/contacts/version$qs", headers).mapCatching { json ->
-            if (!json.optBoolean("success", true)) {
-                throw Exception(json.optString("error").ifBlank { "Contacts version check failed" })
-            }
-            json
-        }
-    }
-
-    suspend fun pushContactsSnapshot(
-        idToken: String,
-        compactSnapshotJson: String,
-        force: Boolean = false
-    ): Result<JSONObject> {
-        val payload = JSONObject().apply {
-            put("snapshot", JSONObject(compactSnapshotJson))
-            put("force", force)
-        }
-        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
-        return postJson("/api/contacts/push", payload, headers).mapCatching { json ->
-            if (!json.optBoolean("success", true)) {
-                throw Exception(json.optString("error").ifBlank { "Contacts R2 push failed" })
-            }
-            json
-        }
-    }
-
-    suspend fun fetchContactsSnapshot(
-        idToken: String,
-        fresh: Boolean = true
-    ): Result<JSONObject> {
-        val qs = if (fresh) "?fresh=1" else ""
-        val headers = if (idToken.isNotBlank()) mapOf("Authorization" to "Bearer $idToken") else emptyMap()
-        return getJson("/api/contacts/snapshot$qs", headers).mapCatching { json ->
-            if (!json.optBoolean("success", true)) {
-                throw Exception(json.optString("error").ifBlank { "Contacts R2 fetch failed" })
-            }
-            json
-        }
     }
 
     private fun cleanLabelOrDefault(value: String?, fallback: String): String {

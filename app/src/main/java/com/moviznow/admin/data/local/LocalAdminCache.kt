@@ -990,9 +990,6 @@ object LocalAdminCache {
         val count: Int = 0,
         val bytes: Int = 0,
         val generatedAt: String = "",
-        val r2FileKey: String = "",
-        val r2VersionHash: String = "",
-        val r2UpdatedAt: String = "",
         val savedAccountVersions: Map<String, String> = emptyMap()
     )
 
@@ -1022,9 +1019,6 @@ object LocalAdminCache {
                     count = o.optInt("count", 0),
                     bytes = o.optInt("bytes", 0),
                     generatedAt = o.optString("generatedAt", "").trim(),
-                    r2FileKey = o.optString("r2FileKey", "").trim(),
-                    r2VersionHash = o.optString("r2VersionHash", "").trim(),
-                    r2UpdatedAt = o.optString("r2UpdatedAt", "").trim(),
                     savedAccountVersions = savedMap
                 )
             }.getOrDefault(ContactsVersionState())
@@ -1038,9 +1032,6 @@ object LocalAdminCache {
                 put("count", state.count)
                 put("bytes", state.bytes)
                 put("generatedAt", state.generatedAt)
-                if (state.r2FileKey.isNotBlank()) put("r2FileKey", state.r2FileKey)
-                if (state.r2VersionHash.isNotBlank()) put("r2VersionHash", state.r2VersionHash)
-                if (state.r2UpdatedAt.isNotBlank()) put("r2UpdatedAt", state.r2UpdatedAt)
                 val accObj = JSONObject()
                 state.savedAccountVersions.forEach { (acc, hash) ->
                     val cleanKey = acc.trim().lowercase(Locale.US)

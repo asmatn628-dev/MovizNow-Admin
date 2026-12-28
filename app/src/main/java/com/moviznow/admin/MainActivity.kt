@@ -319,9 +319,6 @@ fun MovizNowAdminRoot(
                         lastBackgroundedAtMs = 0L
                     }
                 }
-                Lifecycle.Event.ON_RESUME -> {
-                    vm.onAppForegrounded()
-                }
                 else -> Unit
             }
         }
@@ -928,8 +925,6 @@ fun MovizNowAdminRoot(
                             onSyncSingleUserContact = vm::syncSingleUserToGoogleContacts,
                             onToggleContactsBridge = vm::toggleContactsBridge,
                             onSaveAllContactsFromJson = { vm.saveAllContactsFromJsonToSelectedAccount() },
-                            onPushContactsJsonToR2 = { vm.pushContactsJsonToR2() },
-                            onPullContactsJsonFromR2 = vm::pullContactsJsonFromR2,
                             onImportContactsJson = { raw -> vm.importContactsJsonAndSave(raw, saveToTarget = true) },
                             onBuildContactsExportJson = vm::getOrBuildContactsJsonForExport,
                             onSyncWaFlowBridgeNow = vm::syncWaFlowBridgeNow,

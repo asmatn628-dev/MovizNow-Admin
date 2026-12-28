@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -994,6 +995,9 @@ fun ContentShareDialog(
     var isSharingImage by remember { mutableStateOf(false) }
     var missingPromptReason by remember(content.id) { mutableStateOf<String?>(null) }
     var enrichedToSave by remember(content.id) { mutableStateOf<ContentItem?>(null) }
+    var complianceMeets by remember(content.id) { mutableStateOf(true) }
+    var complianceWarnings by remember(content.id) { mutableStateOf<List<String>>(emptyList()) }
+    var pendingShareConfirm by remember(content.id) { mutableStateOf<(() -> Unit)?>(null) }
 
     val qualName = remember(activeContent.qualityId, qualities) {
         qualities.find { it.id == activeContent.qualityId }?.name
@@ -1066,6 +1070,8 @@ fun ContentShareDialog(
                     resolvedUrlMap = res.urlMap
                     customResolvedText = res.formattedText
                     editableText = res.formattedText
+                    complianceMeets = res.meetsRequirements
+                    complianceWarnings = res.warnings
                 }
             }
         } else if (onPrepareShareMultiSeason != null) {
@@ -1183,6 +1189,23 @@ fun ContentShareDialog(
                     }
                 }
 
+                if (!complianceMeets && complianceWarnings.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MovizColors.Amber.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, MovizColors.Amber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Link Requirement Warning", color = MovizColors.Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            complianceWarnings.forEach { warn ->
+                                Text("• $warn", color = MovizColors.TextPrimary, fontSize = 11.sp)
+                            }
+                            Text("Only Pixeldrain and FSL/FSLv2 links are included. You will be asked to confirm before sharing.", color = MovizColors.TextSecondary, fontSize = 10.sp)
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = editableText,
                     onValueChange = { editableText = it },
@@ -1193,12 +1216,30 @@ fun ContentShareDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                fun runWithComplianceCheck(action: () -> Unit) {
+                    if (editableText.isBlank()) {
+                        Toast.makeText(
+                            context,
+                            complianceWarnings.firstOrNull() ?: "No compliant Pixeldrain/FSL links available to share.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
+                    if (!complianceMeets && complianceWarnings.isNotEmpty()) {
+                        pendingShareConfirm = action
+                    } else {
+                        action()
+                    }
+                }
+
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
-                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("MovizNow Share", editableText))
-                            Toast.makeText(context, "Copied share message!", Toast.LENGTH_SHORT).show()
+                            runWithComplianceCheck {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("MovizNow Share", editableText))
+                                Toast.makeText(context, "Copied share message!", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -1206,66 +1247,71 @@ fun ContentShareDialog(
                     }
                     Button(
                         onClick = {
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, editableText)
+                            runWithComplianceCheck {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, editableText)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Sky, contentColor = Color(0xFF082F49))
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
                         Text(" Text", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
+
                     Button(
                         onClick = {
-                            val resolvedSharePoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(
-                                activeContent.posterUrl,
-                                activeContent.id,
-                                activeContent.updatedAt
-                            )
-                            if (resolvedSharePoster.isBlank()) {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, editableText)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
-                                return@Button
-                            }
-                            isSharingImage = true
-                            scope.launch {
-                                val uri = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
-                                        val outFile = File(dir, "poster_${System.currentTimeMillis()}.jpg")
-                                        val conn = (URL(resolvedSharePoster).openConnection() as HttpURLConnection).apply {
-                                            connectTimeout = 10000
-                                            readTimeout = 10000
-                                            doInput = true
-                                            connect()
-                                        }
-                                        conn.inputStream.use { inp ->
-                                            FileOutputStream(outFile).use { out -> inp.copyTo(out) }
-                                        }
-                                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                                    }.getOrNull()
-                                }
-                                isSharingImage = false
-                                if (uri != null) {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/*"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_TEXT, editableText)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Poster + Details"))
-                                } else {
-                                    Toast.makeText(context, "Poster download failed, sharing text", Toast.LENGTH_SHORT).show()
-                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                            runWithComplianceCheck {
+                                val resolvedSharePoster = com.moviznow.admin.data.util.PosterUrlUtils.resolvePosterUrl(
+                                    activeContent.posterUrl,
+                                    activeContent.id,
+                                    activeContent.updatedAt
+                                )
+                                if (resolvedSharePoster.isBlank()) {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, editableText)
                                     }
-                                    context.startActivity(Intent.createChooser(fallback, "Share ${activeContent.title}"))
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share ${activeContent.title}"))
+                                    return@runWithComplianceCheck
+                                }
+                                isSharingImage = true
+                                scope.launch {
+                                    val uri = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
+                                            val outFile = File(dir, "poster_${System.currentTimeMillis()}.jpg")
+                                            val conn = (URL(resolvedSharePoster).openConnection() as HttpURLConnection).apply {
+                                                connectTimeout = 10000
+                                                readTimeout = 10000
+                                                doInput = true
+                                                connect()
+                                            }
+                                            conn.inputStream.use { inp ->
+                                                FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                                            }
+                                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                        }.getOrNull()
+                                    }
+                                    isSharingImage = false
+                                    if (uri != null) {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "image/*"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            putExtra(Intent.EXTRA_TEXT, editableText)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share Poster + Details"))
+                                    } else {
+                                        Toast.makeText(context, "Poster download failed, sharing text", Toast.LENGTH_SHORT).show()
+                                        val fallback = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, editableText)
+                                        }
+                                        context.startActivity(Intent.createChooser(fallback, "Share ${activeContent.title}"))
+                                    }
                                 }
                             }
                         },
@@ -1278,21 +1324,49 @@ fun ContentShareDialog(
                     }
                     Button(
                         onClick = {
-                            runCatching {
-                                val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(editableText)}"))
-                                context.startActivity(waIntent)
-                            }.onFailure {
-                                val fallback = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, editableText)
+                            runWithComplianceCheck {
+                                runCatching {
+                                    val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(editableText)}"))
+                                    context.startActivity(waIntent)
+                                }.onFailure {
+                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, editableText)
+                                    }
+                                    context.startActivity(Intent.createChooser(fallback, "Share via WhatsApp"))
                                 }
-                                context.startActivity(Intent.createChooser(fallback, "Share via WhatsApp"))
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MovizColors.Emerald, contentColor = Color(0xFF022C22))
                     ) {
                         Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+
+                pendingShareConfirm?.let { confirmAction ->
+                    AlertDialog(
+                        onDismissRequest = { pendingShareConfirm = null },
+                        title = { Text("Confirm Share Requirements") },
+                        text = {
+                            Text(
+                                complianceWarnings.joinToString("\n• ", prefix = "• ") +
+                                    "\n\nOnly compliant Pixeldrain and FSL/FSLv2 links are included. Share anyway?"
+                            )
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                pendingShareConfirm = null
+                                confirmAction()
+                            }) {
+                                Text("Confirm & Share")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingShareConfirm = null }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
         }
