@@ -3110,9 +3110,9 @@ class AdminViewModel(
                     preferredAccount = _uiState.value.selectedContactsAccount
                 )
                 val targetLabel = LocalContactsManager.formatTargetAccountLabel(targetAccount)
-                val targetUsers = built.toUserProfiles()
+                val targetUsers = built.toUserProfiles().filter { LocalContactsManager.isMovizNowProfileLinked(it) }
                 if (targetUsers.isEmpty()) {
-                    showToast("No valid contacts with phone numbers found in JSON")
+                    showToast("No MovizNow-linked contacts with valid phone numbers found in JSON")
                     return@launch
                 }
 
@@ -3132,7 +3132,6 @@ class AdminViewModel(
                 var created = 0
                 var updated = 0
                 var alreadySynced = 0
-                var cleaned = 0
                 var failed = 0
                 val total = targetUsers.size
                 _uiState.update { it.copy(contactsSyncProgress = 0 to total) }
@@ -3169,29 +3168,6 @@ class AdminViewModel(
                             failed++
                         }
                     }
-
-                    // Clean MovizNow metadata (keeping Name & City) from contacts not linked to any profile
-                    val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(targetUsers.map { it.phone })
-                    if (linkedPhoneKeys.isNotEmpty() && existingContacts.isNotEmpty()) {
-                        for (person in existingContacts) {
-                            if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) continue
-                            if (!LocalContactsManager.hasMovizNowMetadata(person) &&
-                                !LocalContactsManager.hasMovizNowGroupLabel(person)
-                            ) {
-                                continue
-                            }
-                            val clearRes = LocalContactsManager.clearMovizNowMetadataFromContact(
-                                context = ctx,
-                                accountEmail = targetAccount,
-                                existing = person
-                            )
-                            if (clearRes.isSuccess) {
-                                if (clearRes.getOrNull() == true) cleaned++
-                            } else {
-                                failed++
-                            }
-                        }
-                    }
                 }
 
                 if (failed == 0) {
@@ -3219,7 +3195,6 @@ class AdminViewModel(
 
                 showToast(
                     "Saved to $targetLabel: $created new, $updated updated, $alreadySynced unchanged" +
-                        (if (cleaned > 0) ", $cleaned cleaned" else "") +
                         (if (failed > 0) ", $failed failed" else "")
                 )
                 compareGoogleContacts()
@@ -3474,7 +3449,7 @@ class AdminViewModel(
             _uiState.update { it.copy(isComparingContacts = true, hasContactsPermission = true) }
             val discovered = LocalContactsManager.discoverGoogleAccounts(ctx, accountEmail)
             LocalContactsManager.fetchLocalGoogleContacts(ctx, accountEmail).onSuccess { people ->
-                val usersWithPhone = targetUsers.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+                val usersWithPhone = targetUsers.filter { LocalContactsManager.isMovizNowProfileLinked(it) }
                 val linkedComparisons = usersWithPhone.map { u ->
                     val matched = LocalContactsManager.pickBestMatchingContact(people, u.phone)
                     val isManaged = LocalContactsManager.isMovizNowManagedContact(matched)
@@ -3503,47 +3478,11 @@ class AdminViewModel(
                     )
                 }
 
-                // Always compute linked phone keys from the FULL loaded user list (never a filtered subset)
-                val allLinkedUsers = _uiState.value.users.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
-                val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(allLinkedUsers.map { it.phone })
-                val cleanupComparisons = if (linkedPhoneKeys.isNotEmpty()) {
-                    people.mapNotNull { person ->
-                        if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) {
-                            return@mapNotNull null
-                        }
-                        if (!LocalContactsManager.hasMovizNowMetadata(person) &&
-                            !LocalContactsManager.hasMovizNowGroupLabel(person)
-                        ) {
-                            return@mapNotNull null
-                        }
-                        val reasons = LocalContactsManager.getMovizNowClearReasons(person)
-                        if (reasons.isEmpty()) return@mapNotNull null
-                        val displayPhone = person.phoneNumbers.firstOrNull().orEmpty()
-                        GoogleContactComparisonItem(
-                            user = UserProfile(
-                                uid = "cleanup_${person.resourceName}",
-                                displayName = person.displayName,
-                                phone = displayPhone
-                            ),
-                            matchedContact = person,
-                            expectedContactName = person.displayName,
-                            currentContactName = person.displayName,
-                            action = "cleanup",
-                            diffReason = "Not linked to MovizNow — ${reasons.joinToString(" · ")} (name & city kept)",
-                            selected = true,
-                            isManagedByMovizNow = true
-                        )
-                    }
-                } else {
-                    emptyList()
-                }
-
-                val comparisons = (linkedComparisons + cleanupComparisons).sortedBy {
+                val comparisons = linkedComparisons.sortedBy {
                     when (it.action) {
                         "create" -> 0
                         "update" -> 1
-                        "cleanup" -> 2
-                        else -> 3
+                        else -> 2
                     }
                 }
                 _uiState.update {
@@ -3564,7 +3503,9 @@ class AdminViewModel(
         _uiState.update { state ->
             state.copy(
                 googleContactComparisons = state.googleContactComparisons.map {
-                    if (it.user.uid == uid && (it.action == "create" || it.action == "update" || it.action == "cleanup")) {
+                    if (it.user.uid == uid && (it.action == "create" || it.action == "update") &&
+                        LocalContactsManager.isMovizNowProfileLinked(it.user)
+                    ) {
                         it.copy(selected = !it.selected)
                     } else {
                         it
@@ -3584,7 +3525,8 @@ class AdminViewModel(
         val accountEmail = _uiState.value.selectedContactsAccount
         val targetLabel = LocalContactsManager.formatTargetAccountLabel(accountEmail)
         val selected = _uiState.value.googleContactComparisons.filter {
-            it.selected && (it.action == "create" || it.action == "update" || it.action == "cleanup")
+            it.selected && (it.action == "create" || it.action == "update") &&
+                LocalContactsManager.isMovizNowProfileLinked(it.user)
         }
         if (selected.isEmpty()) {
             showToast("No pending contact changes selected")
@@ -3593,7 +3535,6 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingContacts = true, contactsSyncProgress = 0 to selected.size) }
             var saved = 0
-            var cleaned = 0
             var failed = 0
             val createdGroupId = LocalContactsManager.getOrCreateLocalContactGroup(
                 ctx,
@@ -3607,19 +3548,6 @@ class AdminViewModel(
             )
             selected.forEachIndexed { idx, item ->
                 _uiState.update { it.copy(contactsSyncProgress = (idx + 1) to selected.size) }
-                if (item.action == "cleanup") {
-                    val clearRes = LocalContactsManager.clearMovizNowMetadataFromContact(
-                        context = ctx,
-                        accountEmail = accountEmail,
-                        existing = item.matchedContact
-                    )
-                    if (clearRes.isSuccess) {
-                        if (clearRes.getOrNull() == true) cleaned++
-                    } else {
-                        failed++
-                    }
-                    return@forEachIndexed
-                }
                 val stdPhone = ChunkCodec.standardizePhone(item.user.phone)
                 if (stdPhone.isBlank()) return@forEachIndexed
                 val fields = buildUserContactFields(item.user, item.matchedContact)
@@ -3643,7 +3571,6 @@ class AdminViewModel(
             _uiState.update { it.copy(isSyncingContacts = false, contactsSyncProgress = null) }
             showToast(
                 "Saved $saved contact(s) to $targetLabel" +
-                    (if (cleaned > 0) ", $cleaned cleaned" else "") +
                     (if (failed > 0) ", $failed failed" else "")
             )
             compareGoogleContacts()
@@ -3655,6 +3582,10 @@ class AdminViewModel(
         if (ctx == null || !LocalContactsManager.hasContactsPermission(ctx)) {
             _uiState.update { it.copy(hasContactsPermission = false) }
             showToast("Grant Contacts permission to sync contacts")
+            return
+        }
+        if (!LocalContactsManager.isMovizNowProfileLinked(user)) {
+            showToast("Only MovizNow-linked profiles can be synced to contacts")
             return
         }
         val stdPhone = ChunkCodec.standardizePhone(user.phone)
@@ -3725,7 +3656,7 @@ class AdminViewModel(
         if (usersToSync.isEmpty()) return
         val ctx = LocalAdminCache.appContextOrNull() ?: return
         if (!LocalContactsManager.hasContactsPermission(ctx)) return
-        val eligible = usersToSync.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+        val eligible = usersToSync.filter { LocalContactsManager.isMovizNowProfileLinked(it) }
         if (eligible.isEmpty()) return
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -3781,15 +3712,14 @@ class AdminViewModel(
     }
 
     /**
-     * Batch-compares device Google / Phone Contacts and syncs all missing or changed contacts
-     * (and cleans MovizNow metadata from unlinked contacts while preserving name & city)
-     * in the selected account silently when the full user list refreshes.
+     * Batch-compares device Google / Phone Contacts and syncs only contacts linked to
+     * MovizNow user profiles in the selected account silently when the full user list refreshes.
      */
     private fun autoSyncContactsDiffSilently(users: List<UserProfile>) {
         if (users.isEmpty()) return
         val ctx = LocalAdminCache.appContextOrNull() ?: return
         if (!LocalContactsManager.hasContactsPermission(ctx)) return
-        val eligible = users.filter { !it.phone.isNullOrBlank() && it.status != "deleted" }
+        val eligible = users.filter { LocalContactsManager.isMovizNowProfileLinked(it) }
         if (eligible.isEmpty()) return
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -3837,24 +3767,6 @@ class AdminViewModel(
                         companyStatus = fields.companyStatus,
                         expiryEventDate = fields.expiryEventDate
                     )
-                }
-
-                // Clean MovizNow metadata (keeping Name & City) from contacts not linked to any user profile
-                val linkedPhoneKeys = LocalContactsManager.buildLinkedPhoneKeys(eligible.map { it.phone })
-                if (linkedPhoneKeys.isNotEmpty() && people.isNotEmpty()) {
-                    for (person in people) {
-                        if (LocalContactsManager.isContactLinkedToPhoneKeys(person, linkedPhoneKeys)) continue
-                        if (!LocalContactsManager.hasMovizNowMetadata(person) &&
-                            !LocalContactsManager.hasMovizNowGroupLabel(person)
-                        ) {
-                            continue
-                        }
-                        LocalContactsManager.clearMovizNowMetadataFromContact(
-                            context = ctx,
-                            accountEmail = accountEmail,
-                            existing = person
-                        )
-                    }
                 }
             }
         }

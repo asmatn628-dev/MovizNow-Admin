@@ -465,6 +465,15 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                         val stdPhone = ChunkCodec.standardizePhone(rawPhone)
                         if (stdPhone.isNotBlank()) {
                             val uidRaw = dataMap["uid"].orEmpty().trim().ifBlank { null }
+                            val incomingStatus = dataMap["status"].orEmpty().trim()
+                            if (!LocalContactsManager.isMovizNowProfileUid(uidRaw)) {
+                                Log.d(TAG, "Ignoring contact_upsert FCM without linked MovizNow profile UID: $stdPhone")
+                                return@withTimeoutOrNull
+                            }
+                            if (incomingStatus.equals("deleted", ignoreCase = true)) {
+                                Log.d(TAG, "Ignoring contact_upsert FCM for deleted MovizNow profile: $stdPhone")
+                                return@withTimeoutOrNull
+                            }
                             val updatedAtRaw = dataMap["updatedAt"].orEmpty().trim().ifBlank { null }
                             val incomingMs = ChunkCodec.parseIsoTimestampMillis(updatedAtRaw)
                             val digits = stdPhone.filter { it.isDigit() }

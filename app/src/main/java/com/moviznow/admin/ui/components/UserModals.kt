@@ -3016,40 +3016,36 @@ fun GoogleContactsCompareModal(
     val list by produceState(initialValue = emptyList<GoogleContactComparisonItem>(), state.googleContactComparisons, filterAction) {
         value = withContext(Dispatchers.Default) {
             when (filterAction) {
-                "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" || it.action == "cleanup" }
+                "needs_action" -> state.googleContactComparisons.filter { it.action == "create" || it.action == "update" }
                 "create" -> state.googleContactComparisons.filter { it.action == "create" }
                 "update" -> state.googleContactComparisons.filter { it.action == "update" }
-                "cleanup" -> state.googleContactComparisons.filter { it.action == "cleanup" }
                 "synced" -> state.googleContactComparisons.filter { it.action == "synced" }
                 else -> state.googleContactComparisons
             }
         }
     }
 
-    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0, 0), state.googleContactComparisons) {
+    val contactCounts by produceState(initialValue = listOf(0, 0, 0, 0), state.googleContactComparisons) {
         value = withContext(Dispatchers.Default) {
             var createCnt = 0
             var updateCnt = 0
             var syncedCnt = 0
-            var cleanupCnt = 0
             var selectedCnt = 0
             state.googleContactComparisons.forEach { c ->
                 when (c.action) {
                     "create" -> createCnt++
                     "update" -> updateCnt++
                     "synced" -> syncedCnt++
-                    "cleanup" -> cleanupCnt++
                 }
-                if (c.selected && (c.action == "create" || c.action == "update" || c.action == "cleanup")) selectedCnt++
+                if (c.selected && (c.action == "create" || c.action == "update")) selectedCnt++
             }
-            listOf(createCnt, updateCnt, syncedCnt, selectedCnt, cleanupCnt)
+            listOf(createCnt, updateCnt, syncedCnt, selectedCnt)
         }
     }
     val createCnt = contactCounts[0]
     val updateCnt = contactCounts[1]
     val syncedCnt = contactCounts[2]
     val selectedToSync = contactCounts[3]
-    val cleanupCnt = contactCounts[4]
 
     SelectableDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -3500,7 +3496,6 @@ fun GoogleContactsCompareModal(
                                 listOf(
                                     Triple("Update", updateCnt, MovizColors.Amber),
                                     Triple("Missing", createCnt, MovizColors.Sky),
-                                    Triple("Cleanup", cleanupCnt, MovizColors.Red),
                                     Triple("Synced", syncedCnt, MovizColors.Emerald)
                                 ).forEach { (lbl, cnt, clr) ->
                                     Surface(
@@ -3527,10 +3522,9 @@ fun GoogleContactsCompareModal(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 listOf(
-                                    "needs_action" to "Pending (${createCnt + updateCnt + cleanupCnt})",
+                                    "needs_action" to "Pending (${createCnt + updateCnt})",
                                     "create" to "Create ($createCnt)",
                                     "update" to "Update ($updateCnt)",
-                                    "cleanup" to "Cleanup ($cleanupCnt)",
                                     "synced" to "Synced ($syncedCnt)",
                                     "all" to "All (${state.googleContactComparisons.size})"
                                 ).forEach { (k, lbl) ->
@@ -3560,7 +3554,7 @@ fun GoogleContactsCompareModal(
                             }
                         } else {
                             items(list, key = { it.user.uid }) { item ->
-                                val isActionable = item.action == "create" || item.action == "update" || item.action == "cleanup"
+                                val isActionable = item.action == "create" || item.action == "update"
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MovizColors.BgElevated,
@@ -3592,14 +3586,10 @@ fun GoogleContactsCompareModal(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 StatusBadge(
-                                                    text = when (item.action) {
-                                                        "cleanup" -> "CLEANUP"
-                                                        else -> item.action.uppercase()
-                                                    },
+                                                    text = item.action.uppercase(),
                                                     color = when (item.action) {
                                                         "create" -> MovizColors.Sky
                                                         "update" -> MovizColors.Amber
-                                                        "cleanup" -> MovizColors.Red
                                                         else -> MovizColors.Emerald
                                                     }
                                                 )

@@ -190,6 +190,20 @@ object LocalContactsManager {
         return merged.ifBlank { null }
     }
 
+    fun isMovizNowProfileUid(uid: String?): Boolean {
+        val clean = uid?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        return !clean.startsWith("waflow_", ignoreCase = true) &&
+            !clean.startsWith("cleanup_", ignoreCase = true)
+    }
+
+    fun isMovizNowProfileLinked(user: com.moviznow.admin.data.model.UserProfile?): Boolean {
+        if (user == null) return false
+        if (user.status.equals("deleted", ignoreCase = true)) return false
+        if (user.phone.isNullOrBlank()) return false
+        return isMovizNowProfileUid(user.uid)
+    }
+
     fun isMovizNowManagedContact(person: GoogleContactPerson?): Boolean {
         if (person == null) return false
         if (hasMovizNowGroupLabel(person)) return true
@@ -1186,7 +1200,8 @@ object LocalContactsManager {
     /**
      * Removes ONLY MovizNow-written metadata (Role/Status Organization row, custom "Expiry" event,
      * UID/Role/Status/Expiry/Source/Updated tokens from Note, placeholder @moviznow.com emails, and
-     * Created/Modified by MovizNow group labels) from an UNLINKED contact.
+     * Created/Modified by MovizNow group labels) ONLY from a contact linked to a MovizNow profile
+     * (matching [linkedPhoneKeys]). Unlinked/personal contacts are never modified.
      *
      * Always preserves: contact Name, Phone numbers, City (StructuredPostal and City: note token),
      * personal emails, personal employers/jobs, personal notes, birthdays/events, and other labels.
@@ -1194,13 +1209,17 @@ object LocalContactsManager {
     suspend fun clearMovizNowMetadataFromContact(
         context: Context,
         accountEmail: String,
-        existing: GoogleContactPerson?
+        existing: GoogleContactPerson?,
+        linkedPhoneKeys: Set<String> = emptySet()
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
             if (!hasContactsPermission(context)) {
                 return@withContext Result.failure(SecurityException("Contacts permission is required."))
             }
             if (existing == null) return@withContext Result.success(false)
+            if (linkedPhoneKeys.isEmpty() || !isContactLinkedToPhoneKeys(existing, linkedPhoneKeys)) {
+                return@withContext Result.success(false)
+            }
             if (!hasMovizNowMetadata(existing) && !hasMovizNowGroupLabel(existing)) {
                 return@withContext Result.success(false)
             }
