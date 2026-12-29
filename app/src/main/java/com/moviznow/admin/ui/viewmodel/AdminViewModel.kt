@@ -3344,8 +3344,14 @@ class AdminViewModel(
     }
 
     private fun buildUserContactFields(u: UserProfile, matched: GoogleContactPerson? = null): UserContactFields {
-        val expectedName = matched?.displayName?.takeIf { it.isNotBlank() }
-            ?: ChunkCodec.formatCleanGoogleContactName(u, matched?.displayName)
+        val existingName = matched?.displayName?.trim().orEmpty()
+        val expectedName = when {
+            existingName.isBlank() -> ChunkCodec.formatCleanGoogleContactName(u, existingName)
+            ChunkCodec.hasLegacyMovizNowContactName(existingName) ->
+                ChunkCodec.cleanLegacyMovizNowContactName(existingName)
+                    .ifBlank { ChunkCodec.formatCleanGoogleContactName(u, existingName) }
+            else -> existingName
+        }
         val cleanEmail = ChunkCodec.cleanContactEmail(u.email)
         val cleanCity = ChunkCodec.cleanContactCity(u.city)
         val companyStatus = ChunkCodec.formatContactCompanyStatus(u.status, u.expiryDate, u.role)
@@ -3391,8 +3397,16 @@ class AdminViewModel(
 
     private fun computeContactDiffs(matched: GoogleContactPerson, f: UserContactFields): List<String> {
         val diffs = mutableListOf<String>()
-        if (matched.displayName.isBlank() && f.name.isNotBlank()) {
-            diffs.add("Name: \"${f.name}\"")
+        val existingDisplay = matched.displayName.trim()
+        if (f.name.isNotBlank() && (
+                existingDisplay.isBlank() ||
+                    (ChunkCodec.hasLegacyMovizNowContactName(existingDisplay) && existingDisplay != f.name.trim())
+                )
+        ) {
+            diffs.add(
+                if (existingDisplay.isBlank()) "Name: \"${f.name}\""
+                else "Clean name: \"${f.name}\""
+            )
         }
         val rawCity = matched.city.orEmpty().trim()
         val existingCity = ChunkCodec.cleanContactCity(rawCity).orEmpty()

@@ -1057,20 +1057,30 @@ object LocalContactsManager {
                 }
                 context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             } else {
-                // Update ONLY metadata on existing linked contacts:
-                // - Never overwrite an existing non-blank contact name (StructuredName).
+                // Update ONLY metadata (plus legacy MovizNow name cleanup) on existing linked contacts:
+                // - Clean legacy MovizNow prefixes/placeholders; otherwise keep existing non-blank names.
                 // - Preserve personal notes, personal employers/jobs, personal emails, and real birthdays/events.
                 // - Add "Modified by MovizNow" label while keeping existing labels intact.
                 val ops = arrayListOf<ContentProviderOperation>()
 
                 val existingNameId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                if (existing?.displayName.isNullOrBlank() && formattedName.isNotBlank()) {
+                val existingDisplay = existing?.displayName.orEmpty().trim()
+                val shouldWriteCleanName = formattedName.isNotBlank() && (
+                    existingDisplay.isBlank() ||
+                        (com.moviznow.admin.data.firebase.ChunkCodec.hasLegacyMovizNowContactName(existingDisplay) &&
+                            existingDisplay != formattedName.trim())
+                    )
+                if (shouldWriteCleanName) {
                     if (existingNameId != null) {
                         ops.add(
                             ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
                                 .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNameId.toString()))
                                 .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, formattedName)
                                 .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, formattedName)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME, null as String?)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, null as String?)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.PREFIX, null as String?)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.SUFFIX, null as String?)
                                 .build()
                         )
                     } else {

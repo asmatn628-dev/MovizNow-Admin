@@ -703,19 +703,45 @@ object ChunkCodec {
         return trimmed
     }
 
+    private val LEGACY_CONTACT_PREFIX_REGEX = Regex(
+        """^(?:(?:Exd|Exp|Expired)(?:\s*[-·|:]\s*|\s+|(?=[A-Za-z]{1,5}(?:\s*[-/]?\s*\d{2,4}[/.-]\d{2}|Pending|Lifetime|Expired)))|(?:[A-Za-z]{0,5}(?:Pending|Lifetime|Expired)|(?:AU|AB|AV|AT|ASC|ACM|AUM|AM|AA|AO|AD|ADM|TM|TR|UM|CM|VIP)\s+(?:Pending|Lifetime|Expired))(?:\s*[-·|:]\s*|\s+)|(?:[A-Za-z]{1,5}[\s-]*)?\d{2,4}[/.-]\d{2}[/.-]\d{2,4}(?:\s*[-·|:]\s*|\s+))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEGACY_CITY_PLACEHOLDER_REGEX = Regex("""\s*\(\s*city\s*\)\s*""", RegexOption.IGNORE_CASE)
+    private val PAREN_CITY_TAG_REGEX = Regex("""\s*\([^)]*[A-Za-z][^)]*\)\s*""")
+
+    fun hasLegacyMovizNowContactName(rawName: String?): Boolean {
+        val clean = rawName?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        return LEGACY_CONTACT_PREFIX_REGEX.containsMatchIn(clean) ||
+            LEGACY_CITY_PLACEHOLDER_REGEX.containsMatchIn(clean)
+    }
+
+    fun cleanLegacyMovizNowContactName(rawName: String?): String {
+        val original = rawName?.trim().orEmpty()
+        if (original.isBlank()) return ""
+        val hadPrefix = LEGACY_CONTACT_PREFIX_REGEX.containsMatchIn(original)
+        var cleaned = original
+        if (hadPrefix) {
+            repeat(4) {
+                cleaned = cleaned.replace(LEGACY_CONTACT_PREFIX_REGEX, "").trim()
+            }
+            cleaned = cleaned.replace(PAREN_CITY_TAG_REGEX, " ")
+        } else {
+            cleaned = cleaned.replace(LEGACY_CITY_PLACEHOLDER_REGEX, " ")
+        }
+        return cleaned.replace(Regex("""\s{2,}"""), " ").trim()
+    }
+
     fun stripOldContactPrefixesAndCity(rawName: String?): String {
         if (rawName.isNullOrBlank()) return ""
-        val prefixRegex = Regex(
-            """^(?:(?:Exd|EXD|exd)\s+)?(?:AUPending|ABPending|AVPending|ATPending|ASCPending|ACMPending|AUMPending|AMPending|AAPending|(?:[A-Za-z]{2,4})?\s*(?:\d{2,4}[/.-]\d{2}[/.-]\d{2,4}|Pending))\s*""",
-            RegexOption.IGNORE_CASE
-        )
         var cleaned = rawName.trim()
         // Strip repeated prefixes if a contact was formatted more than once
-        repeat(2) {
-            cleaned = cleaned.replace(prefixRegex, "").trim()
+        repeat(4) {
+            cleaned = cleaned.replace(LEGACY_CONTACT_PREFIX_REGEX, "").trim()
         }
         // Strip trailing parenthetical city tags like "(Lahore)" or "(City)" while leaving phone numbers
-        cleaned = cleaned.replace(Regex("""\s*\([^)]*[A-Za-z][^)]*\)\s*"""), " ")
+        cleaned = cleaned.replace(PAREN_CITY_TAG_REGEX, " ")
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
         return cleaned

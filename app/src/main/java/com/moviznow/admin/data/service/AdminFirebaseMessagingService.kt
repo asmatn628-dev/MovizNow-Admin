@@ -489,7 +489,14 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                                     rawPhone = stdPhone
                                 ).getOrNull()
 
-                                val existingName = matched?.displayName?.takeIf { it.isNotBlank() }
+                                val rawExistingName = matched?.displayName?.trim().orEmpty()
+                                val existingName = rawExistingName.takeIf { it.isNotBlank() }?.let { current ->
+                                    if (ChunkCodec.hasLegacyMovizNowContactName(current)) {
+                                        ChunkCodec.cleanLegacyMovizNowContactName(current).ifBlank { null }
+                                    } else {
+                                        current
+                                    }
+                                }
                                 val rawName = dataMap["name"].orEmpty().trim()
                                 val rawDigitsOnly = rawName.filter { it.isDigit() }
                                 val incomingIsRealName = rawName.isNotBlank() &&
