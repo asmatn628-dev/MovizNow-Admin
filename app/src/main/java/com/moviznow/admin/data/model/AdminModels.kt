@@ -816,7 +816,8 @@ data class GoogleContactPerson(
     val organizationTitle: String? = null,
     val expiryEventDate: String? = null,
     val groupTitles: List<String> = emptyList(),
-    val isPhoneLocalAccount: Boolean = false
+    val isPhoneLocalAccount: Boolean = false,
+    val noteRowCount: Int = 0
 )
 
 data class GoogleContactComparisonItem(

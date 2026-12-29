@@ -753,7 +753,25 @@ object ChunkCodec {
         }
     }
 
-    fun formatContactCompanyStatus(status: String?, expiryDate: String?): String {
+    fun formatShortExpiryDate(expiryDate: String?): String? {
+        val raw = expiryDate?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", ignoreCase = true) || raw.equals("None", ignoreCase = true)) {
+            return null
+        }
+        if (raw.equals("Lifetime", ignoreCase = true)) return "Lifetime"
+        val ymd = getExpiryDateInputValue(raw).ifBlank { raw.substringBefore("T").trim() }
+        val match = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").find(ymd) ?: return ymd.ifBlank { null }
+        val yy = match.groupValues[1].takeLast(2)
+        val mm = match.groupValues[2]
+        val dd = match.groupValues[3]
+        return "$dd/$mm/$yy"
+    }
+
+    fun formatContactCompanyStatus(
+        status: String?,
+        expiryDate: String?,
+        role: String? = null
+    ): String {
         val s = status?.trim()?.lowercase(Locale.US).orEmpty()
         val effective = when {
             s == "deleted" -> "Deleted"
@@ -764,7 +782,11 @@ object ChunkCodec {
             s == "active" || s == "approved" -> "Active"
             else -> "Member"
         }
-        return "MovizNow · $effective"
+        val parts = mutableListOf("MovizNow")
+        formatContactRoleTitle(role)?.let { parts.add(it) }
+        parts.add(effective)
+        formatShortExpiryDate(expiryDate)?.let { parts.add(it) }
+        return parts.joinToString(" • ")
     }
 
     fun formatContactExpiryEventDate(expiryDate: String?): String? {
@@ -790,7 +812,8 @@ object ChunkCodec {
         role?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("Role: $it") }
         status?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add("Status: $it") }
         val expiryLabel = expiryDate?.trim()?.takeIf { it.isNotBlank() }?.let {
-            if (it.equals("Lifetime", ignoreCase = true)) "Lifetime" else it.substringBefore("T")
+            if (it.equals("Lifetime", ignoreCase = true)) "Lifetime"
+            else getExpiryDateInputValue(it).ifBlank { it.substringBefore("T") }
         } ?: "None"
         parts.add("Expiry: $expiryLabel")
         cleanContactCity(city)?.let { parts.add("City: $it") }

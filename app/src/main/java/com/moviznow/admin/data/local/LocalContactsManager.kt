@@ -72,6 +72,34 @@ object LocalContactsManager {
         return MOVIZNOW_STRIPPABLE_NOTE_PREFIXES.any { clean.startsWith(it, ignoreCase = true) }
     }
 
+    private val INLINE_UID_SPLIT_REGEX = Regex("""([^|\s])\s+(?=UID:\s)""", RegexOption.IGNORE_CASE)
+    private val INLINE_AFTER_SOURCE_SPLIT_REGEX = Regex(
+        """\b(Source:\s*(?:MovizNow|WaFlow|WaEduNex|EduNex))\s+(?=(?:UID|Role|Status|Expiry|City|Source|Updated):\s)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_AFTER_UPDATED_SPLIT_REGEX = Regex(
+        """\b(Updated:\s*\d{4}-\d{2}-\d{2}(?:T[0-9:.+\-Z]+)?)\s+(?=(?:UID|Role|Status|Expiry|City|Source|Updated):\s)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NOTE_EXPIRY_REGEX = Regex(
+        """(?:^|\||\s)Expiry:\s*(Lifetime|\d{4}-\d{2}-\d{2})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun splitNoteSegments(note: String?): List<String> {
+        if (note.isNullOrBlank()) return emptyList()
+        val expanded = note
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace(INLINE_AFTER_UPDATED_SPLIT_REGEX, "$1\n")
+            .replace(INLINE_AFTER_SOURCE_SPLIT_REGEX, "$1\n")
+            .replace(INLINE_UID_SPLIT_REGEX, "$1\n")
+        return expanded.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+    }
+
     private fun isMovizNowMetadataLine(line: String): Boolean {
         val clean = line.trim()
         if (clean.isBlank()) return false
@@ -80,7 +108,10 @@ object LocalContactsManager {
         if (hasUid) return true
         val hasMovizNowSource = tokens.any {
             it.startsWith("Source:", ignoreCase = true) &&
-                (it.contains("MovizNow", ignoreCase = true) || it.contains("WaFlow", ignoreCase = true))
+                (it.contains("MovizNow", ignoreCase = true) ||
+                    it.contains("WaFlow", ignoreCase = true) ||
+                    it.contains("WaEduNex", ignoreCase = true) ||
+                    it.contains("EduNex", ignoreCase = true))
         }
         if (hasMovizNowSource) return true
         val recognizedCount = tokens.count { isMovizNowNoteToken(it) }
@@ -89,7 +120,29 @@ object LocalContactsManager {
 
     fun hasMovizNowNoteMetadata(note: String?): Boolean {
         if (note.isNullOrBlank()) return false
-        return note.lineSequence().any { isMovizNowMetadataLine(it) }
+        return splitNoteSegments(note).any { isMovizNowMetadataLine(it) }
+    }
+
+    fun hasDuplicateMovizNowNote(note: String?): Boolean {
+        if (note.isNullOrBlank()) return false
+        val segments = splitNoteSegments(note)
+        val metaCount = segments.count { isMovizNowMetadataLine(it) }
+        if (metaCount > 1) return true
+        val personal = segments.filter { !isMovizNowMetadataLine(it) }
+        return personal.size != personal.distinctBy { it.lowercase() }.size
+    }
+
+    fun extractExpiryFromNote(note: String?): String? {
+        if (note.isNullOrBlank()) return null
+        val segments = splitNoteSegments(note)
+        val prioritized = segments.filter { isMovizNowMetadataLine(it) } + segments.filter { !isMovizNowMetadataLine(it) }
+        for (seg in prioritized) {
+            val match = NOTE_EXPIRY_REGEX.find(seg) ?: continue
+            val value = match.groupValues[1].trim()
+            if (value.equals("Lifetime", ignoreCase = true)) return "Lifetime"
+            if (value.isNotBlank() && !value.equals("None", ignoreCase = true)) return value
+        }
+        return null
     }
 
     fun hasMovizNowCompany(company: String?): Boolean {
@@ -118,13 +171,13 @@ object LocalContactsManager {
 
     /**
      * Human-readable list of MovizNow fields that would be removed when cleaning
-     * an unlinked contact (City and Name are always kept intact).
+     * a contact (City and Name are always kept intact).
      */
     fun getMovizNowClearReasons(person: GoogleContactPerson?): List<String> {
         if (person == null) return emptyList()
         val reasons = mutableListOf<String>()
         if (hasMovizNowCompany(person.organizationCompany)) reasons.add("Clear role/status")
-        if (!person.expiryEventDate.isNullOrBlank()) reasons.add("Clear expiry")
+        if (!person.expiryEventDate.isNullOrBlank()) reasons.add("Remove separate expiry date")
         if (hasMovizNowNoteMetadata(person.biography)) reasons.add("Clear UID/meta note")
         if (hasPlaceholderEmail(person)) reasons.add("Remove placeholder email")
         if (hasMovizNowGroupLabel(person)) reasons.add("Remove MovizNow label")
@@ -132,16 +185,22 @@ object LocalContactsManager {
     }
 
     /**
-     * Preserves any personal/custom lines in an existing contact note while replacing
-     * ONLY MovizNow's structured metadata line with [movizNowNote].
+     * Preserves any personal/custom lines in an existing contact note (deduplicated)
+     * while purging ALL old MovizNow metadata blocks (including inline-concatenated duplicates)
+     * and writing ONLY [movizNowNote] once.
      */
     fun mergeNoteWithMovizNowMetadata(existingNote: String?, movizNowNote: String): String {
         val cleanIncoming = movizNowNote.trim()
-        val personalLines = existingNote.orEmpty()
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !isMovizNowMetadataLine(it) }
-            .toList()
+        val incomingHasCity = Regex("""(?:^|\||\s)City:\s*\S""", RegexOption.IGNORE_CASE).containsMatchIn(cleanIncoming)
+        val seenPersonal = linkedSetOf<String>()
+        val personalLines = mutableListOf<String>()
+        splitNoteSegments(existingNote).forEach { seg ->
+            if (isMovizNowMetadataLine(seg)) return@forEach
+            if (incomingHasCity && seg.startsWith("City:", ignoreCase = true) && !seg.contains("|")) return@forEach
+            if (seenPersonal.add(seg.lowercase())) {
+                personalLines.add(seg)
+            }
+        }
         return buildList {
             addAll(personalLines)
             if (cleanIncoming.isNotBlank()) add(cleanIncoming)
@@ -153,26 +212,24 @@ object LocalContactsManager {
      * ignoring any personal note text the user saved on the contact.
      */
     fun extractMovizNowMetadataLine(existingNote: String?): String {
-        return existingNote.orEmpty()
-            .lineSequence()
-            .map { it.trim() }
+        return splitNoteSegments(existingNote)
             .firstOrNull { isMovizNowMetadataLine(it) }
             .orEmpty()
     }
 
     /**
      * Strips ONLY MovizNow metadata tokens (UID, Role, Status, Expiry, Source, Updated)
-     * from a contact note while preserving personal text and keeping `City:` tokens intact.
+     * from a contact note (handling multiple/inline duplicates) while preserving personal
+     * text and keeping `City:` tokens intact (deduplicated).
      * Returns null when nothing remains after stripping.
      */
     fun stripMovizNowMetadataFromNote(existingNote: String?, keepCityToken: Boolean = true): String? {
         if (existingNote.isNullOrBlank()) return null
+        val seen = linkedSetOf<String>()
         val keptLines = mutableListOf<String>()
-        existingNote.lineSequence().forEach { rawLine ->
-            val line = rawLine.trim()
-            if (line.isBlank()) return@forEach
+        splitNoteSegments(existingNote).forEach { line ->
             if (!isMovizNowMetadataLine(line)) {
-                keptLines.add(line)
+                if (seen.add(line.lowercase())) keptLines.add(line)
                 return@forEach
             }
             val remainingTokens = line.split("|")
@@ -183,7 +240,8 @@ object LocalContactsManager {
                     !isMovizNowStrippableNoteToken(token)
                 }
             if (remainingTokens.isNotEmpty()) {
-                keptLines.add(remainingTokens.joinToString(" | "))
+                val joined = remainingTokens.joinToString(" | ")
+                if (seen.add(joined.lowercase())) keptLines.add(joined)
             }
         }
         val merged = keptLines.joinToString("\n").trim()
@@ -420,7 +478,8 @@ object LocalContactsManager {
 
             val phonesMap = hashMapOf<Long, MutableList<String>>()
             val emailsMap = hashMapOf<Long, MutableList<String>>()
-            val notesMap = hashMapOf<Long, String>()
+            val notesMap = hashMapOf<Long, MutableList<String>>()
+            val noteRowCountMap = hashMapOf<Long, Int>()
             val structuredNamesMap = hashMapOf<Long, String>()
             val citiesMap = hashMapOf<Long, String>()
             val orgCompanyMap = hashMapOf<Long, String>()
@@ -487,7 +546,8 @@ object LocalContactsManager {
                                 if (val1.isNotBlank()) emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                             }
                             ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                                if (val1.isNotBlank()) notesMap.putIfAbsent(rawId, val1)
+                                noteRowCountMap[rawId] = (noteRowCountMap[rawId] ?: 0) + 1
+                                if (val1.isNotBlank()) notesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                             }
                             ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
                                 if (val7.isNotBlank()) citiesMap.putIfAbsent(rawId, val7)
@@ -527,7 +587,7 @@ object LocalContactsManager {
                         ?: rawNames[rawId].orEmpty(),
                     phoneNumbers = phonesMap[rawId].orEmpty().distinct(),
                     emailAddresses = emailsMap[rawId].orEmpty().distinct(),
-                    biography = notesMap[rawId],
+                    biography = notesMap[rawId]?.joinToString("\n")?.ifBlank { null },
                     birthday = null,
                     photoUrl = null,
                     city = citiesMap[rawId],
@@ -535,7 +595,8 @@ object LocalContactsManager {
                     organizationTitle = orgTitleMap[rawId],
                     expiryEventDate = expiryEventMap[rawId],
                     groupTitles = groupsMap[rawId].orEmpty().distinct(),
-                    isPhoneLocalAccount = isPhoneTarget
+                    isPhoneLocalAccount = isPhoneTarget,
+                    noteRowCount = noteRowCountMap[rawId] ?: 0
                 )
             }
             Result.success(result)
@@ -719,7 +780,8 @@ object LocalContactsManager {
         if (rawIds.isEmpty()) return emptyList()
         val phonesMap = hashMapOf<Long, MutableList<String>>()
         val emailsMap = hashMapOf<Long, MutableList<String>>()
-        val notesMap = hashMapOf<Long, String>()
+        val notesMap = hashMapOf<Long, MutableList<String>>()
+        val noteRowCountMap = hashMapOf<Long, Int>()
         val structuredNamesMap = hashMapOf<Long, String>()
         val citiesMap = hashMapOf<Long, String>()
         val orgCompanyMap = hashMapOf<Long, String>()
@@ -785,7 +847,8 @@ object LocalContactsManager {
                             if (val1.isNotBlank()) emailsMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                         }
                         ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                            if (val1.isNotBlank()) notesMap.putIfAbsent(rawId, val1)
+                            noteRowCountMap[rawId] = (noteRowCountMap[rawId] ?: 0) + 1
+                            if (val1.isNotBlank()) notesMap.getOrPut(rawId) { mutableListOf() }.add(val1)
                         }
                         ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
                             if (val7.isNotBlank()) citiesMap.putIfAbsent(rawId, val7)
@@ -824,7 +887,7 @@ object LocalContactsManager {
                     ?: rawNames[rawId].orEmpty(),
                 phoneNumbers = phonesMap[rawId].orEmpty().distinct(),
                 emailAddresses = emailsMap[rawId].orEmpty().distinct(),
-                biography = notesMap[rawId],
+                biography = notesMap[rawId]?.joinToString("\n")?.ifBlank { null },
                 birthday = null,
                 photoUrl = null,
                 city = citiesMap[rawId],
@@ -832,7 +895,8 @@ object LocalContactsManager {
                 organizationTitle = orgTitleMap[rawId],
                 expiryEventDate = expiryEventMap[rawId],
                 groupTitles = groupsMap[rawId].orEmpty().distinct(),
-                isPhoneLocalAccount = isPhoneLocalAccount
+                isPhoneLocalAccount = isPhoneLocalAccount,
+                noteRowCount = noteRowCountMap[rawId] ?: 0
             )
         }
     }
@@ -915,9 +979,6 @@ object LocalContactsManager {
             val cleanCity = com.moviznow.admin.data.firebase.ChunkCodec.cleanContactCity(city)
             val cleanRoleTitle = roleTitle?.trim()?.takeIf { it.isNotBlank() }
             val cleanCompany = companyStatus?.trim()?.takeIf { it.isNotBlank() }
-            val cleanExpiryEvent = expiryEventDate?.trim()?.takeIf {
-                Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it)
-            }
             val rawId = existing?.resourceName?.removePrefix("raw:")?.toLongOrNull()
 
             if (rawId == null || rawId <= 0L) {
@@ -974,23 +1035,14 @@ object LocalContactsManager {
                     if (cleanRoleTitle != null) orgOp.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
                     ops.add(orgOp.build())
                 }
-                if (cleanExpiryEvent != null) {
-                    ops.add(
-                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE)
-                            .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
-                            .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
-                            .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
-                            .build()
-                    )
-                }
-                if (note.isNotBlank()) {
+                // Expiry date is stored inside the Note and Company summary only (no separate Event row).
+                val cleanNote = mergeNoteWithMovizNowMetadata(null, note)
+                if (cleanNote.isNotBlank()) {
                     ops.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
                             .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
-                            .withValue(ContactsContract.CommonDataKinds.Note.NOTE, note)
+                            .withValue(ContactsContract.CommonDataKinds.Note.NOTE, cleanNote)
                             .build()
                     )
                 }
@@ -1076,14 +1128,21 @@ object LocalContactsManager {
                 }
 
                 if (cleanCompany != null || cleanRoleTitle != null) {
-                    // Target ONLY MovizNow's Organization row so personal employers/titles are preserved.
-                    val existingMovizOrgId = findMovizNowOrganizationRowIds(context, rawId).firstOrNull()
-                    if (existingMovizOrgId != null) {
+                    // Target ONLY MovizNow's Organization rows so personal employers/titles are preserved.
+                    val movizOrgIds = findMovizNowOrganizationRowIds(context, rawId)
+                    if (movizOrgIds.isNotEmpty()) {
                         val upd = ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
-                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingMovizOrgId.toString()))
+                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(movizOrgIds.first().toString()))
                         if (cleanCompany != null) upd.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, cleanCompany)
-                        if (cleanRoleTitle != null) upd.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
+                        upd.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, cleanRoleTitle)
                         ops.add(upd.build())
+                        movizOrgIds.drop(1).forEach { dupOrgId ->
+                            ops.add(
+                                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                    .withSelection("${ContactsContract.Data._ID}=?", arrayOf(dupOrgId.toString()))
+                                    .build()
+                            )
+                        }
                     } else {
                         val ins = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
@@ -1095,49 +1154,36 @@ object LocalContactsManager {
                     }
                 }
 
-                if (cleanExpiryEvent != null) {
-                    val existingExpiryEventId = findExpiryEventRowId(context, rawId)
-                    if (existingExpiryEventId != null) {
-                        ops.add(
-                            ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
-                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingExpiryEventId.toString()))
-                                .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
-                                .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
-                                .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
-                                .build()
-                        )
-                    } else {
-                        ops.add(
-                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE)
-                                .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, cleanExpiryEvent)
-                                .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM)
-                                .withValue(ContactsContract.CommonDataKinds.Event.LABEL, EVENT_LABEL_EXPIRY)
-                                .build()
-                        )
-                    }
-                } else {
-                    // Remove only our custom "Expiry" event when user becomes Lifetime / has no expiry.
-                    findExpiryEventRowId(context, rawId)?.let { rowId ->
-                        ops.add(
-                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
-                                .build()
-                        )
-                    }
+                // Always remove any separate custom "Expiry" Event rows; expiry lives in Note & Company only.
+                findExpiryEventRowIds(context, rawId).forEach { rowId ->
+                    ops.add(
+                        ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
+                            .build()
+                    )
                 }
 
-                val existingNoteId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
+                // Consolidate ALL Note rows into a single merged Note row and delete any duplicate rows.
+                val noteRows = findAllNoteRows(context, rawId)
                 if (note.isNotBlank()) {
-                    val currentNoteText = existingNoteId?.let { findNoteTextById(context, it) } ?: existing?.biography
-                    val mergedNote = mergeNoteWithMovizNowMetadata(currentNoteText, note)
-                    if (existingNoteId != null) {
-                        if (mergedNote != currentNoteText.orEmpty().trim()) {
+                    val combinedExisting = noteRows.map { it.second }.filter { it.isNotBlank() }
+                        .joinToString("\n")
+                        .ifBlank { existing?.biography.orEmpty() }
+                    val mergedNote = mergeNoteWithMovizNowMetadata(combinedExisting, note)
+                    if (noteRows.isNotEmpty()) {
+                        val primaryRow = noteRows.first()
+                        if (mergedNote != primaryRow.second.trim()) {
                             ops.add(
                                 ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
-                                    .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNoteId.toString()))
+                                    .withSelection("${ContactsContract.Data._ID}=?", arrayOf(primaryRow.first.toString()))
                                     .withValue(ContactsContract.CommonDataKinds.Note.NOTE, mergedNote)
+                                    .build()
+                            )
+                        }
+                        noteRows.drop(1).forEach { dupRow ->
+                            ops.add(
+                                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                    .withSelection("${ContactsContract.Data._ID}=?", arrayOf(dupRow.first.toString()))
                                     .build()
                             )
                         }
@@ -1247,23 +1293,33 @@ object LocalContactsManager {
                 )
             }
 
-            // 3. Strip ONLY UID/Role/Status/Expiry/Source/Updated from Note (keep personal text + City)
-            val existingNoteId = findDataRowId(context, rawId, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
-            if (existingNoteId != null) {
-                val rawNote = findNoteTextById(context, existingNoteId) ?: existing.biography
-                if (hasMovizNowNoteMetadata(rawNote)) {
+            // 3. Strip ONLY UID/Role/Status/Expiry/Source/Updated across ALL Note rows (merge & delete duplicates)
+            val noteRows = findAllNoteRows(context, rawId)
+            if (noteRows.isNotEmpty()) {
+                val rawNote = noteRows.map { it.second }.filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .ifBlank { existing.biography.orEmpty() }
+                if (hasMovizNowNoteMetadata(rawNote) || noteRows.size > 1) {
+                    val primaryRow = noteRows.first()
                     val cleanedNote = stripMovizNowMetadataFromNote(rawNote, keepCityToken = true)
                     if (cleanedNote == null) {
                         ops.add(
                             ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNoteId.toString()))
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(primaryRow.first.toString()))
                                 .build()
                         )
-                    } else if (cleanedNote != rawNote.orEmpty().trim()) {
+                    } else if (cleanedNote != primaryRow.second.trim()) {
                         ops.add(
                             ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
-                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(existingNoteId.toString()))
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(primaryRow.first.toString()))
                                 .withValue(ContactsContract.CommonDataKinds.Note.NOTE, cleanedNote)
+                                .build()
+                        )
+                    }
+                    noteRows.drop(1).forEach { dupRow ->
+                        ops.add(
+                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID}=?", arrayOf(dupRow.first.toString()))
                                 .build()
                         )
                     }
@@ -1330,21 +1386,26 @@ object LocalContactsManager {
         return false
     }
 
-    private fun findNoteTextById(context: Context, rowId: Long): String? {
+    private fun findAllNoteRows(context: Context, rawContactId: Long): List<Pair<Long, String>> {
+        val rows = mutableListOf<Pair<Long, String>>()
         runCatching {
             context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
-                arrayOf(ContactsContract.CommonDataKinds.Note.NOTE),
-                "${ContactsContract.Data._ID}=?",
-                arrayOf(rowId.toString()),
-                null
+                arrayOf(ContactsContract.Data._ID, ContactsContract.CommonDataKinds.Note.NOTE),
+                "${ContactsContract.Data.RAW_CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+                arrayOf(rawContactId.toString(), ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE),
+                "${ContactsContract.Data._ID} ASC"
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    return cursor.getString(cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Note.NOTE))
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val noteIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val text = if (noteIdx >= 0) cursor.getString(noteIdx).orEmpty() else ""
+                    rows.add(id to text)
                 }
             }
         }
-        return null
+        return rows
     }
 
     private fun findMovizNowOrganizationRowIds(context: Context, rawContactId: Long): List<Long> {
@@ -1430,8 +1491,56 @@ object LocalContactsManager {
         return ids
     }
 
-    private fun findExpiryEventRowId(context: Context, rawContactId: Long): Long? {
-        return findExpiryEventRowIds(context, rawContactId).firstOrNull()
+    /**
+     * Purges ALL separate custom "Expiry" Event rows from ALL contacts on the device.
+     * Leaves birthdays, anniversaries, other events, and all personal fields untouched.
+     */
+    suspend fun purgeAllExpiryEventRows(context: Context): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            if (!hasContactsPermission(context)) {
+                return@withContext Result.failure(SecurityException("Contacts permission is required."))
+            }
+            val idsToDelete = mutableListOf<Long>()
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data._ID,
+                    ContactsContract.Data.DATA2,
+                    ContactsContract.Data.DATA3
+                ),
+                "${ContactsContract.Data.MIMETYPE}=?",
+                arrayOf(ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val typeIdx = cursor.getColumnIndex(ContactsContract.Data.DATA2)
+                val labelIdx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+                while (cursor.moveToNext()) {
+                    val eventType = if (typeIdx >= 0) cursor.getInt(typeIdx) else -1
+                    val label = if (labelIdx >= 0) cursor.getString(labelIdx)?.trim().orEmpty() else ""
+                    if (eventType == ContactsContract.CommonDataKinds.Event.TYPE_CUSTOM &&
+                        label.equals(EVENT_LABEL_EXPIRY, ignoreCase = true)
+                    ) {
+                        idsToDelete.add(cursor.getLong(idIdx))
+                    }
+                }
+            }
+            if (idsToDelete.isEmpty()) return@withContext Result.success(0)
+            idsToDelete.chunked(400).forEach { chunk ->
+                val ops = ArrayList<ContentProviderOperation>(chunk.size)
+                chunk.forEach { rowId ->
+                    ops.add(
+                        ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                            .withSelection("${ContactsContract.Data._ID}=?", arrayOf(rowId.toString()))
+                            .build()
+                    )
+                }
+                context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            }
+            Result.success(idsToDelete.size)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     private fun findPlaceholderCityRowIds(context: Context, rawContactId: Long): List<Long> {

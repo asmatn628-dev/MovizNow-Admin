@@ -3160,7 +3160,7 @@ class AdminViewModel(
                             city = fields.city,
                             roleTitle = fields.roleTitle,
                             companyStatus = fields.companyStatus,
-                            expiryEventDate = fields.expiryEventDate
+                            expiryEventDate = null
                         )
                         if (res.isSuccess) {
                             if (matched == null) created++ else updated++
@@ -3193,8 +3193,10 @@ class AdminViewModel(
                     applyContactsVersionStateToUi(savedState)
                 }
 
+                val purgedExpiryEvents = LocalContactsManager.purgeAllExpiryEventRows(ctx).getOrDefault(0)
                 showToast(
                     "Saved to $targetLabel: $created new, $updated updated, $alreadySynced unchanged" +
+                        (if (purgedExpiryEvents > 0) ", purged $purgedExpiryEvents expiry date(s)" else "") +
                         (if (failed > 0) ", $failed failed" else "")
                 )
                 compareGoogleContacts()
@@ -3346,9 +3348,7 @@ class AdminViewModel(
             ?: ChunkCodec.formatCleanGoogleContactName(u, matched?.displayName)
         val cleanEmail = ChunkCodec.cleanContactEmail(u.email)
         val cleanCity = ChunkCodec.cleanContactCity(u.city)
-        val roleTitle = ChunkCodec.formatContactRoleTitle(u.role)
-        val companyStatus = ChunkCodec.formatContactCompanyStatus(u.status, u.expiryDate)
-        val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(u.expiryDate)
+        val companyStatus = ChunkCodec.formatContactCompanyStatus(u.status, u.expiryDate, u.role)
         val note = ChunkCodec.buildStructuredContactNote(
             uid = u.uid,
             role = u.role,
@@ -3362,9 +3362,8 @@ class AdminViewModel(
             name = expectedName,
             email = cleanEmail,
             city = cleanCity,
-            roleTitle = roleTitle,
+            roleTitle = null,
             companyStatus = companyStatus,
-            expiryEventDate = expiryEventDate,
             note = note
         )
     }
@@ -3375,7 +3374,6 @@ class AdminViewModel(
         val city: String?,
         val roleTitle: String?,
         val companyStatus: String,
-        val expiryEventDate: String?,
         val note: String
     )
 
@@ -3417,17 +3415,17 @@ class AdminViewModel(
         val hasMovizNowOrg = LocalContactsManager.hasMovizNowCompany(matched.organizationCompany)
         val existingMovizNowTitle = if (hasMovizNowOrg) matched.organizationTitle.orEmpty().trim() else ""
         val existingMovizNowCompany = if (hasMovizNowOrg) matched.organizationCompany.orEmpty().trim() else ""
-        if (f.roleTitle != null && existingMovizNowTitle != f.roleTitle) {
-            diffs.add("Role: ${f.roleTitle}")
+        if (existingMovizNowTitle.isNotBlank()) {
+            diffs.add("Clear duplicate title")
         }
         if (existingMovizNowCompany != f.companyStatus) {
             diffs.add("Status: ${f.companyStatus}")
         }
-        val existingExpiry = matched.expiryEventDate.orEmpty().trim()
-        if (f.expiryEventDate != null && existingExpiry != f.expiryEventDate) {
-            diffs.add("Expiry: ${f.expiryEventDate}")
-        } else if (f.expiryEventDate == null && existingExpiry.isNotBlank()) {
-            diffs.add("Clear expiry")
+        if (!matched.expiryEventDate.isNullOrBlank()) {
+            diffs.add("Remove separate expiry date")
+        }
+        if (matched.noteRowCount > 1 || LocalContactsManager.hasDuplicateMovizNowNote(matched.biography)) {
+            diffs.add("Merge duplicate note")
         }
         val existingMetaNote = LocalContactsManager.extractMovizNowMetadataLine(matched.biography)
         if (coreNoteKey(existingMetaNote) != coreNoteKey(f.note)) {
@@ -3564,13 +3562,15 @@ class AdminViewModel(
                     city = fields.city,
                     roleTitle = fields.roleTitle,
                     companyStatus = fields.companyStatus,
-                    expiryEventDate = fields.expiryEventDate
+                    expiryEventDate = null
                 )
                 if (res.isSuccess) saved++ else failed++
             }
+            val purgedExpiryEvents = LocalContactsManager.purgeAllExpiryEventRows(ctx).getOrDefault(0)
             _uiState.update { it.copy(isSyncingContacts = false, contactsSyncProgress = null) }
             showToast(
                 "Saved $saved contact(s) to $targetLabel" +
+                    (if (purgedExpiryEvents > 0) ", purged $purgedExpiryEvents expiry date(s)" else "") +
                     (if (failed > 0) ", $failed failed" else "")
             )
             compareGoogleContacts()
@@ -3628,7 +3628,7 @@ class AdminViewModel(
                         city = fields.city,
                         roleTitle = fields.roleTitle,
                         companyStatus = fields.companyStatus,
-                        expiryEventDate = fields.expiryEventDate
+                        expiryEventDate = null
                     ).onSuccess {
                         showToast("Synced ${user.effectiveName} to $targetLabel (${fields.name})")
                     }.onFailure { err ->
@@ -3704,7 +3704,7 @@ class AdminViewModel(
                         city = fields.city,
                         roleTitle = fields.roleTitle,
                         companyStatus = fields.companyStatus,
-                        expiryEventDate = fields.expiryEventDate
+                        expiryEventDate = null
                     )
                 }
             }
@@ -3765,9 +3765,10 @@ class AdminViewModel(
                         city = fields.city,
                         roleTitle = fields.roleTitle,
                         companyStatus = fields.companyStatus,
-                        expiryEventDate = fields.expiryEventDate
+                        expiryEventDate = null
                     )
                 }
+                LocalContactsManager.purgeAllExpiryEventRows(ctx)
             }
         }
     }

@@ -510,13 +510,11 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                                 val expiryRaw = dataMap["expiryDate"].orEmpty().trim().ifBlank { null }
                                 val sourceRaw = dataMap["source"].orEmpty().trim().ifBlank { "WaFlow" }
 
-                                val roleTitle = ChunkCodec.formatContactRoleTitle(roleRaw)
-                                val companyStatus = if (statusRaw != null || expiryRaw != null) {
-                                    ChunkCodec.formatContactCompanyStatus(statusRaw, expiryRaw)
+                                val companyStatus = if (statusRaw != null || expiryRaw != null || roleRaw != null) {
+                                    ChunkCodec.formatContactCompanyStatus(statusRaw, expiryRaw, roleRaw)
                                 } else {
                                     matched?.organizationCompany?.takeIf { LocalContactsManager.hasMovizNowCompany(it) }
                                 }
-                                val expiryEventDate = ChunkCodec.formatContactExpiryEventDate(expiryRaw)
                                 val note = ChunkCodec.buildStructuredContactNote(
                                     uid = uidRaw,
                                     role = roleRaw,
@@ -548,9 +546,9 @@ class AdminFirebaseMessagingService : FirebaseMessagingService() {
                                     note = note,
                                     groupId = groupId,
                                     city = cleanCity,
-                                    roleTitle = roleTitle,
+                                    roleTitle = null,
                                     companyStatus = companyStatus,
-                                    expiryEventDate = expiryEventDate
+                                    expiryEventDate = null
                                 )
                                 if (res.isSuccess) {
                                     val effectiveUpdatedAt = updatedAtRaw ?: ChunkCodec.getNowUtcIso()
