@@ -107,6 +107,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
                 var succeeded = false
                 var alreadyProcessed = false
                 var errorMessage: String? = null
+                var apiHttpCode: Int? = null
 
                 // 1. Primary path: Signed quick-action endpoint (works with HMAC token or Admin Bearer ID token)
                 if (actionToken.isNotBlank() || !idToken.isNullOrBlank()) {
@@ -125,6 +126,7 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
                             reqBuilder.header("Authorization", "Bearer $idToken")
                         }
                         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                            apiHttpCode = resp.code
                             val rawBody = resp.body?.string().orEmpty()
                             val json = runCatching { JSONObject(rawBody) }.getOrNull()
                             val isSuccessFlag = if (json != null && json.has("success")) {
@@ -146,8 +148,9 @@ class AdminNotificationActionReceiver : BroadcastReceiver() {
                     }
                 }
 
-                // 2. Fallback path: Direct Firestore Admin SDK repository call if API unreachable
-                if (!succeeded && MovizNowFirebase.auth.currentUser != null && userId.isNotBlank()) {
+                // 2. Fallback path: Direct Firestore Admin SDK repository call only if API unreachable or 5xx
+                val allowFirestoreFallback = apiHttpCode == null || apiHttpCode!! >= 500
+                if (!succeeded && allowFirestoreFallback && MovizNowFirebase.auth.currentUser != null && userId.isNotBlank()) {
                     try {
                         val targetStatus = if (action == "approve") "approved" else "declined"
                         AdminRepository().updateOrderStatusOnUser(
