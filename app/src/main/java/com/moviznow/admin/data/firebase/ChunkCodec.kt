@@ -1169,7 +1169,7 @@ object ChunkCodec {
         }
 
         val isSeries = item.type == "series" || item.type == "tv" || forceType == "series" || forceType == "tv"
-        val skipYearScore = isSeries && searchYear == "2026"
+        val skipYearScore = isSeries && (searchYear == "2026" || searchYear == "2027")
         val targetYear = searchYear?.toIntOrNull()
         val itemYear = item.releaseDate.take(4).toIntOrNull() ?: item.year
         if (targetYear != null && !skipYearScore && itemYear > 1900) {
@@ -2617,7 +2617,7 @@ object ChunkCodec {
             cast = parseCommaOrList(map["cst"] ?: map["cast"]),
             year = ((map["yea"] ?: map["year"]) as? Number)?.toInt()
                 ?: (map["yea"] ?: map["year"])?.toString()?.toIntOrNull()
-                ?: 2026,
+                ?: 2027,
             releaseDate = (map["rdte"] ?: map["releaseDate"])?.toString(),
             runtime = (map["run"] ?: map["runtime"])?.toString(),
             country = (map["cnt"] ?: map["country"])?.toString(),

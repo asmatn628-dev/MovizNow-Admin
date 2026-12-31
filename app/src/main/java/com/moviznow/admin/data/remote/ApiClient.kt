@@ -1610,7 +1610,7 @@ object ApiClient {
         val yearParam = if (year != null && year > 1900) {
             when (type) {
                 "movie" -> "&year=$year"
-                "tv", "series" -> if (year != 2026) "&first_air_date_year=$year" else ""
+                "tv", "series" -> if (year != 2026 && year != 2027) "&first_air_date_year=$year" else ""
                 else -> ""
             }
         } else ""
@@ -1631,7 +1631,7 @@ object ApiClient {
                 val title = if (mediaType == "movie") item.optString("title") else item.optString("name")
                 val origTitle = if (mediaType == "movie") item.optString("original_title") else item.optString("original_name")
                 val date = if (mediaType == "movie") item.optString("release_date") else item.optString("first_air_date")
-                val itemYear = date.take(4).toIntOrNull() ?: 2026
+                val itemYear = date.take(4).toIntOrNull() ?: 2027
                 val posterPath = item.optString("poster_path")
                 val backdropPath = item.optString("backdrop_path")
                 val posterUrl = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -1681,7 +1681,7 @@ object ApiClient {
                 id = item.optInt("id"),
                 title = if (isMovie) item.optString("title") else item.optString("name"),
                 type = if (isMovie) "movie" else "series",
-                year = date.take(4).toIntOrNull() ?: 2026,
+                year = date.take(4).toIntOrNull() ?: 2027,
                 overview = item.optString("overview"),
                 posterUrl = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else "",
                 backdropUrl = if (backdropPath.isNotBlank()) "https://image.tmdb.org/t/p/original$backdropPath" else null,
@@ -1863,7 +1863,7 @@ object ApiClient {
                 id = tmdbId,
                 title = title,
                 type = if (endpointType == "tv") "series" else "movie",
-                year = date.take(4).toIntOrNull() ?: 2026,
+                year = date.take(4).toIntOrNull() ?: 2027,
                 overview = d.optString("overview"),
                 posterUrl = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else "",
                 backdropUrl = if (backdropPath.isNotBlank()) "https://image.tmdb.org/t/p/original$backdropPath" else null,

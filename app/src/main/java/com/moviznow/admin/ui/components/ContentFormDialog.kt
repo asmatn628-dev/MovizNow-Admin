@@ -284,7 +284,7 @@ fun ContentFormDialog(
             languageIds = selectedLangs.toList(),
             qualityId = qualityId.ifBlank { null },
             cast = castText.split(",").map { it.trim() }.filter { it.isNotEmpty() },
-            year = year.toIntOrNull() ?: 2026,
+            year = year.toIntOrNull() ?: 2027,
             releaseDate = releaseDate.trim().ifBlank { null },
             runtime = runtime.trim().ifBlank { null },
             country = country.trim().ifBlank { null },
@@ -1113,7 +1113,7 @@ fun ContentFormDialog(
                     Switch(checked = isUpcoming, onCheckedChange = { isUpcoming = it }, colors = SwitchDefaults.colors(checkedThumbColor = MovizColors.Amber))
                 }
                 if (isUpcoming) {
-                    OutlinedTextField(value = upcomingDate, onValueChange = { upcomingDate = it }, label = { SingleLineFieldLabel("Expected Upcoming Date (e.g. Oct 2026)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = upcomingDate, onValueChange = { upcomingDate = it }, label = { SingleLineFieldLabel("Expected Upcoming Date (e.g. Oct 2027)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 OutlinedTextField(value = sampleUrl, onValueChange = { sampleUrl = it }, label = { SingleLineFieldLabel("Sample Video URL (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 

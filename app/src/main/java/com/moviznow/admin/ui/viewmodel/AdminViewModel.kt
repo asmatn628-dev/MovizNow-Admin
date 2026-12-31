@@ -8986,7 +8986,7 @@ class AdminViewModel(
             sourceTitle = resolvedTitle,
             title = resolvedTitle,
             secondTitle = tmdb?.secondTitle,
-            year = tmdb?.year ?: year ?: 2026,
+            year = tmdb?.year ?: year ?: 2027,
             type = resolvedType,
             imdbId = tmdb?.imdbId,
             tmdbId = tmdb?.id,
